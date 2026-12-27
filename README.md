@@ -27,8 +27,8 @@ rewind it, and lets you answer what is waiting for you.
 
 No webview and no JavaScript: the shell is [Dioxus
 Native](https://github.com/DioxusLabs/blitz) (Blitz), and the canvas is our
-own [Vello](https://github.com/linebender/vello) scene drawn into a texture
-through Blitz's custom paint hook. Written in
+own [Vello](https://github.com/linebender/vello) scene painted where Blitz's custom
+paint hook puts the canvas. Written in
 [Voltaic](https://github.com/Industrial/voltaic) on
 [id_effect](https://github.com/Industrial/id_effect).
 
@@ -103,9 +103,25 @@ Atlas depends on id_effect_graph as a git dependency until id_effect 0.14 is
 on crates.io, so releases from v0.2.0 are GitHub-only (the binary, an SBOM);
 `cargo install id_vatlas` stays at 0.1.0 until then.
 
-On NixOS the GPU driver comes from `/run/opengl-driver`; the package's
+The window renders on the CPU by default: Blitz's shell and the canvas are
+one vello_cpu scene shown through a softbuffer surface (Wayland shared
+memory), so Atlas never creates a GPU device. Vello's GPU compute hung an
+amdgpu/radv desktop (Mesa 26.3, a gfx ring timeout and a lost device), so the
+wgpu window is opt-in: `atlas --gpu`, on machines where it is known to work.
+On NixOS the GPU driver then comes from `/run/opengl-driver`; the package's
 wrapper adds the libraries winit and wgpu load (Wayland, xkbcommon, Vulkan,
 GL).
+
+To try the window without touching a desktop's GPU, run it inside a
+headless Weston with its CPU renderer:
+
+```sh
+mkdir -m 700 -p /tmp/atlas-smoke
+XDG_RUNTIME_DIR=/tmp/atlas-smoke nix run nixpkgs#weston -- --backend=headless \
+  --renderer=pixman --socket=atlas --width=1400 --height=900 --debug &
+XDG_RUNTIME_DIR=/tmp/atlas-smoke WAYLAND_DISPLAY=atlas DISPLAY= atlas --demo &
+(cd /tmp && XDG_RUNTIME_DIR=/tmp/atlas-smoke WAYLAND_DISPLAY=atlas nix shell nixpkgs#weston -c weston-screenshooter)
+```
 
 ## NixOS
 

@@ -1,0 +1,222 @@
+-- The window's renderer. By default everything is painted on the CPU: Blitz's
+-- shell and our canvas into one vello_cpu scene, shown through a softbuffer
+-- surface, so no GPU device is ever created. Vello's GPU compute hung an
+-- amdgpu/radv desktop hard (a ring timeout, then a lost device and a crash
+-- inside the wgpu window renderer); `--gpu` keeps the wgpu path for machines
+-- where it works.
+--
+-- The canvas is a `canvas` element whose paint source is `canvas_id`: Blitz
+-- paints it as a custom fill, in document order, and `AtlasPainter` paints the
+-- marks there instead, so what the DOM lays over the canvas (the composer)
+-- stays on top, as on the GPU.
+
+import crate::cli::Options
+
+-- Which renderer the window uses.
+@derive Debug Clone Copy PartialEq Eq
+pub data Renderer
+  = Cpu
+  | Gpu
+
+-- The renderer the options ask for: the CPU unless `--gpu`.
+pub renderer_for : &Options -> Renderer
+renderer_for o =
+  | o.gpu = Renderer::Gpu
+  | _     = Renderer::Cpu
+
+-- The paint source id Blitz is given for the canvas on the CPU.
+pub canvas_id : u64
+canvas_id = 0xA71A5
+
+rust
+  use std::cell::RefCell;
+  use std::sync::{Arc, Mutex};
+
+  use anyrender::{CustomPaint, ImageRenderer, NormalizedCoord, Paint, PaintRef, PaintScene};
+  use anyrender_vello_cpu::{VelloCpuImageRenderer, VelloCpuScenePainter};
+  use kurbo::{Affine, Rect, Shape, Stroke};
+  use peniko::{BlendMode, Color, Fill, FontData, StyleRef};
+
+  use crate::paint::{Fonts, fonts, paint};
+  use crate::scene::canvas_bg;
+  use crate::state::{marks_of, sized};
+  use crate::ui::Shared;
+
+  thread_local! {
+      static RENDERER: RefCell<Option<Renderer>> = const { RefCell::new(None) };
+      static SHARED: RefCell<Option<Arc<Mutex<Shared>>>> = const { RefCell::new(None) };
+  }
+
+  /// Say which renderer the window on this thread uses (before it opens).
+  pub fn set_window_renderer(r: Renderer) {
+      RENDERER.with(|c| *c.borrow_mut() = Some(r));
+  }
+
+  /// The window's renderer, or None in a headless document.
+  pub fn window_renderer() -> Option<Renderer> {
+      RENDERER.with(|c| *c.borrow())
+  }
+
+  /// Give the CPU painter the state the shell publishes.
+  pub fn share(shared: Arc<Mutex<Shared>>) {
+      SHARED.with(|c| *c.borrow_mut() = Some(shared));
+  }
+
+  /// vello_cpu with the canvas painted in: the image renderer the softbuffer
+  /// window renderer drives, and the screenshot's.
+  pub struct AtlasCpu {
+      inner: VelloCpuImageRenderer,
+      fonts: Fonts,
+      shared: Option<Arc<Mutex<Shared>>>,
+  }
+
+  impl AtlasCpu {
+      pub fn with_shared(width: u32, height: u32, shared: Option<Arc<Mutex<Shared>>>) -> Self {
+          Self { inner: VelloCpuImageRenderer::new(width, height), fonts: fonts(), shared }
+      }
+  }
+
+  impl ImageRenderer for AtlasCpu {
+      type ScenePainter<'a> = AtlasPainter<'a>;
+
+      fn new(width: u32, height: u32) -> Self {
+          // The window builds its renderer before the app shares its state: the
+          // painter looks the state up at each frame.
+          Self::with_shared(width, height, None)
+      }
+
+      fn resize(&mut self, width: u32, height: u32) {
+          self.inner.resize(width, height);
+      }
+
+      fn reset(&mut self) {
+          self.inner.reset();
+      }
+
+      fn render_to_vec<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F, vec: &mut Vec<u8>) {
+          let fonts = &mut self.fonts;
+          let shared = self.shared.clone().or_else(|| SHARED.with(|c| c.borrow().clone()));
+          self.inner.render_to_vec(|scene| draw_fn(&mut AtlasPainter { scene, fonts, shared }), vec);
+      }
+
+      fn render<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F, buffer: &mut [u8]) {
+          let fonts = &mut self.fonts;
+          let shared = self.shared.clone().or_else(|| SHARED.with(|c| c.borrow().clone()));
+          self.inner.render(|scene| draw_fn(&mut AtlasPainter { scene, fonts, shared }), buffer);
+      }
+  }
+
+  /// vello_cpu's painter, with the canvas's custom fill painted as our marks.
+  pub struct AtlasPainter<'a> {
+      scene: &'a mut VelloCpuScenePainter,
+      fonts: &'a mut Fonts,
+      shared: Option<Arc<Mutex<Shared>>>,
+  }
+
+  impl AtlasPainter<'_> {
+      fn canvas(&mut self, transform: Affine, c: &CustomPaint) {
+          let scale = if c.scale > 0.0 { c.scale } else { 1.0 };
+          let lw = f64::from(c.width) / scale;
+          let lh = f64::from(c.height) / scale;
+          let atlas = self.shared.as_ref().and_then(|s| {
+              s.lock().ok().and_then(|mut held| {
+                  held.size = (lw, lh);
+                  held.atlas.clone()
+              })
+          });
+          let marks = atlas.map(|a| marks_of(&sized(a, lw, lh))).unwrap_or_default();
+          let clip = Rect::new(0.0, 0.0, f64::from(c.width), f64::from(c.height));
+          self.scene.push_clip_layer(transform, &clip);
+          paint(&mut *self.scene, self.fonts, &marks, lw, lh, transform * Affine::scale(scale), canvas_bg());
+          self.scene.pop_layer();
+      }
+  }
+
+  impl PaintScene for AtlasPainter<'_> {
+      fn reset(&mut self) {
+          self.scene.reset();
+      }
+
+      #[allow(deprecated)]
+      fn push_layer(&mut self, blend: impl Into<BlendMode>, alpha: f32, transform: Affine, clip: &impl Shape) {
+          self.scene.push_layer(blend, alpha, transform, clip);
+      }
+
+      fn push_clip_layer(&mut self, transform: Affine, clip: &impl Shape) {
+          self.scene.push_clip_layer(transform, clip);
+      }
+
+      fn pop_layer(&mut self) {
+          self.scene.pop_layer();
+      }
+
+      fn stroke<'b>(
+          &mut self,
+          style: &Stroke,
+          transform: Affine,
+          brush: impl Into<PaintRef<'b>>,
+          brush_transform: Option<Affine>,
+          shape: &impl Shape,
+      ) {
+          self.scene.stroke(style, transform, brush, brush_transform, shape);
+      }
+
+      fn fill<'b>(
+          &mut self,
+          style: Fill,
+          transform: Affine,
+          brush: impl Into<PaintRef<'b>>,
+          brush_transform: Option<Affine>,
+          shape: &impl Shape,
+      ) {
+          let brush: PaintRef<'b> = brush.into();
+          if let Paint::Custom(any) = brush {
+              if let Some(c) = any.downcast_ref::<CustomPaint>() {
+                  if c.source_id == canvas_id() {
+                      self.canvas(transform, c);
+                  }
+              }
+              return;
+          }
+          self.scene.fill(style, transform, brush, brush_transform, shape);
+      }
+
+      fn draw_glyphs<'b, 's: 'b>(
+          &'s mut self,
+          font: &'b FontData,
+          font_size: f32,
+          hint: bool,
+          normalized_coords: &'b [NormalizedCoord],
+          style: impl Into<StyleRef<'b>>,
+          brush: impl Into<PaintRef<'b>>,
+          brush_alpha: f32,
+          transform: Affine,
+          glyph_transform: Option<Affine>,
+          glyphs: impl Iterator<Item = anyrender::Glyph>,
+      ) {
+          self.scene.draw_glyphs(
+              font,
+              font_size,
+              hint,
+              normalized_coords,
+              style,
+              brush,
+              brush_alpha,
+              transform,
+              glyph_transform,
+              glyphs,
+          );
+      }
+
+      fn draw_box_shadow(&mut self, transform: Affine, rect: Rect, brush: Color, radius: f64, std_dev: f64) {
+          self.scene.draw_box_shadow(transform, rect, brush, radius, std_dev);
+      }
+  }
+
+test "the window renders on the CPU unless --gpu asks for the GPU"
+  assert_eq! \-> renderer_for (&crate::cli::defaults ()) \-> Renderer::Cpu
+  gpu = Options {
+    gpu = true,
+    ...crate::cli::defaults ()
+  }
+  assert_eq! \-> renderer_for (&gpu) \-> Renderer::Gpu
