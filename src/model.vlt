@@ -1,0 +1,261 @@
+-- The graph Atlas shows: nodes and edges, both with metadata, and the deltas
+-- that change it. This is a client-side view of id_effect_graph's model (ADR
+-- 0022): an entity is a node with a kind, a statement between two entities is
+-- an edge with its own id, and a retraction closes a fact's validity window.
+-- Every delta carries the store's cursor (to resume a subscription) and the
+-- valid time it took effect at, so the graph at any past instant is a fold of
+-- the deltas up to it.
+--
+-- Times are milliseconds since the Unix epoch.
+
+import std::collections::{BTreeMap, BTreeSet}
+
+-- What a node is. Kinds are open: the store's schema can grow a kind Atlas
+-- has no colour for yet, and it is shown as `Other`.
+@derive Debug Clone PartialEq Eq PartialOrd Ord Hash
+pub data Kind
+  = Host
+  | Slot
+  | Agent
+  | PermissionRequest
+  | PullRequest
+  | Task
+  | Issue
+  | Repository
+  | Worktree
+  | Other String
+
+-- A kind's name, as the store writes it.
+pub kind_name : &Kind -> String
+kind_name k =
+  | k is Host              = "Host".to_string ()
+  | k is Slot              = "Slot".to_string ()
+  | k is Agent             = "Agent".to_string ()
+  | k is PermissionRequest = "PermissionRequest".to_string ()
+  | k is PullRequest       = "PullRequest".to_string ()
+  | k is Task              = "Task".to_string ()
+  | k is Issue             = "Issue".to_string ()
+  | k is Repository        = "Repository".to_string ()
+  | k is Worktree          = "Worktree".to_string ()
+  | k is Other name        = name.clone ()
+
+-- The kind the store's name stands for.
+pub kind_of : &str -> Kind
+kind_of name =
+  | name == "Host"              = Host
+  | name == "Slot"              = Slot
+  | name == "Agent"             = Agent
+  | name == "PermissionRequest" = PermissionRequest
+  | name == "PullRequest"       = PullRequest
+  | name == "Task"              = Task
+  | name == "Issue"             = Issue
+  | name == "Repository"        = Repository
+  | name == "Worktree"          = Worktree
+  | _                           = Other $ name.to_string ()
+
+-- An entity: its id, kind, a label to draw, its properties in the order the
+-- writer gave them, and when it became true.
+@derive Debug Clone PartialEq Eq
+pub data Node
+  pub id    String
+  pub kind  Kind
+  pub label String
+  pub props (Vec (String, String))
+  pub since i64
+
+-- A statement between two entities, with an identity of its own so it can
+-- carry properties (who asserted it, a tool's command, an age).
+@derive Debug Clone PartialEq Eq
+pub data Edge
+  pub id    String
+  pub from  String
+  pub to    String
+  pub pred  String
+  pub props (Vec (String, String))
+  pub since i64
+
+-- One change. `NodeUp` and `EdgeUp` assert (or replace) a fact; `Gone`
+-- retracts one, by id: a node or an edge.
+@derive Debug Clone PartialEq Eq
+pub data Change
+  = NodeUp Node
+  | EdgeUp Edge
+  | Gone String
+
+-- A change as the store delivers it: its position in the log (the resume
+-- cursor) and its valid time.
+@derive Debug Clone PartialEq Eq
+pub data Delta
+  pub cursor u64
+  pub at     i64
+  pub change Change
+
+-- The graph at one instant.
+@derive Debug Clone PartialEq Eq Default
+pub data Graph
+  pub nodes  (BTreeMap String Node)
+  pub edges  (BTreeMap String Edge)
+  pub cursor u64
+  pub at     i64
+
+pub empty : Graph
+empty = Graph::default ()
+
+-- A property's value.
+pub prop : &[(String, String)] -> &str -> Option String
+prop props key = (props.iter ().find (\p -> p.0 == key)).map (\p -> p.1.clone ())
+
+pub node_prop : &Node -> &str -> Option String
+node_prop n key = prop (&n.props) key
+
+-- A node's state (`waiting`, `running`, `idle`, …), empty when it has none.
+pub state_of : &Node -> String
+state_of n = (node_prop n "state").unwrap_or_default ()
+
+-- The graph after one delta. Retracting a node also retracts the edges that
+-- touch it: an edge to nothing is not a fact. An edge whose ends are not both
+-- in the graph is held anyway; the view shows only edges between nodes it shows.
+pub apply : Graph -> &Delta -> Graph
+apply g d =
+  mut out = g
+  out.cursor := d.cursor
+  out.at := d.at
+  change = &d.change
+  | change is NodeUp n =
+    out.nodes.insert (n.id.clone ()) (n.clone ())
+    ()
+  | change is EdgeUp e =
+    out.edges.insert (e.id.clone ()) (e.clone ())
+    ()
+  | change is Gone id  =
+    out.nodes.remove (id.as_str ())
+    out.edges.remove (id.as_str ())
+    out.edges.retain (\_k e -> e.from != *id && e.to != *id)
+  out
+
+-- The graph after a run of deltas, in order.
+pub apply_all : Graph -> &[Delta] -> Graph
+apply_all g ds = ds.iter ().fold g (\acc d -> apply acc d)
+
+-- The graph as it was at `t`: every delta valid at or before `t`, in log order.
+pub as_of : &[Delta] -> i64 -> Graph
+as_of log t = (log.iter ().filter (\d -> d.at <= t)).fold empty (\acc d -> apply acc d)
+
+-- The ids of the nodes one edge away from `id`, either direction, sorted.
+pub neighbours : &Graph -> &str -> BTreeSet String
+neighbours g id =
+  outs = (g.edges.values ().filter (\e -> e.from == id)).map (\e -> e.to.clone ())
+  ins = (g.edges.values ().filter (\e -> e.to == id)).map (\e -> e.from.clone ())
+  (outs.chain ins).collect ()
+
+-- The edges touching `id`, in id order.
+pub edges_of : &Graph -> &str -> Vec Edge
+edges_of g id = ((g.edges.values ().filter (\e -> e.from == id || e.to == id)).cloned ()).collect ()
+
+-- How many nodes of each kind, in kind order.
+pub kind_counts : &Graph -> Vec (Kind, usize)
+kind_counts g =
+  counts = g.nodes.values ().fold (BTreeMap::new ()) (\acc n -> bumped acc (n.kind.clone ()))
+  counts.into_iter ().collect ()
+
+bumped : BTreeMap Kind usize -> Kind -> BTreeMap Kind usize
+bumped m k =
+  mut out = m
+  *(out.entry k).or_insert 0 += 1
+  out
+
+-- `hh:mm` (UTC) of a time.
+pub clock : i64 -> String
+clock t =
+  minutes = t.div_euclid 60000
+  h = (minutes.div_euclid 60).rem_euclid 24
+  m = minutes.rem_euclid 60
+  "{h:02}:{m:02}"
+
+-- A duration as a person says it: `40s`, `4m`, `2h`.
+pub age : i64 -> String
+age ms =
+  s = ms.div_euclid 1000
+  | s < 60   = "{s}s"
+  | s < 3600 = "{s.div_euclid 60}m"
+  | _        = "{s.div_euclid 3600}h"
+
+@cfg test
+pub node : &str -> Kind -> i64 -> Node
+node id kind since = Node {
+  id = id.to_string (),
+  kind,
+  label = id.to_string (),
+  props = Vec::new (),
+  since,
+}
+
+@cfg test
+pub edge : &str -> &str -> &str -> &str -> i64 -> Edge
+edge id from to pred since = Edge {
+  id = id.to_string (),
+  from = from.to_string (),
+  to = to.to_string (),
+  pred = pred.to_string (),
+  props = Vec::new (),
+  since,
+}
+
+@cfg test
+pub delta : u64 -> i64 -> Change -> Delta
+delta cursor at change = Delta {
+  cursor,
+  at,
+  change,
+}
+
+@cfg test
+sample_log : Vec Delta
+sample_log = [delta 1 10 (NodeUp $ node "host:a" Host 10), delta 2 20 (NodeUp $ node "agent:1" Agent 20), delta 3 30 (EdgeUp $ edge "e1" "agent:1" "host:a" "on" 30), delta 4 40 (Gone $ "agent:1".to_string ())].to_vec ()
+
+test "deltas assert and retract nodes and edges"
+  g = apply_all empty (&sample_log ())
+  assert_eq! \-> g.nodes.len () \-> 1
+  assert! \-> g.edges.is_empty ()
+  assert_eq! \-> g.cursor \-> 4
+  assert_eq! \-> g.at \-> 40
+
+test "retracting a node retracts the edges that touch it"
+  log = sample_log ()
+  before = apply_all empty (&log[0..3])
+  assert_eq! \-> before.edges.len () \-> 1
+  after = apply before (&log[3])
+  assert! \-> after.edges.is_empty ()
+
+test "as_of rewinds to the facts valid at an instant"
+  log = sample_log ()
+  assert_eq! \-> (as_of (&log) 5).nodes.len () \-> 0
+  assert_eq! \-> (as_of (&log) 25).nodes.len () \-> 2
+  assert_eq! \-> (as_of (&log) 35).edges.len () \-> 1
+  assert_eq! \-> (as_of (&log) 45).nodes.len () \-> 1
+
+test "a node asserted again replaces its earlier version"
+  mut n = node "agent:1" Agent 1
+  n.props := [("state".to_string (), "running".to_string ())].to_vec ()
+  mut m = n.clone ()
+  m.props := [("state".to_string (), "waiting".to_string ())].to_vec ()
+  g = apply_all empty (&[delta 1 1 (NodeUp n), delta 2 2 (NodeUp m)].to_vec ())
+  assert_eq! \-> state_of (&g.nodes["agent:1"]) \-> "waiting"
+
+test "neighbours follow edges both ways"
+  log = sample_log ()
+  g = apply_all empty (&log[0..3])
+  assert! \-> (neighbours (&g) "host:a").contains ("agent:1")
+  assert! \-> (neighbours (&g) "agent:1").contains ("host:a")
+  assert_eq! \-> (edges_of (&g) "host:a").len () \-> 1
+
+test "kinds round-trip through their names, unknown kinds stay open"
+  assert_eq! \-> kind_of (&kind_name (&PermissionRequest)) \-> PermissionRequest
+  assert_eq! \-> kind_of "Budget" \-> Other ("Budget".to_string ())
+  assert_eq! \-> kind_name (&Other ("Budget".to_string ())) \-> "Budget"
+
+test "times read as a person reads them"
+  assert_eq! \-> clock (((21 * 60) + 4) * 60000) \-> "21:04"
+  assert_eq! \-> age 40000 \-> "40s"
+  assert_eq! \-> age 240000 \-> "4m"
+  assert_eq! \-> age 7200000 \-> "2h"

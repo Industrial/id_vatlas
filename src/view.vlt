@@ -1,0 +1,189 @@
+-- The camera over the layout, and what is under the pointer.
+--
+-- World units are the layout's; screen units are the canvas's logical pixels,
+-- origin top left. The camera is the world point at the canvas centre and a
+-- zoom (screen units per world unit).
+
+import crate::layout::{Layout, bounds}
+import crate::model::{Graph, Kind}
+import crate::model::Kind::{Agent, Host, PermissionRequest, PullRequest, Slot, Task}
+
+@derive Debug Clone Copy PartialEq
+pub data Camera
+  pub x      f64
+  pub y      f64
+  pub zoom   f64
+  pub width  f64
+  pub height f64
+
+pub camera : f64 -> f64 -> Camera
+camera width height = Camera {
+  x = 0.0,
+  y = 0.0,
+  zoom = 1.0,
+  width,
+  height,
+}
+
+pub min_zoom : f64
+min_zoom = 0.2
+
+pub max_zoom : f64
+max_zoom = 4.0
+
+pub to_screen : &Camera -> f64 -> f64 -> (f64, f64)
+to_screen c wx wy = ((wx - c.x) * c.zoom + c.width / 2.0, (wy - c.y) * c.zoom + c.height / 2.0)
+
+pub to_world : &Camera -> f64 -> f64 -> (f64, f64)
+to_world c sx sy = ((sx - c.width / 2.0) / c.zoom + c.x, (sy - c.height / 2.0) / c.zoom + c.y)
+
+-- The camera moved by a drag of (dx, dy) screen units: the world follows the pointer.
+pub panned : Camera -> f64 -> f64 -> Camera
+panned c dx dy = Camera {
+  x = c.x - dx / c.zoom,
+  y = c.y - dy / c.zoom,
+  ...c
+}
+
+-- The camera zoomed by `factor` about a screen point, which stays put.
+pub zoomed_at : Camera -> f64 -> f64 -> f64 -> Camera
+zoomed_at c factor sx sy =
+  anchor = to_world (&c) sx sy
+  z = (c.zoom * factor).clamp min_zoom max_zoom
+  moved = Camera {
+    zoom = z,
+    ...c
+  }
+  after = to_world (&moved) sx sy
+  Camera {
+    x = moved.x + anchor.0 - after.0,
+    y = moved.y + anchor.1 - after.1,
+    ...moved
+  }
+
+-- The camera resized to a canvas, keeping its centre and zoom.
+pub resized : Camera -> f64 -> f64 -> Camera
+resized c width height = Camera {
+  width,
+  height,
+  ...c
+}
+
+-- The camera that shows the whole layout, with a margin, at no more than 1.5×.
+pub fitted : Camera -> &Layout -> Camera
+fitted c l =
+  | bounds l is Some (x0, y0, x1, y1) =
+    margin = 80.0
+    zx = c.width / ((x1 - x0) + 2.0 * margin)
+    zy = c.height / ((y1 - y0) + 2.0 * margin)
+    Camera {
+      x = (x0 + x1) / 2.0,
+      y = (y0 + y1) / 2.0,
+      zoom = (zx.min zy).clamp min_zoom 1.5,
+      ...c
+    }
+  | _                                 = c
+
+-- A node's size in world units: the half-width of its shape.
+pub radius_of : &Kind -> f64
+radius_of k =
+  | k is Host              = 34.0
+  | k is Slot              = 26.0
+  | k is Agent             = 24.0
+  | k is PermissionRequest = 24.0
+  | k is PullRequest       = 22.0
+  | k is Task              = 20.0
+  | _                      = 18.0
+
+-- The node under a screen point: the nearest one whose shape (plus a few
+-- pixels of slack) contains it. Ties go to the smaller id, so a hit is
+-- deterministic.
+pub hit_test : &Graph -> &Layout -> &Camera -> f64 -> f64 -> Option String
+hit_test g l c sx sy =
+  w = to_world c sx sy
+  slack = 4.0 / c.zoom
+  hits = (l.bodies.iter ().filter_map (\kv -> hit_one g kv.0 kv.1.x kv.1.y w slack)).collect () : Vec (f64, String)
+  best = hits.into_iter ().fold None (\acc h -> nearer acc h)
+  best.map (\h -> h.1)
+
+hit_one : &Graph -> &String -> f64 -> f64 -> (f64, f64) -> f64 -> Option (f64, String)
+hit_one g id x y w slack =
+  | g.nodes.get (id.as_str ()) is Some n =
+    d = ((w.0 - x).powi 2 + (w.1 - y).powi 2).sqrt ()
+    | d <= radius_of (&n.kind) + slack = Some (d, id.clone ())
+    | _                                = None
+  | _                                  = None
+
+nearer : Option (f64, String) -> (f64, String) -> Option (f64, String)
+nearer acc h =
+  | acc is Some a && a.0 <= h.0 = Some a
+  | _                           = Some h
+
+@cfg test
+import crate::layout::Body
+@cfg test
+import crate::model::{Change, apply_all, delta, empty, node}
+
+@cfg test
+two : (Graph, Layout)
+two =
+  g = apply_all empty (&[delta 1 1 (Change::NodeUp $ node "a" Kind::Agent 1), delta 2 1 (Change::NodeUp $ node "h" Kind::Host 1)].to_vec ())
+  mut l = Layout::default ()
+  l.bodies.insert ("a".to_string ()) (Body {
+    x = 0.0,
+    y = 0.0,
+    heat = 0.0,
+  })
+  l.bodies.insert ("h".to_string ()) (Body {
+    x = 100.0,
+    y = 0.0,
+    heat = 0.0,
+  })
+  (g, l)
+
+test "screen and world are inverse"
+  c = Camera {
+    x = 10.0,
+    y = -5.0,
+    zoom = 2.0,
+    width = 800.0,
+    height = 600.0,
+  }
+  s = to_screen (&c) 33.0 44.0
+  w = to_world (&c) s.0 s.1
+  assert! \-> (w.0 - 33.0).abs () < 1e-9
+  assert! \-> (w.1 - 44.0).abs () < 1e-9
+
+test "zooming keeps the point under the pointer still"
+  c = camera 800.0 600.0
+  before = to_world (&c) 600.0 100.0
+  z = zoomed_at c 1.5 600.0 100.0
+  after = to_world (&z) 600.0 100.0
+  assert! \-> (before.0 - after.0).abs () < 1e-9
+  assert! \-> (before.1 - after.1).abs () < 1e-9
+  assert! \-> (z.zoom - 1.5).abs () < 1e-9
+
+test "zoom stays within its limits"
+  c = camera 800.0 600.0
+  assert_eq! \-> (zoomed_at c 100.0 0.0 0.0).zoom \-> max_zoom
+  assert_eq! \-> (zoomed_at c 0.001 0.0 0.0).zoom \-> min_zoom
+
+test "panning moves the world with the pointer"
+  c = camera 800.0 600.0
+  p = panned c 50.0 0.0
+  assert_eq! \-> to_screen (&p) 0.0 0.0 \-> (450.0, 300.0)
+
+test "a click hits the node under it, and nothing elsewhere"
+  t = two ()
+  c = camera 800.0 600.0
+  assert_eq! \-> hit_test (&t.0) (&t.1) (&c) 400.0 300.0 \-> Some ("a".to_string ())
+  assert_eq! \-> hit_test (&t.0) (&t.1) (&c) 530.0 300.0 \-> Some ("h".to_string ())
+  assert_eq! \-> hit_test (&t.0) (&t.1) (&c) 450.0 450.0 \-> None
+
+test "fitting shows the whole layout"
+  t = two ()
+  c = fitted (camera 800.0 600.0) (&t.1)
+  a = to_screen (&c) 0.0 0.0
+  h = to_screen (&c) 100.0 0.0
+  assert! \-> a.0 > 0.0 && h.0 < 800.0
+  assert! \-> (c.x - 50.0).abs () < 1e-9
