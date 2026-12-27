@@ -171,3 +171,14 @@ test "bad options are refused with a reason"
   assert! \-> (parse_args (&args (&["--frobnicate", "1"]))).is_err ()
   assert! \-> (parse_args (&args (&["--screenshot"]))).is_err ()
   assert_eq! \-> parse_args (&args (&["--help"])) \-> Ok Command::Help
+
+test "a screenshot can open sessions and set the zoom"
+  got = parse_args (&args (&["--open", "agent:s2", "--open", "agent:s1", "--zoom", "0.3"]))
+  want = Options {
+    open = ["agent:s2".to_string (), "agent:s1".to_string ()].to_vec (),
+    zoom = Some 0.3,
+    ...defaults ()
+  }
+  assert_eq! \-> got \-> Ok (Command::Run want)
+  assert! \-> (parse_args (&args (&["--zoom", "near"]))).is_err ()
+  assert_eq! \-> (defaults ()).lens \-> Lens::Everything
