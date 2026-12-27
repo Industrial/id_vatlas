@@ -1,0 +1,150 @@
+-- The demo fleet: an evening on drakkar and muninn, as the store would have
+-- recorded it, and a few minutes more that the scripted feed plays live.
+--
+-- 20:00 UTC on 26 Dec 2026: two hosts, four slots. Three sessions start; one
+-- opens PR #953, which goes red; one asks to run `nix flake lock` and waits;
+-- one sits at an idle prompt. That is the pitch's mockup, as data.
+
+import crate::model::{Change, Delta, Edge, Kind, Node}
+import crate::model::Change::{EdgeUp, Gone, NodeUp}
+import crate::model::Kind::{Agent, Host, Issue, PermissionRequest, PullRequest, Repository, Slot, Task, Worktree}
+
+-- 2026-12-26 20:00:00 UTC.
+pub t0 : i64
+t0 = 1798315200000
+
+pub minute : i64
+minute = 60000
+
+-- Minutes and seconds after t0.
+at : i64 -> i64 -> i64
+at m s = t0 + m * minute + s * 1000
+
+pub n : &str -> Kind -> &str -> &[(&str, &str)] -> i64 -> Change
+n id kind label props since = NodeUp $ Node {
+  id = id.to_string (),
+  kind,
+  label = label.to_string (),
+  props = (props.iter ().map (\p -> (p.0.to_string (), p.1.to_string ()))).collect (),
+  since,
+}
+
+pub e : &str -> &str -> &str -> &str -> &[(&str, &str)] -> i64 -> Change
+e id from to pred props since = EdgeUp $ Edge {
+  id = id.to_string (),
+  from = from.to_string (),
+  to = to.to_string (),
+  pred = pred.to_string (),
+  props = (props.iter ().map (\p -> (p.0.to_string (), p.1.to_string ()))).collect (),
+  since,
+}
+
+-- Changes at their valid times, before the cursor is assigned.
+history_changes : Vec (i64, Change)
+history_changes =
+  [ (at 0 0, n "host:drakkar" Host "drakkar" (&[("role", "builder, always on"), ("tailnet", "100.64.0.1")]) (at 0 0))
+  , (at 0 0, n "host:muninn" Host "muninn" (&[("role", "STIG test host"), ("tailnet", "100.64.0.3")]) (at 0 0))
+  , (at 0 1, n "slot:drakkar/agent-1" Slot "agent-1" (&[("state", "busy"), ("vm", "microvm-agent-1")]) (at 0 1))
+  , (at 0 1, n "slot:drakkar/agent-2" Slot "agent-2" (&[("state", "busy"), ("vm", "microvm-agent-2")]) (at 0 1))
+  , (at 0 1, n "slot:muninn/agent-2" Slot "agent-2" (&[("state", "busy"), ("vm", "microvm-agent-2")]) (at 0 1))
+  , (at 0 1, n "slot:muninn/agent-3" Slot "agent-3" (&[("state", "idle"), ("vm", "microvm-agent-3")]) (at 0 1))
+  , (at 0 2, e "on:d1" "slot:drakkar/agent-1" "host:drakkar" "on" (&[]) (at 0 2))
+  , (at 0 2, e "on:d2" "slot:drakkar/agent-2" "host:drakkar" "on" (&[]) (at 0 2))
+  , (at 0 2, e "on:m2" "slot:muninn/agent-2" "host:muninn" "on" (&[]) (at 0 2))
+  , (at 0 2, e "on:m3" "slot:muninn/agent-3" "host:muninn" "on" (&[]) (at 0 2))
+  , (at 0 3, n "repo:nixos-dotfiles" Repository "nixos-dotfiles" (&[("url", "github.com/Industrial/nixos-dotfiles")]) (at 0 3))
+  , (at 0 3, n "repo:id_vagent" Repository "id_vagent" (&[("url", "github.com/Industrial/id_vagent")]) (at 0 3))
+  , (at 0 4, n "issue:402" Issue "#402 agent-vm gateway" (&[("state", "open"), ("board", "In Progress")]) (at 0 4))
+  , (at 2 0, n "agent:a91e" Agent "a91e" (&[("state", "running"), ("turns", "38"), ("model", "opus"), ("extra calls", "0")]) (at 2 0))
+  , (at 2 0, e "runs:a91e" "agent:a91e" "slot:drakkar/agent-1" "runs_in" (&[]) (at 2 0))
+  , (at 2 5, n "wt:agent-vm-gateway" Worktree ".tmp/wt/agent-vm-gateway" (&[("branch", "feat/agent-vm-gateway")]) (at 2 5))
+  , (at 2 5, e "co:gw" "wt:agent-vm-gateway" "repo:nixos-dotfiles" "checkout_of" (&[]) (at 2 5))
+  , (at 2 6, e "works:a91e" "agent:a91e" "wt:agent-vm-gateway" "works_in" (&[]) (at 2 6))
+  , (at 3 0, n "task:leaf-3-gateway" Task "leaf-3-gateway" (&[("mission", "agent-vm"), ("state", "claimed")]) (at 3 0))
+  , (at 3 1, e "claims:a91e" "agent:a91e" "task:leaf-3-gateway" "claims" (&[]) (at 3 1))
+  , (at 3 2, e "for:leaf3" "task:leaf-3-gateway" "issue:402" "for" (&[]) (at 3 2))
+  , (at 10 0, n "agent:7c5d" Agent "7c5d" (&[("state", "running"), ("turns", "12"), ("model", "opus"), ("extra calls", "0")]) (at 10 0))
+  , (at 10 0, e "runs:7c5d" "agent:7c5d" "slot:muninn/agent-2" "runs_in" (&[]) (at 10 0))
+  , (at 10 4, n "wt:id-vagent" Worktree ".tmp/wt/id-vagent" (&[("branch", "feat/id-vagent-input")]) (at 10 4))
+  , (at 10 4, e "co:iv" "wt:id-vagent" "repo:id_vagent" "checkout_of" (&[]) (at 10 4))
+  , (at 10 5, e "works:7c5d" "agent:7c5d" "wt:id-vagent" "works_in" (&[]) (at 10 5))
+  , (at 11 0, n "task:leaf-5" Task "leaf-5-dotfiles-consume" (&[("mission", "id-vagent"), ("state", "claimed")]) (at 11 0))
+  , (at 11 1, e "claims:7c5d" "agent:7c5d" "task:leaf-5" "claims" (&[]) (at 11 1))
+  , (at 20 0, n "perm:a91e/9" PermissionRequest "Edit · flake.nix" (&[("state", "waiting"), ("tool", "Edit"), ("command", "flake.nix"), ("session", "agent:a91e"), ("source", "hook PermissionRequest")]) (at 20 0))
+  , (at 20 0, e "waits:a91e/9" "agent:a91e" "perm:a91e/9" "waits_for" (&[("tool", "Edit")]) (at 20 0))
+  , (at 21 30, Gone $ "perm:a91e/9".to_string ())
+  , (at 30 0, n "pr:953" PullRequest "PR #953" (&[("state", "green"), ("title", "feat(ai): agent-vm gateway"), ("checks", "4/4")]) (at 30 0))
+  , (at 30 0, e "opened:953" "agent:a91e" "pr:953" "opened" (&[]) (at 30 0))
+  , (at 30 1, e "in:953" "pr:953" "repo:nixos-dotfiles" "in" (&[]) (at 30 1))
+  , (at 30 2, e "fixes:953" "pr:953" "issue:402" "fixes" (&[]) (at 30 2))
+  , (at 55 0, n "pr:953" PullRequest "PR #953 · red" (&[("state", "red"), ("title", "feat(ai): agent-vm gateway"), ("checks", "3/4, flake failed")]) (at 30 0))
+  , (at 56 0, n "agent:33f0" Agent "33f0" (&[("state", "running"), ("turns", "3"), ("model", "sonnet"), ("extra calls", "0")]) (at 56 0))
+  , (at 56 0, e "runs:33f0" "agent:33f0" "slot:drakkar/agent-2" "runs_in" (&[]) (at 56 0))
+  , (at 56 30, n "agent:33f0" Agent "33f0 · idle prompt" (&[("state", "waiting"), ("turns", "4"), ("model", "sonnet"), ("extra calls", "0"), ("idle since", "20:56:30")]) (at 56 0))
+  , (at 64 11, n "agent:7c5d" Agent "7c5d" (&[("state", "waiting"), ("turns", "41"), ("model", "opus"), ("extra calls", "0")]) (at 10 0))
+  , (at 64 11, n "perm:7c5d/14" PermissionRequest "Bash · 4m" (&[("state", "waiting"), ("tool", "Bash"), ("command", "nix flake lock --update-input id_vagent"), ("session", "agent:7c5d"), ("source", "hook PermissionRequest, 21:04:11")]) (at 64 11))
+  , (at 64 11, e "waits:7c5d/14" "agent:7c5d" "perm:7c5d/14" "waits_for" (&[("tool", "Bash"), ("since", "21:04:11")]) (at 64 11))
+  ].to_vec ()
+
+-- The history, with cursors 1, 2, ….
+pub history : Vec Delta
+history = numbered (history_changes ()) 1
+
+pub numbered : Vec (i64, Change) -> u64 -> Vec Delta
+numbered cs first = ((cs.into_iter ().zip (first..u64::MAX)).map (\p -> delta_of p.0.0 p.0.1 p.1)).collect ()
+
+delta_of : i64 -> Change -> u64 -> Delta
+delta_of at change cursor = Delta {
+  cursor,
+  at,
+  change,
+}
+
+-- "Now" when the demo starts: the end of the history plus a few minutes.
+pub now : i64
+now = at 68 0
+
+-- What the feed plays live: a pause (ms of executor time) and a change at its
+-- valid time.
+pub live : Vec (u64, i64, Change)
+live =
+  [ (2500, at 68 5, n "agent:a91e" Agent "a91e" (&[("state", "running"), ("turns", "42"), ("model", "opus"), ("extra calls", "0")]) (at 2 0))
+  , (2500, at 68 10, n "task:leaf-4-docs" Task "leaf-4-docs" (&[("mission", "agent-vm"), ("state", "claimed")]) (at 68 10))
+  , (500, at 68 11, e "claims:a91e/4" "agent:a91e" "task:leaf-4-docs" "claims" (&[]) (at 68 11))
+  , (3000, at 68 20, n "perm:a91e/10" PermissionRequest "Bash · cargo test" (&[("state", "waiting"), ("tool", "Bash"), ("command", "cargo test --locked"), ("session", "agent:a91e"), ("source", "hook PermissionRequest")]) (at 68 20))
+  , (100, at 68 20, n "agent:a91e" Agent "a91e" (&[("state", "waiting"), ("turns", "42"), ("model", "opus"), ("extra calls", "0")]) (at 2 0))
+  , (100, at 68 20, e "waits:a91e/10" "agent:a91e" "perm:a91e/10" "waits_for" (&[("tool", "Bash")]) (at 68 20))
+  , (4000, at 68 40, n "pr:956" PullRequest "PR #956" (&[("state", "green"), ("title", "docs: gateway runbook"), ("checks", "4/4")]) (at 68 40))
+  , (100, at 68 40, e "in:956" "pr:956" "repo:nixos-dotfiles" "in" (&[]) (at 68 40))
+  , (100, at 68 40, e "opened:956" "agent:33f0" "pr:956" "opened" (&[]) (at 68 40))
+  ].to_vec ()
+
+@cfg test
+import std::collections::BTreeSet
+@cfg test
+import crate::lens::{Lens, view_of, waiting_count}
+@cfg test
+import crate::model::{apply_all, as_of, empty}
+
+test "the history is numbered from 1 and ordered in time"
+  h = history ()
+  assert_eq! \-> h[0].cursor \-> 1
+  assert! \-> (h.windows 2).all (\w -> w[0].at <= w[1].at && w[0].cursor + 1 == w[1].cursor)
+
+test "at the end of the history three nodes need the person"
+  g = apply_all empty (&history ())
+  assert_eq! \-> waiting_count (&g) \-> 3
+  assert! \-> g.nodes.contains_key ("perm:7c5d/14")
+  assert! \-> !g.nodes.contains_key ("perm:a91e/9")
+
+test "at 20:20 the first permission prompt was waiting, PR #953 did not exist"
+  g = as_of (&history ()) (at 20 30)
+  assert! \-> g.nodes.contains_key ("perm:a91e/9")
+  assert! \-> !g.nodes.contains_key ("pr:953")
+
+test "the fleet lens shows both hosts and all four slots"
+  g = apply_all empty (&history ())
+  v = view_of (&g) Lens::Fleet (&BTreeSet::new ())
+  assert! \-> v.nodes.contains ("host:muninn")
+  assert! \-> v.nodes.contains ("slot:muninn/agent-3")
+  assert_eq! \-> (v.nodes.iter ().filter (\id -> id.starts_with "slot:")).count () \-> 4

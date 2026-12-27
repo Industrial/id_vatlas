@@ -1,0 +1,189 @@
+-- `AtlasSource`: where the graph comes from.
+--
+--   subscribe  the deltas of a lens's query, from the start of the log, then
+--              live: each element is a batch (whatever arrived together)
+--   as_of      the graph as it was at a valid time
+--   name       what the status line calls it
+--
+-- `Scripted` is the in-memory implementation: a log of deltas behind a lock,
+-- and one wake-up queue per subscriber. A subscriber reads the log from its
+-- own cursor, so whatever order appends race in, every subscriber sees the
+-- log's order. `play` feeds it the demo's live script on the executor's clock.
+--
+-- The id_effect_graph implementation (its RPC `GraphService`: transact,
+-- query, watch with resume-by-cursor) is the same three calls; it lands when
+-- that crate does (ADR 0022, target id_effect 0.14).
+
+import std::sync::{Arc, Mutex}
+import std::time::Duration
+
+import id_effect::{Effect, HNil, Never, Queue, Stream, effect, sleep, succeed, suspend}
+
+import crate::common::SourceError
+import crate::demo
+import crate::model::{Change, Delta, Graph, as_of}
+
+pub class AtlasSource
+  name : &Self -> String
+  subscribe : &Self -> String -> Stream (Vec Delta) SourceError HNil
+  as_of : &Self -> i64 -> Effect Graph SourceError HNil
+
+pub newtype SourceTool = SourceTool (pub Arc (dyn AtlasSource + Send + Sync))
+
+instance Clone SourceTool
+  clone : &Self -> Self
+  clone it = SourceTool $ Arc::clone $ &it.0
+
+-- The in-memory source.
+@derive Clone Default
+pub data Scripted
+  pub log         (Arc (Mutex (Vec Delta)))
+  pub subscribers (Arc (Mutex (Vec (Queue ()))))
+
+-- A source holding `log`.
+pub scripted_with : Vec Delta -> Scripted
+scripted_with log = Scripted {
+  log = Arc::new $ Mutex::new log,
+  subscribers = Arc::new $ Mutex::new $ Vec::new (),
+}
+
+-- The demo source: the evening's history, before the live script plays.
+pub demo_source : Scripted
+demo_source = scripted_with $ demo::history ()
+
+-- A copy of the log.
+pub log_of : &Scripted -> Vec Delta
+log_of s = (s.log.lock ().map (\l -> l.clone ())).unwrap_or_default ()
+
+-- The deltas from `from` on.
+pub tail_of : &Arc (Mutex (Vec Delta)) -> usize -> Vec Delta
+tail_of log from = (log.lock ().map (\l -> ((l.iter ().skip from).cloned ()).collect ())).unwrap_or_default ()
+
+-- The latest valid time in the log (the demo's "now" before anything ran).
+pub latest_of : &Scripted -> i64
+latest_of s = (((log_of s).iter ().map (\d -> d.at)).max ().unwrap_or (demo::now ())).max (demo::now ())
+
+-- Append changes at a valid time, as one batch with the next cursors, and
+-- wake every subscriber. The batch is in the log before anyone is woken.
+pub append : &Scripted -> i64 -> Vec Change -> Effect () Never HNil
+append s at changes =
+  log = Arc::clone $ &s.log
+  subs = Arc::clone $ &s.subscribers
+  wakes = suspend $ move \-> succeed $ pushed (&log) (&subs) at changes
+  wakes.flat_map (move \qs -> woken qs)
+
+pushed : &Arc (Mutex (Vec Delta)) -> &Arc (Mutex (Vec (Queue ()))) -> i64 -> Vec Change -> Vec (Queue ())
+pushed log subs at changes =
+  | log.lock () is Ok held =
+    mut l = held
+    first = (l.last ().map (\d -> d.cursor)).unwrap_or 0
+    (changes.into_iter ().zip (1..u64::MAX)).for_each (\p -> l.push (Delta {
+      cursor = first + p.1,
+      at,
+      change = p.0,
+    }))
+    (subs.lock ().map (\v -> v.clone ())).unwrap_or_default ()
+  | _                      = Vec::new ()
+
+woken : Vec (Queue ()) -> Effect () Never HNil
+woken qs = effect!
+  for q in qs {
+    ~q.offer::<Never, HNil>(());
+  }
+  ()
+
+-- The batch from `from` on, waiting for a wake-up when there is none yet.
+next_batch : Arc (Mutex (Vec Delta)) -> Queue () -> usize -> Effect (Option (Vec Delta, usize)) SourceError HNil
+next_batch log wake from = effect!
+  let mut batch = tail_of(&log, from);
+  if batch.is_empty() {
+    ~wake.take::<HNil>().map_err(|e| SourceError::Unreachable(format!("{e:?}")));
+    batch = tail_of(&log, from);
+  }
+  let next = from + batch.len();
+  Some((batch, next))
+
+-- Subscribe: register a wake-up queue, then read the log from the start.
+subscribed : &Scripted -> Stream (Vec Delta) SourceError HNil
+subscribed s =
+  wake = Queue::unbounded ()
+  registered (&s.subscribers) (wake.clone ())
+  log = Arc::clone $ &s.log
+  Stream::unfold_effect 0 (move \from -> next_batch (Arc::clone $ &log) (wake.clone ()) from)
+
+registered : &Arc (Mutex (Vec (Queue ()))) -> Queue () -> ()
+registered subs q =
+  | subs.lock () is Ok held =
+    mut v = held
+    v.push q
+  ()
+
+name (it Scripted) = "scripted demo".to_string ()
+
+subscribe (it Scripted) _query = subscribed it
+
+as_of (it Scripted) t =
+  log = Arc::clone $ &it.log
+  suspend $ move \-> succeed $ as_of (&tail_of (&log) 0) t
+
+-- Something a source needs running while the window is open (the scripted
+-- source: its live script), run on id_effect's runtime.
+pub class Driver
+  drive : &Self -> Effect () Never HNil
+
+pub newtype DriverTool = DriverTool (pub Arc (dyn Driver + Send + Sync))
+
+instance Clone DriverTool
+  clone : &Self -> Self
+  clone it = DriverTool $ Arc::clone $ &it.0
+
+drive (it Scripted) = play $ it.clone ()
+
+-- The demo's live script, on the executor's clock: each step waits its pause,
+-- then appends its change.
+pub play : Scripted -> Effect () Never HNil
+play s = (Stream::from_vec $ demo::live ()).run_for_each_effect (move \step -> played (s.clone ()) step)
+
+played : Scripted -> (u64, i64, Change) -> Effect () Never HNil
+played s step = effect!
+  ~sleep::<Never, HNil>(Duration::from_millis(step.0));
+  ~append(&s, step.1, vec![step.2]);
+  ()
+
+@cfg test
+import id_effect::testing::run_test
+@cfg test
+import crate::model::{Kind, apply_all, empty}
+
+@cfg test
+collected : Stream (Vec Delta) SourceError HNil -> usize -> Vec Delta
+collected stream batches =
+  exit = run_test $ (stream.take batches).run_collect ()
+  ((exit.into_result ().map (\bs -> bs.concat ())).map_err (\_e -> ())).unwrap_or_default ()
+
+test "a subscription starts with the whole log"
+  s = demo_source ()
+  got = collected (s.subscribe ("everything".to_string ())) 1
+  assert_eq! \-> got.len () \-> demo::history ().len ()
+
+test "appended changes reach a subscriber in log order, with the next cursors"
+  s = demo_source ()
+  stream = s.subscribe ("everything".to_string ())
+  n = demo::history ().len ()
+  run_test $ append (&s) 5 ([demo::n "x:1" Kind::Task "one" (&[]) 5, demo::n "x:2" Kind::Task "two" (&[]) 5].to_vec ())
+  got = collected stream 1
+  assert_eq! \-> got.len () \-> n + 2
+  assert_eq! \-> got[n].cursor \-> (n as u64) + 1
+  assert_eq! \-> got[n + 1].cursor \-> (n as u64) + 2
+
+test "the live script plays on the executor's clock"
+  s = demo_source ()
+  run_test $ play $ s.clone ()
+  assert_eq! \-> (log_of (&s)).len () \-> demo::history ().len () + demo::live ().len ()
+  g = apply_all empty (&log_of (&s))
+  assert! \-> g.nodes.contains_key ("perm:a91e/10")
+
+test "as_of answers from the log"
+  s = demo_source ()
+  g = (run_test $ s.as_of (demo::t0 () + 20 * demo::minute () + 30000)).into_result ().map_err (\_e -> ())
+  assert! \-> (g.map (\g -> g.nodes.contains_key ("perm:a91e/9"))).unwrap_or false
