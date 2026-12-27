@@ -44,6 +44,7 @@ voltaic!(source);
 voltaic!(commands);
 voltaic!(vpilot);
 voltaic!(graph);
+voltaic!(chat);
 voltaic!(scene);
 voltaic!(paint);
 voltaic!(state);

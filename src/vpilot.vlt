@@ -465,6 +465,21 @@ partial_in line = rust
       _ => None,
   }
 
+-- What a tool call works on, from its input JSON: the file, the command,
+-- the pattern, the URL, or what it was asked.
+pub input_summary : &str -> String
+input_summary input = rust
+  let v: serde_json::Value = match serde_json::from_str(input) {
+      Ok(v) => v,
+      Err(_) => return input.chars().take(120).collect(),
+  };
+  for k in ["file_path", "command", "pattern", "url", "path", "description", "query", "prompt"] {
+      if let Some(s) = v.get(k).and_then(|x| x.as_str()) {
+          return s.lines().next().unwrap_or("").to_string();
+      }
+  }
+  String::new()
+
 -- The request line for an answer.
 answer_for : &str -> Answer -> String
 answer_for s answer =
@@ -571,3 +586,7 @@ test "watch lines: a partial's text, a reply or a stop clears it, the rest says 
   assert_eq! \-> partial_in "{{\"event\":\"state\",\"session\":\"v1\",\"at_ms\":3,\"state\":\"running\"}}" \-> None
   assert_eq! \-> partial_in "{{\"event\":\"hook\",\"session\":\"v1\",\"at_ms\":4}}" \-> None
   assert_eq! \-> partial_in "not json" \-> None
+
+test "a tool call's input says what it works on"
+  assert_eq! \-> input_summary "{{\"file_path\":\"/w/calc.py\"}}" \-> "/w/calc.py"
+  assert_eq! \-> input_summary "{{\"command\":\"git status\\ngit log\"}}" \-> "git status"

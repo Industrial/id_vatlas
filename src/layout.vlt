@@ -328,7 +328,7 @@ placed_card : &Option String -> &BTreeSet String -> bool
 placed_card card placed = card.as_ref ().is_some_and (\c -> placed.contains (c))
 
 -- `a` when `test`, else `b`.
-either : bool -> f64 -> f64 -> f64
+pub either : bool -> f64 -> f64 -> f64
 either yes a b =
   | yes = a
   | _    = b
@@ -684,7 +684,7 @@ test "five thousand nodes lay out, and only what is on screen is drawn"
     height = 800.0,
   }
   t1 = std::time::Instant::now ()
-  ms = crate::scene::marks (&g) (&v) (&l) (&c) None (&BTreeSet::new ()) 1
+  ms = crate::scene::marks (&g) (&v) (&l) (&c) None (&BTreeSet::new ()) 1 (&crate::chat::Chat::default ())
   drawn = t1.elapsed ()
   seen = (crate::scene::visible (&l) (&c)).len ()
   eprintln! \-> "layout {} bodies in {:?}; {} visible, {} marks in {:?}" \-> l.bodies.len () \-> laid \-> seen \-> ms.len () \-> drawn

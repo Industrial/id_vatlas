@@ -14,7 +14,7 @@ import parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride,
 import peniko::{Color, Fill}
 
 import crate::scene::{Align, Mark, Shape}
-import crate::scene::Mark::{Arrow, Curve, Figure, Glow, Label, Line, Rect, Text}
+import crate::scene::Mark::{Arrow, Curve, Figure, Glow, Hot, Label, Line, Rect, Text}
 import crate::scene::Shape::{Diamond, Disc, Pill, Rounded, Square}
 
 -- Inter 4.1 (SIL OFL 1.1, assets/OFL.txt).
@@ -101,6 +101,8 @@ painted scene f m at =
     scene.stroke (&stroke_of (*w) (*dashed)) at (colour (*c)) None (&p)
   | m is Text x y size c text weight align =
     text_mark scene f (text.as_str ()) (*x) (*y) (*size) (*c) (*weight) (*align) at
+  -- Hotspots are not drawn.
+  | m is Hot _x _y _w _h _a = ()
 
 filled : PaintScene s => &mut s -> &RoundedRect -> u32 -> Affine -> ()
 filled scene shape fill at =

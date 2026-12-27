@@ -239,8 +239,20 @@ view_of set at =
 
 visible_node : &BTreeSet (String, String) -> &BTreeMap String (Vec Stmt) -> &String -> &Vec Stmt -> i64 -> Option (String, Node)
 visible_node tg by id stmts at =
-  | kind_in stmts is Some k && shown tg by id (&k) = Some (id.clone (), node_for tg id (&k) stmts at)
+  | kind_in stmts is Some k && shown tg by id (&k) = Some (id.clone (), in_repo by (node_for tg id (&k) stmts at) stmts)
   | _                                              = None
+
+-- A file is labelled by its path in its repository (`src/calc.py`).
+in_repo : &BTreeMap String (Vec Stmt) -> Node -> &Vec Stmt -> Node
+in_repo by n stmts =
+  repo = ((out stmts "part_of").and_then (\r -> (by.get (&r)).cloned ())).and_then (\rs -> lit (&rs) "path")
+  path = lit stmts "path"
+  rel = (repo.zip path).and_then (\p -> ((p.1.strip_prefix (p.0.as_str ())).map (\r -> r.trim_start_matches '/')).map (\r -> r.to_string ()))
+  | rel is Some r && !r.is_empty () = Node {
+    label = crate::vpilot::short (&r),
+    ...n
+  }
+  | _ = n
 
 -- A node as drawn, without the time it became so.
 same_node : &Node -> &Node -> bool

@@ -23,7 +23,8 @@ import crate::lens::{Lens, lens_name, lens_query, lenses, waiting_count}
 import crate::model::{Delta, Node, age, clock, edges_of, kind_counts, kind_name, state_of}
 import crate::scene::colour_of
 import crate::source::{DriverTool, SourceTool}
-import crate::state::{Atlas, toggled_open, zoom_label, chose_lens, dragged, fit, live, needing, pressed, received, released, rewound, select, selected_node, shown, sized, time_at, timeline_at, toggled_expand, with_prompt, with_status, zoomed}
+import crate::chat::{asked_for, suggestions, to_watch, watched, with_blob, with_partial}
+import crate::state::{Atlas, blobs_wanted, composer_box, hot_command, hot_under, with_chat, toggled_open, zoom_label, chose_lens, dragged, fit, live, needing, pressed, received, released, rewound, select, selected_node, shown, sized, time_at, timeline_at, toggled_expand, with_prompt, with_status, zoomed}
 
 -- The canvas's origin in the window (assets/atlas.css: the left pane's width,
 -- the top bar's height).
@@ -154,6 +155,136 @@ act w atlas n a = rust
       atlas.set(next);
   })
 
+-- A long text the open chats need, fetched from the source into the chat.
+fetch_blob : Wiring -> Signal Atlas -> String -> ()
+fetch_blob w atlas hex = rust
+  let mut atlas = atlas;
+  spawn(async move {
+      match Runtime::global().run(w.source.0.blob(hex.clone())).await {
+          Exit::Success(text) => {
+              let a = atlas.read().clone();
+              let chat = with_blob(a.chat.clone(), hex, text);
+              atlas.set(with_chat(a, chat));
+          }
+          Exit::Failure(cause) => {
+              let next = with_status(atlas.read().clone(), format!("blob {hex}: {cause:?}"));
+              atlas.set(next);
+          }
+      }
+  })
+
+-- What an open session's assistant is writing, followed until the stream
+-- ends (vpilot's `watch`, pulled a chunk at a time on id_effect's runtime).
+follow_partials : Wiring -> Signal Atlas -> String -> String -> ()
+follow_partials w atlas card id = rust
+  let mut atlas = atlas;
+  let stream = w.source.0.partials(id);
+  spawn(async move {
+      let mut stream: Stream<String, crate::common::SourceError, HNil> = stream;
+      loop {
+          match Runtime::global().run(stream.next_chunk()).await {
+              Exit::Success(Some((chunk, rest))) => {
+                  if let Some(text) = chunk.into_vec().pop() {
+                      let a = atlas.read().clone();
+                      let chat = with_partial(a.chat.clone(), card.clone(), text);
+                      atlas.set(with_chat(a, chat));
+                  }
+                  stream = rest;
+              }
+              _ => {
+                  let a = atlas.read().clone();
+                  let chat = watched(a.chat.clone(), card.clone(), false);
+                  atlas.set(with_chat(a, chat));
+                  break;
+              }
+          }
+      }
+  })
+
+-- A hotspot that is the shell's to run: the clipboard, or a command.
+hot_effect : Wiring -> Signal Atlas -> &Atlas -> String -> ()
+hot_effect w atlas a hot = rust
+  if let Some(text) = hot.strip_prefix("copy:") {
+      copied(atlas, text.to_string());
+  } else if let Some((n, act_now)) = hot_command(a, &hot) {
+      act(w, atlas, n, act_now);
+  }
+
+-- Text onto the clipboard (kept open: on X11 a clipboard owns what it holds).
+copied : Signal Atlas -> String -> ()
+copied atlas text = rust
+  static CLIPBOARD: std::sync::OnceLock<Mutex<Option<arboard::Clipboard>>> = std::sync::OnceLock::new();
+  let mut atlas = atlas;
+  let held = CLIPBOARD.get_or_init(|| Mutex::new(arboard::Clipboard::new().ok()));
+  let result = match held.lock() {
+      Ok(mut c) => match c.as_mut() {
+          Some(c) => c.set_text(text.clone()).map_err(|e| e.to_string()),
+          None => Err("no clipboard".to_string()),
+      },
+      Err(_) => Err("clipboard lock".to_string()),
+  };
+  let message = match result {
+      Ok(()) => format!("copied {} lines", text.lines().count()),
+      Err(e) => format!("copy failed: {e}"),
+  };
+  let next = with_status(atlas.read().clone(), message);
+  atlas.set(next)
+
+-- The open chat's composer: a text box laid over the canvas's composer, with
+-- `/` and `@` suggestions above it. Enter sends (vpilot queues it while a
+-- turn runs), Esc interrupts; a node dragged here is mentioned.
+composer : Wiring -> Signal Atlas -> &Atlas -> Element
+composer w atlas a = rust
+  let mut atlas = atlas;
+  let Some((card, x, y, width, height)) = composer_box(a) else {
+      return rsx! {};
+  };
+  if a.as_of.is_some() {
+      return rsx! {};
+  }
+  let Some(node) = shown(a).nodes.get(&card).cloned() else {
+      return rsx! {};
+  };
+  let size = (13.0 * a.camera.zoom).clamp(9.0, 22.0);
+  let prompt = a.prompt.clone();
+  let hints = suggestions(shown(a), &prompt);
+  let above = y - 6.0 - 24.0 * hints.len() as f64;
+  let w_key = w.clone();
+  let s_up = w.shared.clone();
+  rsx! {
+      input {
+          class: "composer",
+          r#type: "text",
+          style: "left: {x}px; top: {y}px; width: {width}px; height: {height}px; font-size: {size}px;",
+          value: "{prompt}",
+          placeholder: "Reply, / for commands, @ for anything in the graph",
+          oninput: move |e: Event<FormData>| { let next = with_prompt(atlas.read().clone(), e.value()); atlas.set(next); },
+          onkeydown: move |e: Event<KeyboardData>| {
+              match e.key() {
+                  Key::Enter => act(w_key.clone(), atlas, node.clone(), crate::actions::Action::SendPrompt),
+                  Key::Escape => act(w_key.clone(), atlas, node.clone(), crate::actions::Action::Interrupt),
+                  _ => {}
+              }
+          },
+          onmouseup: move |e: Event<MouseData>| {
+              let p = e.client_coordinates();
+              let n = released(current(atlas, &s_up), p.x - canvas_left(), p.y - canvas_top());
+              atlas.set(n);
+          },
+      }
+      if !hints.is_empty() {
+          div { class: "suggest", style: "left: {x}px; top: {above}px; width: {width}px;",
+              for (label, text) in hints {
+                  div {
+                      class: "s",
+                      onclick: move |_| { let next = with_prompt(atlas.read().clone(), text.clone()); atlas.set(next); },
+                      "{label}"
+                  }
+              }
+          }
+      }
+  }
+
 -- The root component.
 pub app : Element
 app = rust
@@ -173,6 +304,31 @@ app = rust
           feed(w1.clone(), atlas);
       }
   });
+  // The open chats' long texts and partial text: asked for once each, as
+  // the state comes to need them.
+  let w2 = wiring.clone();
+  use_effect(move || {
+      let a = atlas.read().clone();
+      if !w2.live {
+          return;
+      }
+      let hexes = blobs_wanted(&a);
+      let follow = to_watch(shown(&a), &a.opened, &a.chat);
+      if hexes.is_empty() && follow.is_empty() {
+          return;
+      }
+      let mut chat = asked_for(a.chat.clone(), &hexes);
+      for (card, _) in &follow {
+          chat = watched(chat, card.clone(), true);
+      }
+      atlas.set(with_chat(a, chat));
+      for h in hexes {
+          fetch_blob(w2.clone(), atlas, h);
+      }
+      for (card, id) in follow {
+          follow_partials(w2.clone(), atlas, card, id);
+      }
+  });
   let a = atlas.read().clone();
   let frame = published(&shared, &a);
   let g = shown(&a).clone();
@@ -190,6 +346,7 @@ app = rust
   let s_zoom_out = shared.clone();
   let s_fit = shared.clone();
   let w_time = wiring.clone();
+  let w_hot = wiring.clone();
   rsx! {
       style { {css()} }
       div { class: "app",
@@ -249,10 +406,18 @@ app = rust
                       },
                       onmouseup: move |e: Event<MouseData>| {
                           let p = e.client_coordinates();
-                          let n = released(current(atlas, &s_up), p.x - canvas_left(), p.y - canvas_top());
+                          let (x, y) = (p.x - canvas_left(), p.y - canvas_top());
+                          let a0 = current(atlas, &s_up);
+                          let click = a0.press.is_some_and(|q| (q.0 - x).abs() < 4.0 && (q.1 - y).abs() < 4.0);
+                          let hot = if click { hot_under(&a0, x, y) } else { None };
+                          let n = released(a0.clone(), x, y);
                           atlas.set(n);
+                          if let Some(h) = hot {
+                              hot_effect(w_hot.clone(), atlas, &a0, h);
+                          }
                       },
                   }
+                  {composer(wiring.clone(), atlas, &a)}
               }
               div { class: "right",
                   {inspector(wiring.clone(), atlas, &a, selected.clone())}

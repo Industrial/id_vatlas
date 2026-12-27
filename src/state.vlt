@@ -9,6 +9,8 @@ import std::collections::BTreeSet
 import crate::layout::{Layout, laid_out}
 import crate::lens::{Lens, View, view_of, waiting_count}
 import crate::model::{Delta, Graph, Node, apply_all, empty}
+import crate::actions::Action
+import crate::chat::{Chat, mentioned, scrolled, toggled_thought, wanted}
 import crate::scene::{Mark, detail_at, detail_name, marks}
 import crate::view::{Camera, camera, centred_on, fitted, hit_test, panned, resized, zoomed_at}
 
@@ -36,6 +38,10 @@ pub data Atlas
   -- Where the pointer went down, and where a drag last was, in canvas pixels.
   pub press    (Option (f64, f64))
   pub drag     (Option (f64, f64))
+  -- A chip taken by a drag (dropped on a composer, it is mentioned there).
+  pub grabbed  (Option String)
+  -- The open sessions' chats: fetched texts, partial text, folds, scroll.
+  pub chat     Chat
 
 pub atlas : i64 -> i64 -> f64 -> f64 -> Atlas
 atlas start latest width height = Atlas {
@@ -55,6 +61,8 @@ atlas start latest width height = Atlas {
   prompt = String::new (),
   press = None,
   drag = None,
+  grabbed = None,
+  chat = Chat::default (),
 }
 
 -- The graph on screen: the past while rewound, else the live one.
@@ -115,6 +123,13 @@ chose_lens a l = relaid $ Atlas {
 -- it in place (or closes it).
 pub clicked : Atlas -> f64 -> f64 -> Atlas
 clicked a x y =
+  hot = hot_under (&a) x y
+  | hot is Some h = hotted a (&h)
+  | _             = picked a x y
+
+-- A click on a box: select it, or open the selected session.
+picked : Atlas -> f64 -> f64 -> Atlas
+picked a x y =
   hit = hit_test (shown (&a)) (&a.layout) (&a.camera) x y
   again = hit.is_some () && hit == a.selected
   card = (hit.as_ref ().and_then (\id -> a.layout.bodies.get (id.as_str ()))).is_some_and (\b -> b.role == crate::layout::Role::Card)
@@ -123,6 +138,70 @@ clicked a x y =
     selected = hit,
     ...a
   }
+
+-- What a click at (x, y) on the canvas hits that is not a box: a hotspot
+-- of an open chat (the topmost).
+pub hot_under : &Atlas -> f64 -> f64 -> Option String
+hot_under a x y = hot_at (&marks_of a) x y
+
+pub hot_at : &[Mark] -> f64 -> f64 -> Option String
+hot_at ms x y = ((ms.iter ().rev ()).find_map (\m -> hot_hit m x y))
+
+hot_hit : &Mark -> f64 -> f64 -> Option String
+hot_hit m px py =
+  | m is Mark::Hot x y w h action && px >= *x && px <= *x + *w && py >= *y && py <= *y + *h = Some action.clone ()
+  | _ = None
+
+-- A hotspot's change to the window (a thought unfolded, a thread
+-- scrolled); the ones that are commands (`hot_command`) or the clipboard
+-- are the shell's, and leave the state as it is.
+pub hotted : Atlas -> &str -> Atlas
+hotted a h =
+  | (h.strip_prefix "think:") is Some id = Atlas {
+    chat = toggled_thought (a.chat.clone ()) (id.to_string ()),
+    ...a
+  }
+  | (h.strip_prefix "up:") is Some id = Atlas {
+    chat = scrolled (a.chat.clone ()) (id.to_string ()) 240.0,
+    ...a
+  }
+  | (h.strip_prefix "down:") is Some id = Atlas {
+    chat = scrolled (a.chat.clone ()) (id.to_string ()) (-240.0),
+    ...a
+  }
+  | _ = a
+
+-- A hotspot that is a command: an answer to a request, a send.
+pub hot_command : &Atlas -> &str -> Option (Node, Action)
+hot_command a h =
+  parts = (h.split_once ':').unwrap_or ((h, ""))
+  action =
+    | parts.0 == "allow"  = Some Action::Allow
+    | parts.0 == "always" = Some Action::AllowAlways
+    | parts.0 == "deny"   = Some Action::Deny
+    | parts.0 == "send"   = Some Action::SendPrompt
+    | _                   = None
+  node = ((shown a).nodes.get (parts.1)).cloned ()
+  node.zip action
+
+-- The open chat whose composer is on screen, and its box (canvas pixels).
+pub composer_box : &Atlas -> Option (String, f64, f64, f64, f64)
+composer_box a = (marks_of a).iter ().find_map (\m -> composer_of m)
+
+composer_of : &Mark -> Option (String, f64, f64, f64, f64)
+composer_of m =
+  | m is Mark::Hot x y w h action = (action.strip_prefix "compose:").map (\id -> (id.to_string (), *x, *y, *w, *h))
+  | _ = None
+
+-- The blobs the open chats need now.
+pub blobs_wanted : &Atlas -> Vec String
+blobs_wanted a = wanted (shown a) (&a.layout) (&a.opened) (&a.chat)
+
+pub with_chat : Atlas -> Chat -> Atlas
+with_chat a chat = Atlas {
+  chat,
+  ...a
+}
 
 pub selected_node : &Atlas -> Option Node
 selected_node a = a.selected.as_ref ().and_then (\id -> ((shown a).nodes.get (id.as_str ())).cloned ())
@@ -148,14 +227,22 @@ toggled_expand a id =
 
 -- Pointer down, move (a drag pans), up.
 pub pressed : Atlas -> f64 -> f64 -> Atlas
-pressed a x y = Atlas {
-  press = Some (x, y),
-  drag = Some (x, y),
-  ...a
-}
+pressed a x y =
+  hit = hit_test (shown (&a)) (&a.layout) (&a.camera) x y
+  chip = hit.filter (\id -> (a.layout.bodies.get (id.as_str ())).is_some_and (\b -> b.role == crate::layout::Role::Chip))
+  Atlas {
+    press = Some (x, y),
+    drag = Some (x, y),
+    grabbed = chip,
+    ...a
+  }
 
 pub dragged : Atlas -> f64 -> f64 -> Atlas
 dragged a x y =
+  | a.grabbed.is_some () = Atlas {
+    drag = Some (x, y),
+    ...a
+  }
   | a.drag is Some (x0, y0) && ((x - x0).abs () > 0.5 || (y - y0).abs () > 0.5) = Atlas {
     camera = panned a.camera (x - x0) (y - y0),
     drag = Some (x, y),
@@ -171,9 +258,17 @@ released a x y =
   up = Atlas {
     press = None,
     drag = None,
-    ...a
+    grabbed = None,
+    ...a.clone ()
   }
+  onto = (composer_box (&a)).filter (\b -> x >= b.1 && x <= b.1 + b.3 && y >= b.2 && y <= b.2 + b.4)
+  dropped = (a.grabbed.as_ref ()).and_then (\id -> ((shown (&a)).nodes.get (id.as_str ())).cloned ())
   | was_click = clicked up x y
+  | onto.is_some () && dropped is Some n = Atlas {
+    prompt = mentioned (&up.prompt) (&n),
+    status = "mentioned {n.label}",
+    ...up
+  }
   | _         = up
 
 -- Zoom about the canvas centre.
@@ -248,7 +343,7 @@ with_status a text = Atlas {
 
 -- What the canvas draws.
 pub marks_of : &Atlas -> Vec Mark
-marks_of a = marks (shown a) (&view a) (&a.layout) (&a.camera) (a.selected.clone ()) (&a.opened) (a.as_of.unwrap_or a.latest)
+marks_of a = marks (shown a) (&view a) (&a.layout) (&a.camera) (a.selected.clone ()) (&a.opened) (a.as_of.unwrap_or a.latest) (&a.chat)
 
 -- The zoom as the header shows it: "100% · glance".
 pub zoom_label : &Atlas -> String
@@ -368,3 +463,44 @@ test "a press and release in one place is a click"
   p = centre_of (&a) "agent:s2"
   up = released (pressed a p.0 p.1) (p.0 + 1.0) p.1
   assert_eq! \-> up.selected \-> Some ("agent:s2".to_string ())
+
+@cfg test
+opened_demo : Atlas
+opened_demo = toggled_open (demo ()) ("agent:s2".to_string ())
+
+@cfg test
+hot_spot : &Atlas -> &str -> (f64, f64)
+hot_spot a name =
+  ms = marks_of a
+  (ms.iter ().find_map (\m -> spot_of m name)).expect "the hotspot is drawn"
+
+@cfg test
+spot_of : &Mark -> &str -> Option (f64, f64)
+spot_of m name =
+  | m is Mark::Hot x y w h a && a == name = Some ((*x + *w / 2.0, *y + *h / 2.0))
+  | _ = None
+
+test "clicking a thought unfolds it; an answer's hotspot is a command for the request"
+  a = opened_demo ()
+  p = hot_spot (&a) "think:think:s2/2"
+  b = clicked (a.clone ()) p.0 p.1
+  assert! \-> b.chat.unfolded.contains ("think:s2/2")
+  assert_eq! \-> b.selected \-> a.selected
+  allow = hot_command (&a) "allow:perm:s2/2"
+  assert_eq! \-> (allow.map (\c -> (c.0.id, c.1))) \-> Some (("perm:s2/2".to_string (), Action::Allow))
+  assert_eq! \-> ((hot_command (&a) "always:perm:s2/2").map (\c -> c.1)) \-> Some (Action::AllowAlways)
+  assert! \-> (hot_command (&a) "think:x").is_none ()
+
+test "a chip dragged onto the composer is mentioned in the prompt, and the camera stays"
+  a = opened_demo ()
+  chip = centre_of (&a) "file:src/credential.vlt"
+  target = composer_box (&a)
+  assert! \-> target.is_some ()
+  t = target.unwrap_or_default ()
+  down = pressed (a.clone ()) chip.0 chip.1
+  assert_eq! \-> down.grabbed \-> Some ("file:src/credential.vlt".to_string ())
+  moving = dragged down (t.1 + 10.0) (t.2 + 10.0)
+  assert_eq! \-> moving.camera \-> a.camera
+  up = released moving (t.1 + 10.0) (t.2 + 10.0)
+  assert! \-> up.prompt.contains ("@src/credential.vlt")
+  assert_eq! \-> up.grabbed \-> None

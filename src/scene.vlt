@@ -12,7 +12,9 @@
 -- calls show their output (deep). Only what is on screen is marked (culling),
 -- and text is left out where it would be too small to read.
 
-import std::collections::BTreeSet
+import std::collections::{BTreeMap, BTreeSet}
+
+import crate::chat::{Block, Chat, blocks, meter, meter_text, num_of}
 
 import crate::layout::{Body, Layout, Role}
 import crate::lens::{View, needs_me}
@@ -50,6 +52,9 @@ pub data Mark
   | Curve f64 f64 f64 f64 f64 f64 f64 f64 f64 Rgba bool
   -- x, y (vertical centre), size, colour, text, weight, alignment.
   | Text f64 f64 f64 Rgba String u16 Align
+  -- A clickable area (not drawn): x, y, w, h and what a click on it does
+  -- (`think:ID`, `copy:TEXT`, `allow:ID`, `compose:ID` …).
+  | Hot f64 f64 f64 f64 String
 
 -- The text weight that asks the painter for the monospace face (code).
 pub mono : u16
@@ -187,8 +192,8 @@ state_colour st =
   | _               = idle
 
 -- The marks for the shown part of a graph.
-pub marks : &Graph -> &View -> &Layout -> &Camera -> Option String -> &BTreeSet String -> i64 -> Vec Mark
-marks g v l c selected opened now =
+pub marks : &Graph -> &View -> &Layout -> &Camera -> Option String -> &BTreeSet String -> i64 -> &Chat -> Vec Mark
+marks g v l c selected opened now chat =
   d = detail_at c.zoom
   seen = visible l c
   bodies = ((l.bodies.iter ().filter (\kv -> seen.contains (kv.0)))).collect () : Vec (&String, &Body)
@@ -196,9 +201,9 @@ marks g v l c selected opened now =
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Region)).for_each (\kv -> region_marks (&mut out) g kv.0 kv.1 c d)
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Container)).for_each (\kv -> container_marks (&mut out) g l kv.0 kv.1 c d)
   | d != Fleet =
-    edge_marks (&mut out) g v l c (&seen) now
+    edge_marks (&mut out) g v l c (&seen) opened now
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Chip)).for_each (\kv -> chip_marks (&mut out) g kv.0 kv.1 c d)
-  (bodies.iter ().filter (\kv -> kv.1.role == Role::Card)).for_each (\kv -> card_marks (&mut out) g l kv.0 kv.1 c (card_detail d (opened.contains (kv.0))) now)
+  (bodies.iter ().filter (\kv -> kv.1.role == Role::Card)).for_each (\kv -> card_marks (&mut out) g l kv.0 kv.1 c (card_detail d (opened.contains (kv.0))) now chat)
   | selected.as_ref ().and_then (\id -> l.bodies.get (id.as_str ())) is Some b =
     p = to_screen c b.x b.y
     out.push (Rect (p.0 - 4.0) (p.1 - 4.0) (b.w * c.zoom + 8.0) (b.h * c.zoom + 8.0) (12.0 * c.zoom + 4.0) 0x00000000 ink 1.5 false)
@@ -321,8 +326,8 @@ note_colour s =
   | _                                                                              = muted
 
 -- A session, at its level of detail.
-card_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> i64 -> ()
-card_marks out g l id b c d now =
+card_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> i64 -> &Chat -> ()
+card_marks out g l id b c d now chat =
   | g.nodes.get (id.as_str ()) is Some n =
     s = screen_box b c
     st = session_state n
@@ -344,7 +349,7 @@ card_marks out g l id b c d now =
       text_at out (s.0 + 20.0) (s.1 + s.3 / 2.0) 11.0 ink (&n.label) 500 (s.2 - 26.0)
     | _ =
       content = content_of g l id
-      | d >= Open = open_marks out n (&content) s c st now (d == Deep)
+      | d >= Open = open_marks out g l n (&content) s c st now (d == Deep) chat
       | _         = glance_marks out n (&content) s c st now
   ()
 
@@ -455,11 +460,14 @@ button out x y z text primary =
     out.push (Text (x + 8.0 * z) (y + h / 2.0) size wait_soft text.to_string () 400 Align::Start)
   ()
 
--- An opened session: its chat. The header (state, title, chips, context),
--- the thread (the prompts, replies, tool calls; close up their output), the
--- pending request with its answers, the composer.
-open_marks : &mut Vec Mark -> &Node -> &[Node] -> (f64, f64, f64, f64) -> &Camera -> &str -> i64 -> bool -> ()
-open_marks out n content s c st now deep =
+-- An opened session: its chat. The header (state, title, chips, the context
+-- and cost meter), the thread (prompts, replies as markdown, thoughts folded,
+-- tool calls with a line to what they touched, close up their output; the
+-- pending request with its three answers; queued prompts; what is being
+-- written now), bottom-anchored and scrolled by its arrows, and the composer
+-- (the shell lays its text box over it). Clickable parts are `Hot` marks.
+open_marks : &mut Vec Mark -> &Graph -> &Layout -> &Node -> &[Node] -> (f64, f64, f64, f64) -> &Camera -> &str -> i64 -> bool -> &Chat -> ()
+open_marks out g l n content s c st now deep chat =
   z = c.zoom
   border =
     | st == "waiting" = wait
@@ -478,24 +486,277 @@ open_marks out n content s c st now deep =
   title = (node_prop n "title").unwrap_or (n.label.clone ())
   tx = x + ((chip_text.chars ().count () as f64) * 10.0 * 0.6 + 26.0) * z
   text_at out tx (s.1 + 22.0 * z) (14.0 * z) ink (&title) 600 (s.0 + s.2 - tx - 14.0 * z)
-  chips = [(node_prop n "model"), (node_prop n "branch"), (node_prop n "repo")].into_iter ().flatten ().collect () : Vec String
+  used = ((content.iter ().rev ()).find (\m -> kind_name (&m.kind) == "Usage")).and_then (\u -> node_prop u "model")
+  chips = [((node_prop n "model").or used), (node_prop n "branch"), (node_prop n "repo")].into_iter ().flatten ().collect () : Vec String
   _next = chips.iter ().fold x (\acc t -> tag out acc (s.1 + 46.0 * z) z t)
-  cost = (node_prop n "cost").unwrap_or_default ()
-  | node_prop n "context" is Some ctx =
-    out.push (Text (s.0 + s.2 - 14.0 * z) (s.1 + 46.0 * z) (11.0 * z) muted "{ctx} · {cost}" 400 Align::End)
+  meter_marks out n content (s.0 + s.2 - 14.0 * z) (s.1 + 46.0 * z) z
   out.push (Line s.0 (s.1 + 62.0 * z) (s.0 + s.2) (s.1 + 62.0 * z) 1.0 0x1f2c37ff)
-  -- Thread.
-  bottom = s.1 + s.3 - 96.0 * z
-  _end = content.iter ().fold (s.1 + 76.0 * z) (\y m -> thread_item out m x y w z deep bottom)
+  -- Thread: laid out from 0, then moved so its latest line sits at the
+  -- bottom (or its first at the top while it is short), cut to its room.
+  top0 = s.1 + 70.0 * z
+  bottom = s.1 + s.3 - 92.0 * z
+  results = results_in g content
+  mut items = Vec::new ()
+  dir = (node_prop n "dir").unwrap_or_default ()
+  h = thread (&mut items) content (&results) chat (&n.id) (&dir) x w z deep
+  -- An overflowing thread keeps a strip at its top for "earlier".
+  over = h > bottom - top0
+  top = top0 + crate::layout::either over (26.0 * z) 0.0
+  room = bottom - top
+  up = ((((chat.scroll.get (&n.id)).copied ()).unwrap_or 0.0) * z).min ((h - room).max 0.0)
+  dy = (bottom - h + up).min top
+  placed = ((items.iter ()).filter_map (\m -> moved m dy top bottom)).collect () : Vec Mark
+  links_marks out g l c (&placed) (s.0 + s.2)
+  out.extend placed
+  arrow_when out (h > room && up < h - room - 1.0) (s.0 + s.2 / 2.0 - 40.0 * z) (top - 24.0 * z) z "▲ earlier" (&"up:{n.id}")
+  arrow_when out (up > 0.0) (s.0 + s.2 / 2.0 - 40.0 * z) (bottom - 26.0 * z) z "▼ latest" (&"down:{n.id}")
   -- Composer.
   out.push (Rect s.0 (s.1 + s.3 - 84.0 * z) s.2 (84.0 * z) (0.0) 0x0f171eff 0x00000000 0.0 false)
   out.push (Line s.0 (s.1 + s.3 - 84.0 * z) (s.0 + s.2) (s.1 + s.3 - 84.0 * z) 1.0 0x1f2c37ff)
   out.push (Rect x (s.1 + s.3 - 70.0 * z) (w - 46.0 * z) (40.0 * z) (8.0 * z) canvas_bg line_ink 1.0 false)
   text_at out (x + 10.0 * z) (s.1 + s.3 - 50.0 * z) (13.0 * z) muted "Reply, / for commands, @ for anything in the graph" 400 (w - 66.0 * z)
+  out.push (Hot x (s.1 + s.3 - 70.0 * z) (w - 46.0 * z) (40.0 * z) "compose:{n.id}")
   out.push (Rect (x + w - 38.0 * z) (s.1 + s.3 - 70.0 * z) (38.0 * z) (40.0 * z) (8.0 * z) 0x5ec4d8ff 0x00000000 0.0 false)
   out.push (Text (x + w - 19.0 * z) (s.1 + s.3 - 50.0 * z) (16.0 * z) 0x08222aff ("→".to_string ()) 700 Align::Centre)
-  text_at out x (s.1 + s.3 - 16.0 * z) (11.0 * z) muted "Enter sends · ⇧Enter newline · Esc interrupts" 400 w
+  out.push (Hot (x + w - 38.0 * z) (s.1 + s.3 - 70.0 * z) (38.0 * z) (40.0 * z) "send:{n.id}")
+  hint =
+    | st == "running" = "Enter queues · Esc interrupts · drag a node here to mention it"
+    | _               = "Enter sends · Esc interrupts · drag a node here to mention it"
+  text_at out x (s.1 + s.3 - 16.0 * z) (11.0 * z) muted hint 400 w
   ()
+
+-- The header's meter: the context the latest call held (a bar out of 200k)
+-- and the cost so far; a session's own `context`/`cost` without Usage.
+meter_marks : &mut Vec Mark -> &Node -> &[Node] -> f64 -> f64 -> f64 -> ()
+meter_marks out n content right y z =
+  m = meter content
+  cost = (node_prop n "cost").unwrap_or_default ()
+  own = (node_prop n "context").map (\ctx -> "{ctx} · {cost}")
+  | m.0 > 0 =
+    frac = ((m.0 as f64) / 200000.0).min 1.0
+    bw = 56.0 * z
+    out.push (Rect (right - bw) (y - 3.0 * z) bw (6.0 * z) (3.0 * z) 0x17222cff 0x00000000 0.0 false)
+    out.push (Rect (right - bw) (y - 3.0 * z) (bw * frac) (6.0 * z) (3.0 * z) (meter_colour frac) 0x00000000 0.0 false)
+    out.push (Text (right - bw - 8.0 * z) y (11.0 * z) muted (meter_text m) 400 Align::End)
+  | own is Some t =
+    out.push (Text right y (11.0 * z) muted t 400 Align::End)
+  ()
+
+meter_colour : f64 -> Rgba
+meter_colour f =
+  | f > 0.85 = 0xf47067ff
+  | f > 0.6  = wait
+  | _        = 0x5ec4d8ff
+
+-- Each tool call's result (`result_of`), found once per open card.
+results_in : &Graph -> &[Node] -> BTreeMap String Node
+results_in g content =
+  calls = ((content.iter ()).filter (\m -> kind_name (&m.kind) == "ToolCall")).map (\m -> m.id.clone ())
+  ids = calls.collect () : BTreeSet String
+  (((g.edges.values ()).filter (\e -> e.pred == "result_of" && ids.contains (&e.to))).filter_map (\e -> ((g.nodes.get (e.from.as_str ())).cloned ()).map (\r -> (e.to.clone (), r)))).collect ()
+
+-- A line from each tool row on screen to what it touched (its file chip).
+links_marks : &mut Vec Mark -> &Graph -> &Layout -> &Camera -> &[Mark] -> f64 -> ()
+links_marks out g l c placed right =
+  rows = ((placed.iter ()).filter_map (\m -> row_of m)).collect () : BTreeMap String f64
+  ((g.edges.values ()).filter (\e -> rows.contains_key (&e.from) && touch (&e.pred))).for_each (\e -> link out l c (&e.to) (&e.pred) right rows[&e.from])
+  ()
+
+touch : &str -> bool
+touch p = ["read", "edited", "wrote", "ran", "fetched", "touched"].contains (&p)
+
+-- A tool row's id and the y of its middle, from its hotspot.
+row_of : &Mark -> Option (String, f64)
+row_of m =
+  | m is Hot _x y _w h action = (action.strip_prefix "row:").map (\id -> (id.to_string (), *y + *h / 2.0))
+  | _ = None
+
+link : &mut Vec Mark -> &Layout -> &Camera -> &String -> &String -> f64 -> f64 -> ()
+link out l c to pred x0 y0 =
+  | l.bodies.get (to.as_str ()) is Some b =
+    q = screen_box b c
+    x1 = q.0
+    y1 = q.1 + q.3 / 2.0
+    bend = ((x1 - x0).abs () / 2.0).max 12.0
+    col = edge_colour (pred)
+    out.push (Curve x0 y0 (x0 + bend) y0 (x1 - bend) y1 x1 y1 1.2 col false)
+    out.push (Arrow x1 y1 1.0 0.0 col)
+  ()
+
+-- A thread mark moved down by `dy`, kept while it is inside [top, bottom]
+-- (a box cut to it).
+moved : &Mark -> f64 -> f64 -> f64 -> Option Mark
+moved m dy top bottom =
+  | m is Text x y size col t weight align = inside ((*y) + dy) top bottom (Text (*x) ((*y) + dy) (*size) (*col) (t.clone ()) (*weight) (*align))
+  | m is Figure shape x y r f s sw = inside ((*y) + dy) top bottom (Figure (*shape) (*x) ((*y) + dy) (*r) (*f) (*s) (*sw))
+  | m is Line x0 y0 x1 y1 sw col = inside ((*y0) + dy) top bottom (Line (*x0) ((*y0) + dy) (*x1) ((*y1) + dy) (*sw) (*col))
+  | m is Rect x y w h r f s sw dashed = cut ((*y) + dy) ((*h)) top bottom (\ny nh -> Rect (*x) ny (*w) nh (*r) (*f) (*s) (*sw) (*dashed))
+  | m is Hot x y w h action = cut ((*y) + dy) ((*h)) top bottom (\ny nh -> Hot (*x) ny (*w) nh (action.clone ()))
+  | _ = None
+
+inside : f64 -> f64 -> f64 -> Mark -> Option Mark
+inside y top bottom m =
+  | y >= top && y <= bottom = Some m
+  | _                       = None
+
+cut : f64 -> f64 -> f64 -> f64 -> ((f64, f64) -> Mark) -> Option Mark
+cut y h top bottom make =
+  ny = y.max top
+  nh = (y + h).min bottom - ny
+  | nh > 1.0 = Some (make ny nh)
+  | _        = None
+
+-- The thread from y = 0, in time order; returns its height. With vpilot
+-- 0.5's messages a turn is drawn by them; without (the demo, older vpilot)
+-- by its own prompt and reply.
+thread : &mut Vec Mark -> &[Node] -> &BTreeMap String Node -> &Chat -> &String -> &str -> f64 -> f64 -> f64 -> bool -> f64
+thread out content results chat card dir x w z deep =
+  messages = content.iter ().any (\m -> kind_name (&m.kind) == "Message" && node_prop m "role" == Some ("user".to_string ()))
+  said = ((((content.iter ()).filter (\m -> kind_name (&m.kind) == "Message")).filter_map (\m -> crate::chat::text_of m "text" chat)).map (\t -> t.trim ().to_string ())).collect () : BTreeSet String
+  mut items = content.to_vec ()
+  items.sort_by_key (\m -> (rank_of m, at_of m results, m.id.clone ()))
+  end = (items.iter ()).fold (8.0 * z) (\y m -> item out m results chat dir x y w z deep messages (&said))
+  | chat.partials.get (card) is Some p = streaming out p x end w z
+  | _                                  = end
+
+-- A request comes after what led to it, a queued prompt after everything.
+rank_of : &Node -> u8
+rank_of m =
+  k = kind_name (&m.kind)
+  | k == "Pending"           = 2
+  | k == "PermissionRequest" = 1
+  | _                        = 0
+
+-- When a thread item happened: its `at`; a tool call's result's (a call
+-- still running: now); else its valid time.
+at_of : &Node -> &BTreeMap String Node -> i64
+at_of m results =
+  own = (node_prop m "at").and_then (\a -> a.parse ().ok ())
+  done = (results.get (&m.id)).and_then (\r -> (node_prop r "at").and_then (\a -> a.parse ().ok ()))
+  | own is Some t                                 = t
+  | done is Some t                                = t
+  | kind_name (&m.kind) == "ToolCall" && (node_prop m "tool_use_id").is_some () = i64::MAX
+  | _                                             = m.since
+
+item : &mut Vec Mark -> &Node -> &BTreeMap String Node -> &Chat -> &str -> f64 -> f64 -> f64 -> f64 -> bool -> bool -> &BTreeSet String -> f64
+item out m results chat dir x y w z deep messages said =
+  kind = kind_name (&m.kind)
+  | kind == "Turn" && !messages   = turn_item out m x y w z
+  | kind == "Turn"                = late_reply out m said x y w z
+  | kind == "Message"             = message out m chat x y w z
+  | kind == "Thinking"            = thought out m chat x y w z
+  | kind == "ToolCall"            = tool_row out m results chat dir x y w z deep
+  | kind == "PermissionRequest"   = permission out m x y w z
+  | kind == "Pending"             = queued out m chat x y w z
+  | kind == "Subagent"            = subagent out m chat x y w z
+  | _                             = y
+
+-- A turn's reply that no message of the thread holds (the transcript's
+-- last line can land after vpilot read it), after the turn.
+late_reply : &mut Vec Mark -> &Node -> &BTreeSet String -> f64 -> f64 -> f64 -> f64 -> f64
+late_reply out m said x y w z =
+  r = ((node_prop m "reply").map (\t -> t.trim ().to_string ())).filter (\t -> !t.is_empty () && !said.contains (t))
+  | r is Some t = reply out (&t) x y w z
+  | _           = y
+
+-- A turn with its own prompt, thought and reply.
+turn_item : &mut Vec Mark -> &Node -> f64 -> f64 -> f64 -> f64 -> f64
+turn_item out m x y w z =
+  y1 = ((node_prop m "prompt").map (\p -> bubble out (&p) x y w z)).unwrap_or y
+  y2 = ((node_prop m "thought").map (\t -> said out (&"✓ Thought for {t}") x y1 w z muted 11.0 400)).unwrap_or y1
+  r = (node_prop m "reply").or (node_prop m "error")
+  (r.map (\t -> reply out (&t) x y2 w z)).unwrap_or y2
+
+message : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
+message out m chat x y w z =
+  text = (crate::chat::text_of m "text" chat).unwrap_or_default ()
+  user = node_prop m "role" == Some ("user".to_string ())
+  | text.is_empty () = y
+  | user             = bubble out (&text) x y w z
+  | _                = reply out (&text) x y w z
+
+-- Assistant text as markdown.
+reply : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> f64
+reply out text x y w z = ((blocks text).iter ()).fold y (\y b -> block out b x y w z)
+
+block : &mut Vec Mark -> &Block -> f64 -> f64 -> f64 -> f64 -> f64
+block out b x y w z =
+  | b is Block::Para t      = said out t x y w z 0xdbe4ecff 13.0 400
+  | b is Block::Heading t   = said out t x y w z ink 14.0 700
+  | b is Block::Bullet t    = bullet out t x y w z
+  | b is Block::Code lang c = code out lang c x y w z
+
+bullet : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> f64
+bullet out text x y w z =
+  out.push (Text (x + 4.0 * z) (y + 13.0 * z * 0.72) (13.0 * z) muted ("•".to_string ()) 700 Align::Start)
+  said out text (x + 16.0 * z) y (w - 16.0 * z) z 0xdbe4ecff 13.0 400
+
+-- Fenced code in the monospace face, its language and Copy at the top.
+code : &mut Vec Mark -> &str -> &str -> f64 -> f64 -> f64 -> f64 -> f64
+code out lang body x y w z =
+  size = 11.5 * z
+  lh = size * 1.5
+  lines = (((body.lines ()).take 40).map (\l -> l.to_string ())).collect () : Vec String
+  h = ((lines.len ().max 1) as f64) * lh + 30.0 * z
+  name =
+    | lang.is_empty () = "code"
+    | _                = lang
+  out.push (Rect x y w h (8.0 * z) canvas_bg 0x1f2c37ff 1.0 false)
+  out.push (Text (x + 10.0 * z) (y + 12.0 * z) (10.0 * z) muted name.to_string () 400 Align::Start)
+  out.push (Text (x + w - 10.0 * z) (y + 12.0 * z) (10.0 * z) 0x5ec4d8ff ("Copy".to_string ()) 600 Align::End)
+  out.push (Hot (x + w - 48.0 * z) y (48.0 * z) (24.0 * z) "copy:{body}")
+  (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 10.0 * z) (y + 26.0 * z + lh * ((p.0 as f64) + 0.5)) size 0xc9d4dfff (fitted_mono (p.1) (w - 20.0 * z) size) mono Align::Start))
+  y + h + 8.0 * z
+
+-- Monospace text cut to a width (its glyphs are 0.6 em).
+fitted_mono : &str -> f64 -> f64 -> String
+fitted_mono text width size = fitted_text text (width * 0.56 / 0.6) size
+
+-- A thought: folded to "Thought for 4s", unfolded when its text is kept.
+thought : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
+thought out m chat x y w z =
+  secs = (num_of m "duration_ms" + 500) / 1000
+  open = chat.unfolded.contains (&m.id)
+  text = crate::chat::text_of m "text" chat
+  h = 20.0 * z
+  label =
+    | open && text.is_some () = "▾ Thought for {secs}s · hide"
+    | text.is_some ()         = "▸ Thought for {secs}s · show"
+    | _                       = "✓ Thought for {secs}s"
+  out.push (Text x (y + h / 2.0) (11.0 * z) muted label 400 Align::Start)
+  hot_when out (text.is_some ()) x y (w * 0.5) h (&"think:{m.id}")
+  | open && text is Some t = said out (&t) (x + 10.0 * z) (y + h) (w - 10.0 * z) z muted 11.5 400
+  | _                      = y + h + 4.0 * z
+
+-- A queued prompt: the person's bubble, dashed, until vpilot types it.
+queued : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
+queued out m chat x y w z =
+  text = (crate::chat::text_of m "text" chat).unwrap_or_default ()
+  size = 13.0 * z
+  bw = ((text.chars ().count () as f64) * size * 0.52 + 22.0 * z).min (w * 0.78)
+  lines = wrapped (&text) (bw - 22.0 * z) size
+  bh = (lines.len () as f64) * size * 1.45 + 16.0 * z
+  bx = x + w - bw
+  out.push (Text (x + w) (y + 6.0 * z) (10.0 * z) muted ("queued · sent when the turn ends".to_string ()) 400 Align::End)
+  out.push (Rect bx (y + 14.0 * z) bw bh (12.0 * z) 0x00000000 user_bg 1.2 true)
+  (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (bx + 11.0 * z) (y + 22.0 * z + size * 0.72 + (p.0 as f64) * size * 1.45) size soft p.1.clone () 400 Align::Start))
+  y + 14.0 * z + bh + 8.0 * z
+
+subagent : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
+subagent out m chat x y w z =
+  kind = (node_prop m "agent_type").unwrap_or ("agent".to_string ())
+  what = ((node_prop m "description").or (crate::chat::text_of m "text" chat)).unwrap_or_default ()
+  h = 24.0 * z
+  out.push (Rect x y w h (6.0 * z) panel 0x00000000 0.0 true)
+  out.push (Text (x + 10.0 * z) (y + h / 2.0) (12.0 * z) run_ink "⤷ {kind}" 600 Align::Start)
+  text_at out (x + 90.0 * z) (y + h / 2.0) (12.0 * z) soft (&what) 400 (w - 100.0 * z)
+  y + h + 4.0 * z
+
+-- What the assistant is writing now (vpilot's partial text).
+streaming : &mut Vec Mark -> &String -> f64 -> f64 -> f64 -> f64 -> f64
+streaming out text x y w z =
+  out.push (Text x (y + 6.0 * z) (10.0 * z) run_ink ("writing…".to_string ()) 600 Align::Start)
+  said out (&"{text} ▍") x (y + 14.0 * z) w z 0xdbe4ecff 13.0 400
 
 -- A chip in a header ("sonnet · high", a branch): returns the next x.
 tag : &mut Vec Mark -> f64 -> f64 -> f64 -> &String -> f64
@@ -505,23 +766,6 @@ tag out x y z text =
   out.push (Rect x (y - 9.0 * z) w (18.0 * z) (5.0 * z) 0x17222cff 0x00000000 0.0 false)
   out.push (Text (x + 7.0 * z) y size soft text.clone () 400 Align::Start)
   x + w + 6.0 * z
-
--- One item of the thread at y; returns the y after it. Nothing is drawn
--- below `bottom` (the thread scrolls in M3).
-thread_item : &mut Vec Mark -> &Node -> f64 -> f64 -> f64 -> f64 -> bool -> f64 -> f64
-thread_item out m x y w z deep bottom =
-  kind = kind_name (&m.kind)
-  | y > bottom = y
-  | kind == "Turn" || kind == "Message" =
-    prompt = (node_prop m "prompt").or (((node_prop m "role").filter (\r -> r == "user")).and (node_prop m "text"))
-    reply = (node_prop m "reply").or (((node_prop m "role").filter (\r -> r != "user")).and (node_prop m "text"))
-    y1 = (prompt.map (\p -> bubble out (&p) x y w z)).unwrap_or y
-    thought = node_prop m "thought"
-    y2 = (thought.map (\t -> said out (&"✓ Thought for {t} · show") x y1 w z muted 11.0)).unwrap_or y1
-    (reply.map (\r -> said out (&r) x y2 w z 0xdbe4ecff 13.0)).unwrap_or y2
-  | kind == "ToolCall" = tool_row out m x y w z deep
-  | kind == "PermissionRequest" = permission out m x y w z
-  | _ = y
 
 -- The person's message, right-aligned in a bubble.
 bubble : &mut Vec Mark -> &String -> f64 -> f64 -> f64 -> f64 -> f64
@@ -535,12 +779,12 @@ bubble out text x y w z =
   (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (bx + 11.0 * z) (y + 8.0 * z + size * 0.72 + (p.0 as f64) * size * 1.45) size ink p.1.clone () 400 Align::Start))
   y + bh + 8.0 * z
 
--- Assistant text (or a note), wrapped.
-said : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> Rgba -> f64 -> f64
-said out text x y w z colour world =
+-- Text (or a note), wrapped, at a weight.
+said : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> Rgba -> f64 -> u16 -> f64
+said out text x y w z colour world weight =
   size = world * z
   lines = wrapped text w size
-  (lines.iter ().enumerate ()).for_each (\p -> out.push (Text x (y + size * 0.72 + (p.0 as f64) * size * 1.5) size colour p.1.clone () 400 Align::Start))
+  (lines.iter ().enumerate ()).for_each (\p -> out.push (Text x (y + size * 0.72 + (p.0 as f64) * size * 1.5) size colour p.1.clone () weight Align::Start))
   y + (lines.len () as f64) * size * 1.5 + 8.0 * z
 
 -- Text broken into lines of `width` px (by an average glyph width).
@@ -560,31 +804,55 @@ with_word acc word room =
     out.push (word.to_string ())
   out
 
--- A tool call: a folded row "Write  src/credential.vlt  +58"; close up its
--- output under it.
-tool_row : &mut Vec Mark -> &Node -> f64 -> f64 -> f64 -> f64 -> bool -> f64
-tool_row out m x y w z deep =
+-- A tool call: a folded row "Edit  calc.py  exit 1", linked to what it
+-- touched; close up its output (or its result) under it.
+tool_row : &mut Vec Mark -> &Node -> &BTreeMap String Node -> &Chat -> &str -> f64 -> f64 -> f64 -> f64 -> bool -> f64
+tool_row out m results chat dir x y w z deep =
   h = 26.0 * z
   size = 12.0 * z
   tool = (node_prop m "tool").unwrap_or (m.label.clone ())
-  target = ((node_prop m "target").or (node_prop m "what")).unwrap_or_default ()
-  note = (node_prop m "note").unwrap_or_default ()
+  input = crate::chat::text_of m "input" chat
+  whole = (((node_prop m "target").or (node_prop m "what")).or (input.map (\i -> crate::vpilot::input_summary (&i)))).unwrap_or_default ()
+  target = within_dir (&whole) dir
+  result = results.get (&m.id)
+  note = tool_note m result
   out.push (Rect x y w h (6.0 * z) panel 0x00000000 0.0 false)
+  out.push (Hot x y w h "row:{m.id}")
   out.push (Figure Shape::Square (x + 12.0 * z) (y + h / 2.0) (3.5 * z) 0x8a7fd0ff 0x8a7fd0ff 0.0)
   out.push (Text (x + 22.0 * z) (y + h / 2.0) size ink tool.clone () 600 Align::Start)
   tx = x + 22.0 * z + ((tool.chars ().count () as f64) * size * 0.6 + 8.0 * z)
   text_at out tx (y + h / 2.0) size soft (&target) 400 (w - (tx - x) - (note.chars ().count () as f64) * size * 0.6 - 16.0 * z)
   | !note.is_empty () =
     out.push (Text (x + w - 8.0 * z) (y + h / 2.0) size (note_colour (&note)) note.clone () 400 Align::End)
-  output = (node_prop m "output").unwrap_or_default ()
-  | deep && !output.is_empty () =
-    osize = 11.0 * z
-    lines = (((output.lines ()).take 12).map (\l -> l.to_string ())).collect () : Vec String
-    oh = (lines.len () as f64) * osize * 1.55 + 14.0 * z
-    out.push (Rect x (y + h + 4.0 * z) w oh (8.0 * z) canvas_bg 0x1f2c37ff 1.0 false)
-    (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 10.0 * z) (y + h + 11.0 * z + osize * 0.7 + (p.0 as f64) * osize * 1.55) osize (diff_colour (p.1)) (fitted_text (p.1) (w - 20.0 * z) osize) 400 Align::Start))
-    y + h + oh + 12.0 * z
-  | _ = y + h + 4.0 * z
+  output = (((node_prop m "output").filter (\o -> !o.is_empty ())).or (crate::chat::text_of m "output" chat)).or (result.and_then (\r -> crate::chat::text_of r "text" chat))
+  | deep && output is Some text = output_marks out (&text) x (y + h) w z
+  | _                           = y + h + 4.0 * z
+
+-- A path under the session's directory, relative to it.
+within_dir : &str -> &str -> String
+within_dir path dir =
+  rel = ((path.strip_prefix dir).filter (\r -> !dir.is_empty () && r.starts_with '/')).map (\r -> r.trim_start_matches '/')
+  (rel.unwrap_or path).to_string ()
+
+-- A tool call's note: its own, else a failure or an exit status.
+tool_note : &Node -> Option (&Node) -> String
+tool_note m result =
+  status = ((node_prop m "status").or (result.and_then (\r -> node_prop r "status"))).unwrap_or_default ()
+  exit = (node_prop m "exit").unwrap_or_default ()
+  | node_prop m "note" is Some n          = n
+  | status == "error"                    = "error".to_string ()
+  | status == "interrupted"              = "interrupted".to_string ()
+  | !exit.is_empty () && exit != "0"     = "exit {exit}"
+  | _                                    = String::new ()
+
+output_marks : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> f64
+output_marks out text x y w z =
+  osize = 11.0 * z
+  lines = (((text.lines ()).take 12).map (\l -> l.to_string ())).collect () : Vec String
+  oh = (lines.len () as f64) * osize * 1.55 + 14.0 * z
+  out.push (Rect x (y + 4.0 * z) w oh (8.0 * z) canvas_bg 0x1f2c37ff 1.0 false)
+  (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 10.0 * z) (y + 11.0 * z + osize * 0.7 + (p.0 as f64) * osize * 1.55) osize (diff_colour (p.1)) (fitted_mono (p.1) (w - 20.0 * z) osize) mono Align::Start))
+  y + oh + 12.0 * z
 
 diff_colour : &str -> Rgba
 diff_colour l =
@@ -602,32 +870,56 @@ permission out m x y w z =
   out.push (Figure Shape::Diamond (x + 15.0 * z) (y + 16.0 * z) (4.0 * z) wait wait 0.0)
   out.push (Text (x + 26.0 * z) (y + 16.0 * z) (12.0 * z) ink "{tool} wants to run" 600 Align::Start)
   text_at out (x + 10.0 * z) (y + 38.0 * z) (12.0 * z) wait_soft (&what) 400 (w - 20.0 * z)
-  words = ((what.split_whitespace ()).take 2).collect () : Vec (&str)
-  rule = words.join " "
-  button out (x + 10.0 * z) (y + 56.0 * z) z "Allow once" true
-  button out (x + 100.0 * z) (y + 56.0 * z) z (&"Always for {rule}") false
-  button out (x + 110.0 * z + ((rule.chars ().count () as f64) + 11.0) * 11.0 * z * 0.6 + 16.0 * z) (y + 56.0 * z) z "Deny…" false
+  x1 = hot_button out (x + 10.0 * z) (y + 56.0 * z) z "Allow once" true (&"allow:{m.id}")
+  x2 = hot_button out x1 (y + 56.0 * z) z "Always allow" false (&"always:{m.id}")
+  _x3 = hot_button out x2 (y + 56.0 * z) z "Deny" false (&"deny:{m.id}")
   y + h + 8.0 * z
+
+-- A hotspot, when `on`.
+hot_when : &mut Vec Mark -> bool -> f64 -> f64 -> f64 -> f64 -> &str -> ()
+hot_when out on x y w h action =
+  | on =
+    out.push (Hot x y w h action.to_string ())
+  ()
+
+-- A scroll button, when `on`.
+arrow_when : &mut Vec Mark -> bool -> f64 -> f64 -> f64 -> &str -> &str -> ()
+arrow_when out on x y z text action =
+  | on =
+    _x = hot_button out x y z text false action
+  ()
+
+-- A button with its hotspot; returns the x after it.
+hot_button : &mut Vec Mark -> f64 -> f64 -> f64 -> &str -> bool -> &str -> f64
+hot_button out x y z text primary action =
+  size = 11.0 * z
+  w = (text.chars ().count () as f64) * size * 0.6 + 16.0 * z
+  button out x y z text primary
+  out.push (Hot x y w (22.0 * z) action.to_string ())
+  x + w + 8.0 * z
 
 -- An edge between two boxes: a curve from the side of one to the side of the
 -- other, its predicate at the middle. Edges inside one box (a card's own
 -- content) and the containment edges (runs_in, on, part_of …) are not drawn:
 -- the nesting says them.
-edge_marks : &mut Vec Mark -> &Graph -> &View -> &Layout -> &Camera -> &BTreeSet String -> i64 -> ()
-edge_marks out g v l c seen now =
+edge_marks : &mut Vec Mark -> &Graph -> &View -> &Layout -> &Camera -> &BTreeSet String -> &BTreeSet String -> i64 -> ()
+edge_marks out g v l c seen opened now =
   -- Culled: an edge is drawn when one of its boxes is on screen.
-  drawn = (((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && !nesting (&e.pred))).filter_map (\e -> ends_of l (&e.from) (&e.to) (&e.pred) e.since)).filter (\d -> seen.contains (&d.0) || seen.contains (&d.1))).collect () : BTreeSet (String, String, String, i64)
+  drawn = (((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && !nesting (&e.pred))).filter_map (\e -> ends_of l opened (&e.from) (&e.to) (&e.pred) e.since)).filter (\d -> seen.contains (&d.0) || seen.contains (&d.1))).collect () : BTreeSet (String, String, String, i64)
   drawn.iter ().for_each (\d -> curve_marks out l c (&d.0) (&d.1) (&d.2) d.3 now)
   ()
 
 nesting : &str -> bool
 nesting p = ["runs_in", "runs_on", "on", "part_of", "session", "working_on", "checkout_of"].contains (&p)
 
--- An edge's boxes: content stands for its card.
-ends_of : &Layout -> &String -> &String -> &String -> i64 -> Option (String, String, String, i64)
-ends_of l from to pred since =
+-- An edge's boxes: content stands for its card; an open card's content
+-- draws its own lines (from its tool rows).
+ends_of : &Layout -> &BTreeSet String -> &String -> &String -> &String -> i64 -> Option (String, String, String, i64)
+ends_of l opened from to pred since =
   a = box_id l from
   b = box_id l to
+  inner = (a.as_ref ()).is_some_and (\x -> x != from && opened.contains (x))
+  | inner = None
   | a is Some x && b is Some y && x != y = Some (x, y, pred.clone (), since)
   | _ = None
 
@@ -721,7 +1013,7 @@ at_zoom z =
     zoom = z,
     ...c0
   }
-  marks (&gvl.0) (&gvl.1) (&gvl.2) (&c) None (&BTreeSet::new ()) (crate::demo::now ())
+  marks (&gvl.0) (&gvl.1) (&gvl.2) (&c) None (&BTreeSet::new ()) (crate::demo::now ()) (&Chat::default ())
 
 @cfg test
 texts : &[Mark] -> Vec String
@@ -776,8 +1068,66 @@ test "only what is on screen is marked"
   v = gvl.1
   l = gvl.2
   c0 = fitted (camera 1200.0 800.0) (&l)
-  whole = marks (&g) (&v) (&l) (&c0) None (&BTreeSet::new ()) (crate::demo::now ())
+  whole = marks (&g) (&v) (&l) (&c0) None (&BTreeSet::new ()) (crate::demo::now ()) (&Chat::default ())
   zoomed = zoomed_at c0 8.0 10.0 10.0
-  corner = marks (&g) (&v) (&l) (&zoomed) None (&BTreeSet::new ()) (crate::demo::now ())
+  corner = marks (&g) (&v) (&l) (&zoomed) None (&BTreeSet::new ()) (crate::demo::now ()) (&Chat::default ())
   assert! \-> (visible (&l) (&zoomed)).len () < (visible (&l) (&c0)).len ()
   assert! \-> corner.len () < whole.len () * 2
+
+@cfg test
+opened_s2 : Vec Mark
+opened_s2 =
+  g = apply_all empty (&crate::demo::design ())
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  op = (["agent:s2".to_string ()].into_iter ()).collect () : BTreeSet String
+  l = laid_out (&g) (&v) (&op)
+  c = crate::view::centred_on (camera 1200.0 900.0) (&l) "agent:s2" 1.0
+  marks (&g) (&v) (&l) (&c) None (&op) (crate::demo::now ()) (&Chat::default ())
+
+@cfg test
+hots : &[Mark] -> Vec String
+hots ms = (ms.iter ().filter_map (\m -> hot_name m)).collect ()
+
+@cfg test
+hot_name : &Mark -> Option String
+hot_name m =
+  | m is Hot _x _y _w _h a = Some a.clone ()
+  | _ = None
+
+test "an open chat draws its thread; its thought, answers and composer are hotspots"
+  ms = opened_s2 ()
+  hs = hots (&ms)
+  assert! \-> hs.contains (&"allow:perm:s2/2".to_string ())
+  assert! \-> hs.contains (&"always:perm:s2/2".to_string ())
+  assert! \-> hs.contains (&"deny:perm:s2/2".to_string ())
+  assert! \-> hs.contains (&"compose:agent:s2".to_string ())
+  assert! \-> hs.contains (&"think:think:s2/2".to_string ())
+  ts = texts (&ms)
+  assert! \-> ts.iter ().any (\t -> t.starts_with "Tests pass")
+  assert! \-> ts.iter ().any (\t -> t.starts_with "▸ Thought for 4s")
+
+test "fenced code is drawn in the monospace face with a Copy hotspot"
+  mut out = Vec::new ()
+  end = code (&mut out) "python" "def mul(a, b):\n    return a * b" 0.0 0.0 300.0 1.0
+  assert! \-> end > 60.0
+  assert! \-> out.iter ().any (\m -> matches!(m, Text(_, _, _, _, t, w, _) if t.starts_with("def mul") && *w == mono()))
+  assert! \-> (hots (&out)).contains (&"copy:def mul(a, b):\n    return a * b".to_string ())
+
+test "a thread mark is moved, and cut to the thread's room"
+  r = Rect 0.0 10.0 100.0 50.0 4.0 0 0 0.0 false
+  assert_eq! \-> moved (&r) 100.0 120.0 200.0 \-> Some (Rect 0.0 120.0 100.0 40.0 4.0 0 0 0.0 false)
+  t = Text 0.0 10.0 12.0 0 ("x".to_string ()) 400 Align::Start
+  assert_eq! \-> moved (&t) 100.0 120.0 200.0 \-> None
+  assert_eq! \-> within_dir "/w/src/a.py" "/w" \-> "src/a.py"
+  assert_eq! \-> within_dir "/x/a.py" "/w" \-> "/x/a.py"
+
+test "what a running session's assistant is writing shows at the thread's end"
+  g = apply_all empty (&crate::demo::design ())
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  op = (["agent:s2".to_string ()].into_iter ()).collect () : BTreeSet String
+  l = laid_out (&g) (&v) (&op)
+  c = crate::view::centred_on (camera 1200.0 900.0) (&l) "agent:s2" 1.0
+  chat = crate::chat::with_partial (Chat::default ()) ("agent:s2".to_string ()) ("Pushing the branch".to_string ())
+  ts = texts (&marks (&g) (&v) (&l) (&c) None (&op) (crate::demo::now ()) (&chat))
+  assert! \-> ts.contains (&"writing…".to_string ())
+  assert! \-> ts.iter ().any (\t -> t.starts_with "Pushing the branch")
