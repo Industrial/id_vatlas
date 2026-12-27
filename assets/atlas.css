@@ -1,0 +1,64 @@
+/* Atlas's shell. The pane sizes are fixed: the canvas's origin in the window
+   is (210px, 44px), which src/ui.vlt uses to turn pointer positions into
+   canvas positions. Change both together. */
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; background: #0d151d; }
+body { color: #e2eaf1; font-family: "Atlas Sans", Inter, "Inter Variable", sans-serif; font-size: 13px; }
+.app { width: 100vw; height: 100vh; display: flex; flex-direction: column; background: #0d151d; }
+
+.top { height: 44px; flex: 0 0 44px; display: flex; align-items: center; gap: 12px; padding: 0 14px; background: #142029; border-bottom: 1px solid #263543; }
+.brand { font-weight: 800; font-size: 17px; letter-spacing: 0.02em; color: #5cc2e0; }
+.crumb { color: #93a3b4; }
+.crumb b { color: #e2eaf1; font-weight: 600; }
+.need { color: #f0ab52; font-weight: 600; }
+.spacer { flex: 1; }
+.query { font-size: 11.5px; color: #e2eaf1; background: #0d151d; border: 1px solid #263543; border-radius: 6px; padding: 4px 10px; }
+.zoom { display: flex; gap: 4px; }
+
+.main { flex: 1; display: flex; flex-direction: row; min-height: 0; }
+.left { width: 210px; flex: 0 0 210px; background: #142029; border-right: 1px solid #263543; padding: 12px 10px; display: flex; flex-direction: column; gap: 4px; overflow: hidden; }
+.right { width: 320px; flex: 0 0 320px; background: #142029; border-left: 1px solid #263543; padding: 14px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.h { font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: #93a3b4; margin-top: 8px; margin-bottom: 2px; }
+.lens { padding: 6px 9px; border-radius: 6px; color: #c9d5df; display: flex; justify-content: space-between; }
+.lens.on { background: #14303b; color: #e2eaf1; font-weight: 600; }
+.badge { background: #3a2a12; color: #f0ab52; border-radius: 999px; padding: 0 7px; font-size: 11px; font-weight: 600; }
+.kind { display: flex; align-items: center; gap: 7px; padding: 2px 9px; color: #c9d5df; font-size: 12px; }
+.swatch { width: 9px; height: 9px; border-radius: 3px; margin-right: 7px; }
+.count { color: #93a3b4; margin-left: auto; }
+
+.canvas { flex: 1; min-width: 0; display: flex; background: #0f1922; }
+.canvas canvas { flex: 1; width: 100%; height: 100%; display: block; }
+
+.title { font-size: 16px; font-weight: 700; }
+.sub { color: #93a3b4; font-size: 12px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: #0d151d; color: #93a3b4; border: 1px solid #263543; }
+.chip.wait { background: #3a2a12; color: #f0ab52; border-color: #3a2a12; }
+.chip.run { background: #133022; color: #6fd39b; border-color: #133022; }
+.chip.bad { background: #3b1a1a; color: #f08a8a; border-color: #3b1a1a; }
+.kv { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.row { display: flex; gap: 8px; }
+.k { color: #93a3b4; width: 92px; flex: 0 0 92px; }
+.v { color: #e2eaf1; flex: 1; min-width: 0; overflow: hidden; }
+.edge { font-size: 12px; color: #c9d5df; padding: 3px 6px; border-radius: 5px; }
+.edge .p { color: #93a3b4; display: inline-block; margin-right: 6px; }
+.btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.btn { font-size: 12px; border: 1px solid #263543; border-radius: 6px; padding: 4px 10px; background: #0d151d; color: #e2eaf1; }
+.btn.pri { background: #5cc2e0; border-color: #5cc2e0; color: #0d151d; font-weight: 600; }
+.btn.warn { border-color: #a33a3a; color: #f08a8a; }
+.prompt { width: 100%; font-size: 12px; padding: 6px 8px; border-radius: 6px; border: 1px solid #263543; background: #0d151d; color: #e2eaf1; }
+.empty { color: #93a3b4; font-size: 12.5px; }
+
+.timeline { height: 64px; flex: 0 0 64px; background: #142029; border-top: 1px solid #263543; display: flex; align-items: center; gap: 10px; padding: 0 14px; font-size: 11.5px; color: #93a3b4; }
+.track { flex: 1; height: 26px; display: flex; flex-direction: row; align-items: stretch; gap: 2px; }
+.seg { flex: 1; border-radius: 2px; background: #1c2b37; }
+.seg.past { background: #24485a; }
+.seg.at { background: #5cc2e0; }
+.seg.fact { border-bottom: 3px solid #f0ab52; }
+.when { width: 120px; flex: 0 0 120px; text-align: right; color: #e2eaf1; }
+.when.rewound { color: #f0ab52; font-weight: 600; }
+
+.status { height: 26px; flex: 0 0 26px; background: #0d151d; border-top: 1px solid #263543; display: flex; align-items: center; gap: 16px; padding: 0 14px; font-size: 11px; color: #93a3b4; }
+.status b { color: #c9d5df; font-weight: 600; }
+.dot { width: 8px; height: 8px; border-radius: 4px; background: #6fd39b; }
+.dot.past { background: #f0ab52; }

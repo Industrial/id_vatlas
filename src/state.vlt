@@ -1,0 +1,323 @@
+-- The window's state and every way it changes, as pure functions: deltas
+-- arriving, a lens chosen, a click on the canvas, a drag, zoom, expanding a
+-- node, the timeline moved. The Dioxus shell (`ui.vlt`) holds one `Atlas` in
+-- a signal and calls these; the canvas draws `marks_of` it. So everything the
+-- person can do is tested here, without a window.
+
+import std::collections::BTreeSet
+
+import crate::layout::{Layout, settled, synced}
+import crate::lens::{Lens, View, view_of, waiting_count}
+import crate::model::{Delta, Graph, Node, apply_all, empty}
+import crate::scene::{Mark, marks}
+import crate::view::{Camera, camera, fitted, hit_test, panned, resized, zoomed_at}
+
+@derive Debug Clone PartialEq
+pub data Atlas
+  -- The live graph, as the subscription has delivered it.
+  pub graph    Graph
+  -- The graph at `as_of`, while the timeline is rewound.
+  pub past     (Option Graph)
+  pub as_of    (Option i64)
+  pub lens     Lens
+  pub expanded (BTreeSet String)
+  pub selected (Option String)
+  pub layout   Layout
+  pub camera   Camera
+  -- Where the timeline starts and the latest valid time seen.
+  pub start    i64
+  pub latest   i64
+  -- Whether the camera follows the layout (until the person pans or zooms).
+  pub follow   bool
+  pub status   String
+  pub prompt   String
+  -- Where the pointer went down, and where a drag last was, in canvas pixels.
+  pub press    (Option (f64, f64))
+  pub drag     (Option (f64, f64))
+
+-- Steps the layout may take per change.
+steps : u32
+steps = 400
+
+pub atlas : i64 -> i64 -> f64 -> f64 -> Atlas
+atlas start latest width height = Atlas {
+  graph = empty (),
+  past = None,
+  as_of = None,
+  lens = Lens::WaitingOnMe,
+  expanded = BTreeSet::new (),
+  selected = None,
+  layout = Layout::default (),
+  camera = camera width height,
+  start,
+  latest,
+  follow = true,
+  status = "connecting".to_string (),
+  prompt = String::new (),
+  press = None,
+  drag = None,
+}
+
+-- The graph on screen: the past while rewound, else the live one.
+pub shown : &Atlas -> &Graph
+shown a =
+  past = &a.past
+  | past is Some g = g
+  | _              = &a.graph
+
+pub view : &Atlas -> View
+view a = view_of (shown a) a.lens (&a.expanded)
+
+-- The layout brought up to date with what is shown, settled, and the camera
+-- refitted while it follows.
+pub relaid : Atlas -> Atlas
+relaid a =
+  v = view (&a)
+  g = (shown (&a)).clone ()
+  l = settled (synced a.layout (&g) (&v)) (&g) (&v) steps
+  cam =
+    | a.follow = fitted a.camera (&l)
+    | _        = a.camera
+  sel = a.selected.filter (\id -> g.nodes.contains_key (id.as_str ()))
+  Atlas {
+    layout = l,
+    camera = cam,
+    selected = sel,
+    ...a
+  }
+
+-- A batch from the subscription. While rewound, the live graph still moves
+-- on; the screen does not.
+pub received : Atlas -> Vec Delta -> Atlas
+received a batch =
+  | batch.is_empty () = a
+  | _                 =
+    latest = (((batch.iter ()).map (\d -> d.at)).max ().unwrap_or a.latest).max a.latest
+    g = apply_all a.graph (&batch)
+    status = "{batch.len ()} new facts, cursor {g.cursor}"
+    next = Atlas {
+      graph = g,
+      latest,
+      status,
+      ...a
+    }
+    | next.past.is_some () = next
+    | _                    = relaid next
+
+pub chose_lens : Atlas -> Lens -> Atlas
+chose_lens a l = relaid $ Atlas {
+  lens = l,
+  follow = true,
+  ...a
+}
+
+-- A click on the canvas: select what is under it (or nothing).
+pub clicked : Atlas -> f64 -> f64 -> Atlas
+clicked a x y =
+  hit = hit_test (shown (&a)) (&a.layout) (&a.camera) x y
+  Atlas {
+    selected = hit,
+    ...a
+  }
+
+pub selected_node : &Atlas -> Option Node
+selected_node a = a.selected.as_ref ().and_then (\id -> ((shown a).nodes.get (id.as_str ())).cloned ())
+
+pub select : Atlas -> String -> Atlas
+select a id = Atlas {
+  selected = Some id,
+  ...a
+}
+
+-- Expand the selected node (pull in its neighbours), or collapse it again.
+pub toggled_expand : Atlas -> String -> Atlas
+toggled_expand a id =
+  mut ex = a.expanded.clone ()
+  | ex.contains (&id) =
+    ex.remove (&id)
+  | _                 =
+    ex.insert (id.clone ())
+  relaid $ Atlas {
+    expanded = ex,
+    ...a
+  }
+
+-- Pointer down, move (a drag pans), up.
+pub pressed : Atlas -> f64 -> f64 -> Atlas
+pressed a x y = Atlas {
+  press = Some (x, y),
+  drag = Some (x, y),
+  ...a
+}
+
+pub dragged : Atlas -> f64 -> f64 -> Atlas
+dragged a x y =
+  | a.drag is Some (x0, y0) && ((x - x0).abs () > 0.5 || (y - y0).abs () > 0.5) = Atlas {
+    camera = panned a.camera (x - x0) (y - y0),
+    drag = Some (x, y),
+    follow = false,
+    ...a
+  }
+  | _ = a
+
+-- Pointer up: where it went down (give or take 4 px) it was a click.
+pub released : Atlas -> f64 -> f64 -> Atlas
+released a x y =
+  was_click = a.press.is_some_and (\p -> (p.0 - x).abs () < 4.0 && (p.1 - y).abs () < 4.0)
+  up = Atlas {
+    press = None,
+    drag = None,
+    ...a
+  }
+  | was_click = clicked up x y
+  | _         = up
+
+-- Zoom about the canvas centre.
+pub zoomed : Atlas -> f64 -> Atlas
+zoomed a factor =
+  cam = zoomed_at a.camera factor (a.camera.width / 2.0) (a.camera.height / 2.0)
+  Atlas {
+    camera = cam,
+    follow = false,
+    ...a
+  }
+
+pub fit : Atlas -> Atlas
+fit a = Atlas {
+  camera = fitted a.camera (&a.layout),
+  follow = true,
+  ...a
+}
+
+pub sized : Atlas -> f64 -> f64 -> Atlas
+sized a w h =
+  | (a.camera.width - w).abs () < 0.5 && (a.camera.height - h).abs () < 0.5 = a
+  | _ =
+    cam = resized a.camera w h
+    fitted_cam =
+      | a.follow = fitted cam (&a.layout)
+      | _        = cam
+    Atlas {
+      camera = fitted_cam,
+      ...a
+    }
+
+-- The timeline rewound to `t`, with the graph the source answered for it.
+pub rewound : Atlas -> i64 -> Graph -> Atlas
+rewound a t g = relaid $ Atlas {
+  past = Some g,
+  as_of = Some t,
+  status = "as of {crate::model::clock t}",
+  ...a
+}
+
+pub live : Atlas -> Atlas
+live a = relaid $ Atlas {
+  past = None,
+  as_of = None,
+  status = "live".to_string (),
+  ...a
+}
+
+-- Where the timeline's marker sits, 0 to 1.
+pub timeline_at : &Atlas -> f64
+timeline_at a =
+  span = (a.latest - a.start).max 1
+  t = (a.as_of.unwrap_or a.latest)
+  (((t - a.start) as f64) / (span as f64)).clamp 0.0 1.0
+
+-- The time at a fraction of the timeline.
+pub time_at : &Atlas -> f64 -> i64
+time_at a frac = a.start + ((((a.latest - a.start) as f64) * frac.clamp 0.0 1.0) as i64)
+
+pub with_prompt : Atlas -> String -> Atlas
+with_prompt a text = Atlas {
+  prompt = text,
+  ...a
+}
+
+pub with_status : Atlas -> String -> Atlas
+with_status a text = Atlas {
+  status = text,
+  ...a
+}
+
+-- What the canvas draws.
+pub marks_of : &Atlas -> Vec Mark
+marks_of a = marks (shown a) (&view a) (&a.layout) (&a.camera) (a.selected.clone ()) (a.as_of.unwrap_or a.latest)
+
+pub needing : &Atlas -> usize
+needing a = waiting_count (shown a)
+
+@cfg test
+demo : Atlas
+demo = received (atlas (crate::demo::t0 ()) (crate::demo::now ()) 900.0 600.0) (crate::demo::history ())
+
+test "the history arrives: the graph, a settled layout, a fitted camera"
+  a = demo ()
+  assert_eq! \-> a.graph.nodes.len () \-> (apply_all (empty ()) (&crate::demo::history ())).nodes.len ()
+  assert_eq! \-> a.layout.bodies.len () \-> (view (&a)).nodes.len ()
+  assert! \-> crate::layout::is_cold (&a.layout)
+  assert_eq! \-> needing (&a) \-> 3
+
+test "a lens changes what is laid out"
+  a = chose_lens (demo ()) Lens::Fleet
+  assert! \-> a.layout.bodies.contains_key ("host:drakkar")
+  assert! \-> !a.layout.bodies.contains_key ("perm:7c5d/14")
+
+test "clicking a node selects it, clicking nothing clears the selection"
+  a = demo ()
+  b = a.layout.bodies["perm:7c5d/14"]
+  p = crate::view::to_screen (&a.camera) b.x b.y
+  hit = clicked (a.clone ()) p.0 p.1
+  assert_eq! \-> hit.selected \-> Some ("perm:7c5d/14".to_string ())
+  miss = clicked hit (-50.0) (-50.0)
+  assert_eq! \-> miss.selected \-> None
+
+test "a drag pans and stops the camera following"
+  a = pressed (demo ()) 100.0 100.0
+  b = dragged (a.clone ()) 140.0 100.0
+  assert! \-> !b.follow
+  assert! \-> (b.camera.x - (a.camera.x - 40.0 / a.camera.zoom)).abs () < 1e-9
+  assert_eq! \-> (released b 140.0 100.0).drag \-> None
+
+test "expanding a node pulls its neighbours into the layout, and back"
+  a = chose_lens (demo ()) Lens::Fleet
+  assert! \-> !a.layout.bodies.contains_key ("wt:id-vagent")
+  e = toggled_expand a ("agent:7c5d".to_string ())
+  assert! \-> e.layout.bodies.contains_key ("wt:id-vagent")
+  c = toggled_expand e ("agent:7c5d".to_string ())
+  assert! \-> !c.layout.bodies.contains_key ("wt:id-vagent")
+
+test "rewinding shows the past and holds it while live facts arrive"
+  a = demo ()
+  t = crate::demo::t0 () + 20 * crate::demo::minute () + 30000
+  past = crate::model::as_of (&crate::demo::history ()) t
+  r = rewound a t past
+  assert! \-> (shown (&r)).nodes.contains_key ("perm:a91e/9")
+  more = crate::demo::numbered ([(crate::demo::now () + 1, crate::demo::n "task:x" crate::model::Kind::Task "x" (&[]) 0)].to_vec ()) 999
+  r2 = received r more
+  assert! \-> !(shown (&r2)).nodes.contains_key ("task:x")
+  assert! \-> r2.graph.nodes.contains_key ("task:x")
+  back = live r2
+  assert! \-> (shown (&back)).nodes.contains_key ("task:x") || !(view (&back)).nodes.contains ("task:x")
+  assert_eq! \-> back.as_of \-> None
+
+test "the timeline maps fractions to times and back"
+  a = demo ()
+  assert_eq! \-> timeline_at (&a) \-> 1.0
+  t = time_at (&a) 0.5
+  r = rewound a t (empty ())
+  assert! \-> (timeline_at (&r) - 0.5).abs () < 0.001
+
+test "a selected node that disappears is deselected"
+  a = select (demo ()) ("perm:7c5d/14".to_string ())
+  gone = crate::demo::numbered ([(crate::demo::now () + 1, crate::model::Change::Gone ("perm:7c5d/14".to_string ()))].to_vec ()) 999
+  assert_eq! \-> (received a gone).selected \-> None
+
+test "a press and release in one place is a click"
+  a = demo ()
+  b = a.layout.bodies["perm:7c5d/14"]
+  p = crate::view::to_screen (&a.camera) b.x b.y
+  up = released (pressed a p.0 p.1) (p.0 + 1.0) p.1
+  assert_eq! \-> up.selected \-> Some ("perm:7c5d/14".to_string ())

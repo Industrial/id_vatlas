@@ -1,0 +1,161 @@
+-- The painter: marks (`scene.vlt`) into anyrender drawing commands, onto any
+-- `PaintScene`: vello's scene in the window, vello_cpu's for a headless
+-- screenshot. Labels are laid out with parley in Atlas's own font (Inter,
+-- embedded and registered as "Atlas Sans"), so a label looks the same on
+-- every machine, with or without system fonts.
+
+import std::borrow::Cow
+import std::sync::Arc
+
+import anyrender::{Glyph, PaintScene}
+import kurbo::{Affine, BezPath, Circle, Point, RoundedRect, Stroke}
+import parley::{Alignment, AlignmentOptions, FontContext, FontStack, Layout, LayoutContext, PositionedLayoutItem, StyleProperty}
+import parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, SourceCache}
+import peniko::{Color, Fill}
+
+import crate::scene::{Mark, Shape}
+import crate::scene::Mark::{Arrow, Figure, Glow, Label, Line}
+import crate::scene::Shape::{Diamond, Disc, Pill, Rounded, Square}
+
+-- Inter 4.1 (SIL OFL 1.1, assets/OFL.txt).
+pub font_bytes : &'static [u8]
+font_bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/InterVariable.ttf"))
+
+pub family : &'static str
+family = "Atlas Sans"
+
+-- Text layout state: a font collection with only Atlas Sans in it (no system
+-- fonts: the same glyphs everywhere) and parley's scratch space.
+pub data Fonts
+  pub fonts  FontContext
+  pub layout (LayoutContext u32)
+
+-- A font collection holding Atlas Sans, for parley here and for Blitz.
+pub font_context : FontContext
+font_context =
+  mut fc = FontContext {
+    collection = Collection::new $ CollectionOptions {
+      shared = false,
+      system_fonts = false,
+    },
+    source_cache = SourceCache::default (),
+  }
+  over = FontInfoOverride {
+    family_name = Some family,
+    ...FontInfoOverride::default ()
+  }
+  fc.collection.register_fonts (Blob::new $ Arc::new font_bytes) (Some over)
+  fc
+
+pub fonts : Fonts
+fonts = Fonts {
+  fonts = font_context (),
+  layout = LayoutContext::new (),
+}
+
+pub colour : u32 -> Color
+colour c = Color::from_rgba8 ((c >> 24) as u8) ((c >> 16) as u8) ((c >> 8) as u8) (c as u8)
+
+-- Paint every mark, after a background fill of the canvas.
+pub paint : PaintScene s => &mut s -> &mut Fonts -> &[Mark] -> f64 -> f64 -> Affine -> u32 -> ()
+paint scene f ms width height at bg =
+  scene.fill Fill::NonZero at (colour bg) None (&kurbo::Rect::new 0.0 0.0 width height)
+  ms.iter ().for_each (\m -> painted scene f m at)
+  ()
+
+painted : PaintScene s => &mut s -> &mut Fonts -> &Mark -> Affine -> ()
+painted scene f m at =
+  | m is Line x0 y0 x1 y1 w c =
+    scene.stroke (&Stroke::new (*w)) at (colour (*c)) None (&kurbo::Line::new (Point::new (*x0) (*y0)) (Point::new (*x1) (*y1)))
+  | m is Arrow x y ux uy c =
+    scene.fill Fill::NonZero at (colour (*c)) None (&arrow_head (*x) (*y) (*ux) (*uy))
+  | m is Glow x y r c =
+    scene.fill Fill::NonZero at (colour (*c)) None (&Circle::new (Point::new (*x) (*y)) (*r))
+  | m is Figure shape x y r fill stroke w =
+    path = outline (*shape) (*x) (*y) (*r)
+    scene.fill Fill::NonZero at (colour (*fill)) None (&path)
+    scene.stroke (&Stroke::new (*w)) at (colour (*stroke)) None (&path)
+  | m is Label x y size c text centred =
+    label scene f (text.as_str ()) (*x) (*y) (*size) (*c) (*centred) at
+
+-- A shape's outline, centred on (x, y), half-width r.
+pub outline : Shape -> f64 -> f64 -> f64 -> BezPath
+outline shape x y r =
+  | shape is Disc    = kurbo::Shape::to_path (&Circle::new (Point::new x y) r) 0.1
+  | shape is Rounded = kurbo::Shape::to_path (&RoundedRect::new (x - r * 1.4) (y - r * 0.8) (x + r * 1.4) (y + r * 0.8) (r * 0.3)) 0.1
+  | shape is Square  = kurbo::Shape::to_path (&RoundedRect::new (x - r) (y - r) (x + r) (y + r) (r * 0.15)) 0.1
+  | shape is Pill    = kurbo::Shape::to_path (&RoundedRect::new (x - r * 1.6) (y - r * 0.75) (x + r * 1.6) (y + r * 0.75) (r * 0.75)) 0.1
+  | shape is Diamond =
+    mut p = BezPath::new ()
+    p.move_to (Point::new x (y - r * 1.15))
+    p.line_to (Point::new (x + r * 1.15) y)
+    p.line_to (Point::new x (y + r * 1.15))
+    p.line_to (Point::new (x - r * 1.15) y)
+    p.close_path ()
+    p
+
+-- An arrow head with its tip at (x, y), pointing along (ux, uy).
+arrow_head : f64 -> f64 -> f64 -> f64 -> BezPath
+arrow_head x y ux uy =
+  len = 9.0
+  half = 4.5
+  bx = x - ux * len
+  by = y - uy * len
+  mut p = BezPath::new ()
+  p.move_to (Point::new x y)
+  p.line_to (Point::new (bx - uy * half) (by + ux * half))
+  p.line_to (Point::new (bx + uy * half) (by - ux * half))
+  p.close_path ()
+  p
+
+-- A one-line label at (x, y): centred on x when `centred`, else starting at x;
+-- vertically centred on y.
+label : PaintScene s => &mut s -> &mut Fonts -> &str -> f64 -> f64 -> f64 -> u32 -> bool -> Affine -> ()
+label scene f text x y size c centred at =
+  l = laid_out f text (size as f32)
+  w = f64::from (l.width ())
+  h = f64::from (l.height ())
+  ox =
+    | centred = x - w / 2.0
+    | _       = x
+  origin = at * (Affine::translate ((ox, y - h / 2.0)))
+  brush = colour c
+  (l.lines ()).for_each (\line -> (line.items ()).for_each (\item -> glyphs_of scene (&item) origin brush))
+  ()
+
+pub laid_out : &mut Fonts -> &str -> f32 -> Layout u32
+laid_out f text size =
+  mut b = f.layout.ranged_builder (&mut f.fonts) text 1.0 true
+  b.push_default (StyleProperty::FontSize size)
+  b.push_default (StyleProperty::FontStack $ FontStack::Source $ Cow::Borrowed family)
+  mut l = b.build text
+  l.break_all_lines None
+  l.align None Alignment::Start (AlignmentOptions::default ())
+  l
+
+glyphs_of : PaintScene s => &mut s -> &PositionedLayoutItem u32 -> Affine -> Color -> ()
+glyphs_of scene item origin brush =
+  | item is PositionedLayoutItem::GlyphRun run =
+    r = run.run ()
+    glyphs = ((run.positioned_glyphs ()).map (\g -> Glyph {
+      id = g.id as u32,
+      x = g.x,
+      y = g.y,
+    })).collect () : Vec Glyph
+    scene.draw_glyphs (r.font ()) (r.font_size ()) true (r.normalized_coords ()) Fill::NonZero brush 1.0 origin None (glyphs.into_iter ())
+  | _                                          = ()
+
+-- The width of a label, in canvas pixels.
+pub label_width : &mut Fonts -> &str -> f64 -> f64
+label_width f text size = f64::from $ (laid_out f text (size as f32)).width ()
+
+test "Atlas Sans is registered and lays text out"
+  mut f = fonts ()
+  short = label_width (&mut f) "a" 12.0
+  long = label_width (&mut f) "a longer label" 12.0
+  assert! \-> short > 0.0
+  assert! \-> long > short * 5.0
+
+test "colours unpack as RGBA"
+  c = (colour 0x11223344).to_rgba8 ()
+  assert_eq! \-> (c.r, c.g, c.b, c.a) \-> (0x11, 0x22, 0x33, 0x44)
