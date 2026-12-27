@@ -105,7 +105,7 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
   are `send`, `answer`, `stop` and `start`. The default when
   `$XDG_RUNTIME_DIR/vpilot/api.sock` exists, or with `--vpilot SOCKET`;
 - graph (`src/graph.vlt`): id_effect_graph's Graph service over WebSocket
-  (vpilot v0.4 serves it on `ws://127.0.0.1:7817/rpc/ws`, bearer in
+  (vpilot v0.4+ serves it on `ws://127.0.0.1:7817/rpc/ws`; the mapping follows v0.6.2, bearer in
   `$XDG_RUNTIME_DIR/vpilot/graph.token`). One Datalog query (every statement
   the caller reads), watched with resume from the last cursor, reconnecting
   every 2 s (`Effect::retry` + `Schedule::spaced`); `as_of` is the same query

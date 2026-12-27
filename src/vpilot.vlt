@@ -119,10 +119,16 @@ pub interrupt_line : &str -> String
 interrupt_line id = rust
   serde_json::json!({"op": "interrupt", "id": id}).to_string()
 
--- Claude Code's permission prompt, option 2: allow, and do not ask again.
+-- The permission prompt's "always allow" option (vpilot 0.6 reads its keys
+-- off the prompt as drawn).
 pub always_line : &str -> String
 always_line id = rust
-  serde_json::json!({"op": "keys", "id": id, "keys": "2"}).to_string()
+  serde_json::json!({"op": "answer", "id": id, "allow": true, "always": true}).to_string()
+
+-- No, amended with why: Claude gets it as the tool's result.
+pub deny_line : &str -> &str -> String
+deny_line id reason = rust
+  serde_json::json!({"op": "answer", "id": id, "allow": false, "reason": reason}).to_string()
 
 pub watch_line : &str -> String
 watch_line id = rust
@@ -387,6 +393,8 @@ instance AtlasCommands VpilotCommands
   send_prompt it session text = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> send_line (&s) (&text))
   answer_permission : &Self -> String -> Answer -> Effect () CommandError HNil
   answer_permission it id answer = sent_to (it.socket.clone ()) (session_or (&id)) (move \s -> answer_for (&s) answer)
+  deny_because : &Self -> String -> String -> Effect () CommandError HNil
+  deny_because it id why = sent_to (it.socket.clone ()) (session_or (&id)) (move \s -> deny_line (&s) (&why))
   stop : &Self -> String -> Effect () CommandError HNil
   stop it session = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> stop_line (&s))
   interrupt : &Self -> String -> Effect () CommandError HNil
@@ -450,12 +458,15 @@ read_partial socket id st = rust
       }
   }
 
--- What one `watch` line says about partial text: its text for a `partial`,
--- "" for a `reply` or a state other than running; nothing otherwise.
+-- What one `watch` line says about partial text: its text for a `partial`
+-- (vpilot 0.6: the whole message so far), "" for a message's `final` batch
+-- (the graph has the Message then), a `reply` or a state other than running;
+-- nothing otherwise.
 pub partial_in : &str -> Option String
 partial_in line = rust
   let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
   match v.get("event").and_then(|e| e.as_str()) {
+      Some("partial") if v.get("final").and_then(|f| f.as_bool()) == Some(true) => Some(String::new()),
       Some("partial") => v.get("text").and_then(|t| t.as_str()).map(|t| t.to_string()),
       Some("reply") => Some(String::new()),
       Some("state") => {
@@ -586,6 +597,9 @@ test "watch lines: a partial's text, a reply or a stop clears it, the rest says 
   assert_eq! \-> partial_in "{{\"event\":\"state\",\"session\":\"v1\",\"at_ms\":3,\"state\":\"running\"}}" \-> None
   assert_eq! \-> partial_in "{{\"event\":\"hook\",\"session\":\"v1\",\"at_ms\":4}}" \-> None
   assert_eq! \-> partial_in "not json" \-> None
+  assert_eq! \-> partial_in "{{\"event\":\"partial\",\"session\":\"v1\",\"text\":\"Done.\",\"message_id\":\"m1\",\"final\":true,\"source\":\"hook\"}}" \-> Some (String::new ())
+  assert_eq! \-> always_line "v1" \-> "{{\"allow\":true,\"always\":true,\"id\":\"v1\",\"op\":\"answer\"}}"
+  assert_eq! \-> deny_line "v1" "use probe2" \-> "{{\"allow\":false,\"id\":\"v1\",\"op\":\"answer\",\"reason\":\"use probe2\"}}"
 
 test "a tool call's input says what it works on"
   assert_eq! \-> input_summary "{{\"file_path\":\"/w/calc.py\"}}" \-> "/w/calc.py"

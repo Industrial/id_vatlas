@@ -137,7 +137,11 @@ live by id = (by.get (id)).is_some_and (\ss -> kind_in ss == Some ("Session".to_
 live_via : &BTreeMap String (Vec Stmt) -> &str -> bool
 live_via by id =
   ss = (by.get (id)).cloned ().unwrap_or_default ()
-  | kind_in (&ss) == Some ("Turn".to_string ()) = (out (&ss) "part_of").is_some_and (\s -> live by (&s))
+  k = kind_in (&ss)
+  | k == Some ("Turn".to_string ()) = (out (&ss) "part_of").is_some_and (\s -> live by (&s))
+  -- vpilot 0.6: a subagent's own messages, tools and usage are part of it
+  -- (a nested one part of its parent), the subagent part of the turn.
+  | k == Some ("Subagent".to_string ()) = (out (&ss) "part_of").is_some_and (\p -> live_via by (&p))
   | _ = live by id
 
 -- A tool call of a live session.
@@ -557,6 +561,8 @@ instance crate::commands::AtlasCommands GraphCommands
   send_prompt it session text = through (target_or (&it.source) (&session)) (move \t -> it.vpilot.send_prompt t (text.clone ()))
   answer_permission : &Self -> String -> crate::commands::Answer -> Effect () crate::common::CommandError HNil
   answer_permission it id answer = through (target_or (&it.source) (&id)) (move \t -> it.vpilot.answer_permission t answer)
+  deny_because : &Self -> String -> String -> Effect () crate::common::CommandError HNil
+  deny_because it id why = through (target_or (&it.source) (&id)) (move \t -> it.vpilot.deny_because t (why.clone ()))
   stop : &Self -> String -> Effect () crate::common::CommandError HNil
   stop it session = through (target_or (&it.source) (&session)) (move \t -> it.vpilot.stop t)
   interrupt : &Self -> String -> Effect () crate::common::CommandError HNil
@@ -888,3 +894,26 @@ test "a headless screenshot of a live Graph service"
 test "a blob is fetched beside the graph, on its address"
   assert_eq! \-> blob_url "ws://127.0.0.1:7817/rpc/ws" "ab12" \-> "http://127.0.0.1:7817/blobs/ab12"
   assert_eq! \-> blob_url "wss://h:1/rpc/ws" "ff" \-> "https://h:1/blobs/ff"
+
+test "vpilot 0.6: a subagent's own messages show while its session lives, nested ones too"
+  more = [
+    st "a1" "sys:kind" "Subagent" false,
+    st "a1" "part_of" "t1" true,
+    st "a1" "description" "find the tests" false,
+    st "a2" "sys:kind" "Subagent" false,
+    st "a2" "part_of" "a1" true,
+    st "m5" "sys:kind" "Message" false,
+    st "m5" "part_of" "a1" true,
+    st "m5" "text" "found three" false,
+    st "u6" "sys:kind" "Usage" false,
+    st "u6" "part_of" "a2" true,
+    st "a9" "sys:kind" "Subagent" false,
+    st "a9" "part_of" "t9" true,
+    st "m9" "sys:kind" "Message" false,
+    st "m9" "part_of" "a9" true,
+  ].to_vec ()
+  rows = ((fleet ().into_iter ()).chain more).collect () : Vec Stmt
+  g = graph_of_rows (&rows) 5
+  assert! \-> g.nodes.contains_key ("m5")
+  assert! \-> g.nodes.contains_key ("u6")
+  assert! \-> !g.nodes.contains_key ("m9")

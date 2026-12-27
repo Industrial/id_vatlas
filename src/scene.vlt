@@ -487,7 +487,7 @@ open_marks out g l n content s c st now deep chat =
   tx = x + ((chip_text.chars ().count () as f64) * 10.0 * 0.6 + 26.0) * z
   text_at out tx (s.1 + 22.0 * z) (14.0 * z) ink (&title) 600 (s.0 + s.2 - tx - 14.0 * z)
   used = ((content.iter ().rev ()).find (\m -> kind_name (&m.kind) == "Usage")).and_then (\u -> node_prop u "model")
-  chips = [((node_prop n "model").or used), (node_prop n "branch"), (node_prop n "repo")].into_iter ().flatten ().collect () : Vec String
+  chips = [model_chip ((node_prop n "model").or used) (node_prop n "effort"), (node_prop n "branch"), (node_prop n "repo"), mode_chip (node_prop n "permission_mode")].into_iter ().flatten ().collect () : Vec String
   _next = chips.iter ().fold x (\acc t -> tag out acc (s.1 + 46.0 * z) z t)
   meter_marks out n content (s.0 + s.2 - 14.0 * z) (s.1 + 46.0 * z) z
   out.push (Line s.0 (s.1 + 62.0 * z) (s.0 + s.2) (s.1 + 62.0 * z) 1.0 0x1f2c37ff)
@@ -524,6 +524,17 @@ open_marks out g l n content s c st now deep chat =
     | _               = "Enter sends · Esc interrupts · drag a node here to mention it"
   text_at out x (s.1 + s.3 - 16.0 * z) (11.0 * z) muted hint 400 w
   ()
+
+-- The model chip: the session's model (vpilot 0.6, else its latest usage's)
+-- and its effort.
+pub model_chip : Option String -> Option String -> Option String
+model_chip model effort =
+  | model is Some m && effort is Some e && !e.is_empty () = Some "{m} · {e}"
+  | _ = model
+
+-- A permission mode other than the default, as a chip.
+pub mode_chip : Option String -> Option String
+mode_chip mode = mode.filter (\m -> !m.is_empty () && m != "default")
 
 -- The header's meter: the context the latest call held (a bar out of 200k)
 -- and the cost so far; a session's own `context`/`cost` without Usage.
@@ -1131,3 +1142,9 @@ test "what a running session's assistant is writing shows at the thread's end"
   ts = texts (&marks (&g) (&v) (&l) (&c) None (&op) (crate::demo::now ()) (&chat))
   assert! \-> ts.contains (&"writing…".to_string ())
   assert! \-> ts.iter ().any (\t -> t.starts_with "Pushing the branch")
+
+test "the model chip carries the effort; only a mode other than default is a chip"
+  assert_eq! \-> model_chip (Some ("claude-opus-5-5".to_string ())) (Some ("high".to_string ())) \-> Some ("claude-opus-5-5 · high".to_string ())
+  assert_eq! \-> model_chip (Some ("haiku".to_string ())) None \-> Some ("haiku".to_string ())
+  assert_eq! \-> mode_chip (Some ("default".to_string ())) \-> None
+  assert_eq! \-> mode_chip (Some ("plan".to_string ())) \-> Some ("plan".to_string ())
