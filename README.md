@@ -110,7 +110,7 @@ GL).
 ```nix
 {
   inputs.id_vatlas = {
-    url = "github:Industrial/id_vatlas/v0.2.0";
+    url = "github:Industrial/id_vatlas/v0.3.0";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 }

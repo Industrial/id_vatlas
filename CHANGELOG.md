@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.3.0
+
+M2 of the "chat inside the graph" design (#10).
+
+- Containment layout instead of forces: a host is a region, its slots are
+  dashed containers, a session is a card in its slot with what it spawned
+  under it, and the branches, files and repositories it touched are chips
+  beside it. PRs, issues and tasks go in "elsewhere". A session's turns,
+  tool calls, messages and permission requests are drawn inside its card.
+- Semantic zoom with five levels: fleet (dots), hosts (pills), glance
+  (cards), open (a session opened in place shows its chat) and deep (tool
+  output and diffs). Zooming changes the detail, never which nodes are
+  there. Only what is on screen is drawn.
+- Everything (no filter) is the default lens. A click on the selected
+  session opens it; the inspector has Open chat / Close chat; the header
+  shows the zoom and its level.
+- vpilot 0.5's transcript kinds: a running turn's messages, thinking and
+  usage, queued prompts and todos are a session's content. Files, commits
+  and pull requests are chips. Tool results, commands and URLs stay with
+  their tool call.
+- `--screenshot` picks its source the way the window does (the graph, then
+  vpilot's socket, then the demo), and names vpilot's socket as its
+  commands. `--open ID` and `--zoom Z` frame a screenshot.
+- The demo fleet is the mockups' afternoon on drakkar, muninn and mimir.
+
+
 ## 0.2.0
 
 - The graph source: id_effect_graph's Graph service (as vpilot v0.4 serves
