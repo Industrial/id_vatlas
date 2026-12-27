@@ -13,7 +13,7 @@
 import std::sync::{Arc, Mutex}
 
 import dioxus::prelude::*
-import dioxus_native::use_wgpu
+import dioxus_native::{DioxusNativeWindowRenderer, use_wgpu}
 import id_effect::{Exit, HNil, Runtime, Stream}
 
 import crate::actions::{action_label, actions_for, is_primary}
@@ -162,7 +162,11 @@ app = rust
   let mut atlas = use_signal(move || w0.initial.clone());
   let shared = wiring.shared.clone();
   let paint_shared = shared.clone();
-  let paint_id = use_wgpu(move || GraphCanvas::new(paint_shared));
+  // A headless document (src/shot.vlt) has no window renderer: creating one
+  // probes the GPU, which a CI runner without a display cannot answer. The
+  // answer is fixed for the document's lifetime, so the hook order is too.
+  let windowed = use_hook(|| try_consume_context::<DioxusNativeWindowRenderer>().is_some());
+  let paint_id = if windowed { use_wgpu(move || GraphCanvas::new(paint_shared)) } else { 0 };
   let w1 = wiring.clone();
   use_hook(move || {
       if w1.live {
