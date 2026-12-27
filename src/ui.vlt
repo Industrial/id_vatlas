@@ -251,11 +251,14 @@ composer w atlas a = rust
   let above = y - 6.0 - 24.0 * hints.len() as f64;
   let w_key = w.clone();
   let s_up = w.shared.clone();
+  let bg = if prompt.is_empty() { "transparent" } else { "#0b1117" };
   rsx! {
       input {
           class: "composer",
           r#type: "text",
-          style: "left: {x}px; top: {y}px; width: {width}px; height: {height}px; font-size: {size}px;",
+          // Empty, it lets the scene's placeholder show through (Blitz draws no
+          // placeholder); typed in, it covers it.
+          style: "left: {x}px; top: {y}px; width: {width}px; height: {height}px; font-size: {size}px; background: {bg};",
           value: "{prompt}",
           placeholder: "Reply, / for commands, @ for anything in the graph",
           oninput: move |e: Event<FormData>| { let next = with_prompt(atlas.read().clone(), e.value()); atlas.set(next); },
