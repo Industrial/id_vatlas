@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Atlas: semantic zoom</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0b1117}
+</style>
+</helmet>
+<div style="width: 1440px; height: 680px; box-sizing: border-box; padding: 28px; background: #0b1117; color: #e6edf3; font-family: Inter, system-ui, sans-serif; display: flex; flex-direction: column; gap: 18px">
+<div style="display: flex; align-items: baseline; gap: 14px">
+<h1 style="margin: 0; font-size: 24px; font-weight: 700">Semantic zoom: the same session at five distances</h1>
+<div style="font-size: 13px; color: #8b9bab">Zooming never hides a node, it changes what the node shows. The chat is what a session looks like up close.</div>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px">
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="position: relative; height: 420px; border: 1px solid #1f2c37; border-radius: 12px; background-color: #0d141a; background-image: radial-gradient(#16212b 1px, transparent 1px); background-size: 14px 14px; overflow: hidden">
+<div style="position: absolute; left: 24px; top: 40px; width: 120px; height: 120px; border-radius: 16px; border: 1px solid #2b5562; background: rgba(79,179,200,0.06)"></div>
+<div style="position: absolute; left: 34px; top: 48px; font-size: 11px; font-weight: 700; color: #8bd3e2">drakkar</div>
+<div style="position: absolute; left: 40px; top: 76px; width: 14px; height: 14px; border-radius: 7px; background: #f0a04b; box-shadow: 0 0 0 4px rgba(240,160,75,0.25)"></div>
+<div style="position: absolute; left: 64px; top: 76px; width: 14px; height: 14px; border-radius: 7px; background: #5fd08a"></div>
+<div style="position: absolute; left: 88px; top: 76px; width: 14px; height: 14px; border-radius: 7px; background: #6b7c8c"></div>
+<div style="position: absolute; left: 40px; top: 102px; width: 14px; height: 14px; border-radius: 7px; background: #5fd08a; opacity: 0.6"></div>
+<div style="position: absolute; left: 160px; top: 40px; width: 80px; height: 80px; border-radius: 16px; border: 1px solid #2b5562; background: rgba(79,179,200,0.06)"></div>
+<div style="position: absolute; left: 168px; top: 48px; font-size: 11px; font-weight: 700; color: #8bd3e2">muninn</div>
+<div style="position: absolute; left: 176px; top: 76px; width: 14px; height: 14px; border-radius: 7px; background: #5fd08a"></div>
+<div style="position: absolute; left: 160px; top: 140px; width: 80px; height: 60px; border-radius: 16px; border: 1px dashed #2b3f4a"></div>
+<div style="position: absolute; left: 168px; top: 148px; font-size: 11px; font-weight: 700; color: #8b9bab">mimir</div>
+<div style="position: absolute; left: 24px; top: 220px; width: 216px; font-size: 12px; color: #c4d0db; line-height: 1.5">One dot per session, coloured by state. The orange ring pulls the eye to what needs you.</div>
+</div>
+<div style="display: flex; gap: 8px; align-items: baseline"><span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #5ec4d8">10%</span><span style="font-weight: 600; font-size: 14px">Fleet</span></div>
+<div style="font-size: 12px; color: #8b9bab; line-height: 1.45">Hosts as regions, sessions as dots. Every running thing on every host is on screen.</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="position: relative; height: 420px; border: 1px solid #1f2c37; border-radius: 12px; background-color: #0d141a; background-image: radial-gradient(#16212b 1px, transparent 1px); background-size: 14px 14px; overflow: hidden">
+<div style="position: absolute; left: 16px; top: 20px; width: 232px; height: 300px; border-radius: 14px; border: 1px solid #2b5562; background: rgba(79,179,200,0.05)"></div>
+<div style="position: absolute; left: 28px; top: 28px; font-size: 11px; font-weight: 700; color: #8bd3e2">drakkar</div>
+<div style="position: absolute; left: 28px; top: 52px; width: 208px; height: 92px; border-radius: 10px; border: 1px dashed #36505e"></div>
+<div style="position: absolute; left: 38px; top: 58px; font-size: 10px; color: #8b9bab">slot 2</div>
+<div style="position: absolute; left: 38px; top: 76px; width: 188px; height: 30px; border-radius: 15px; border: 1.5px solid #f0a04b; background: #1f1810; display: flex; align-items: center; gap: 6px; padding: 0 10px; box-sizing: border-box; font-size: 11px"><span style="width: 7px; height: 7px; border-radius: 4px; background: #f0a04b"></span>vgateway: expired logins</div>
+<div style="position: absolute; left: 38px; top: 112px; width: 120px; height: 22px; border-radius: 11px; border: 1px dashed #2f6a49; display: flex; align-items: center; padding: 0 8px; box-sizing: border-box; font-size: 10px; color: #7fdca2">↳ subagent: review</div>
+<div style="position: absolute; left: 28px; top: 156px; width: 208px; height: 64px; border-radius: 10px; border: 1px dashed #36505e"></div>
+<div style="position: absolute; left: 38px; top: 162px; font-size: 10px; color: #8b9bab">slot 1</div>
+<div style="position: absolute; left: 38px; top: 180px; width: 188px; height: 30px; border-radius: 15px; border: 1.5px solid #2f6a49; background: #111a22; display: flex; align-items: center; gap: 6px; padding: 0 10px; box-sizing: border-box; font-size: 11px"><span style="width: 7px; height: 7px; border-radius: 4px; background: #5fd08a"></span>vpilot: transcript facts</div>
+<div style="position: absolute; left: 38px; top: 236px; width: 188px; height: 30px; border-radius: 15px; border: 1px solid #2a3a47; background: #111a22; display: flex; align-items: center; gap: 6px; padding: 0 10px; box-sizing: border-box; font-size: 11px; color: #c4d0db"><span style="width: 7px; height: 7px; border-radius: 4px; background: #6b7c8c"></span>.dotfiles · host</div>
+<div style="position: absolute; left: 16px; top: 340px; width: 232px; font-size: 12px; color: #c4d0db; line-height: 1.5">Slots appear as containers; sessions become labelled pills.</div>
+</div>
+<div style="display: flex; gap: 8px; align-items: baseline"><span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #5ec4d8">30%</span><span style="font-weight: 600; font-size: 14px">Host</span></div>
+<div style="font-size: 12px; color: #8b9bab; line-height: 1.45">Containment does the layout: host, then slot, then session, then what it spawned.</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="position: relative; height: 420px; border: 1px solid #1f2c37; border-radius: 12px; background-color: #0d141a; background-image: radial-gradient(#16212b 1px, transparent 1px); background-size: 14px 14px; overflow: hidden">
+<div style="position: absolute; left: 16px; top: 24px; width: 232px; height: 168px; box-sizing: border-box; border: 2px solid #f0a04b; border-radius: 12px; background: #111a22; padding: 12px; display: flex; flex-direction: column; gap: 7px">
+<div style="display: flex; gap: 6px; align-items: center; font-size: 10px"><span style="font-weight: 700; color: #1a1206; background: #f0a04b; border-radius: 9px; padding: 1px 7px">waiting · 2m</span><span style="flex: 1"></span><span style="color: #8b9bab">sonnet</span></div>
+<div style="font-weight: 600; font-size: 13px">vgateway: refuse expired logins</div>
+<div style="font-size: 11px; color: #c4d0db; line-height: 1.45">Bash wants: <span style="font-family: 'JetBrains Mono', monospace; color: #f5d2a8">git push -u origin agent/s2…</span></div>
+<div style="display: flex; gap: 6px"><span style="font-size: 11px; font-weight: 700; color: #1a1206; background: #f0a04b; border-radius: 5px; padding: 3px 8px">Allow</span><span style="font-size: 11px; color: #f5d2a8; border: 1px solid #6b4a22; border-radius: 5px; padding: 3px 8px">Deny</span></div>
+<div style="font-size: 10px; color: #8b9bab">6 turns · 14 tool calls · 41k ctx</div>
+</div>
+<div style="position: absolute; left: 16px; top: 212px; width: 232px; height: 118px; box-sizing: border-box; border: 1px solid #2f6a49; border-radius: 12px; background: #111a22; padding: 12px; display: flex; flex-direction: column; gap: 6px">
+<div style="font-size: 10px; color: #7fdca2; font-weight: 600">running · turn 6</div>
+<div style="font-weight: 600; font-size: 13px">vpilot: transcript facts</div>
+<div style="font-size: 11px; color: #c4d0db; line-height: 1.45">Mapping tool_result lines to outputs…<span style="display: inline-block; width: 5px; height: 10px; background: #5fd08a; margin-left: 2px"></span></div>
+</div>
+<div style="position: absolute; left: 16px; top: 350px; width: 232px; font-size: 12px; color: #c4d0db; line-height: 1.5">Last line streams in; a permission can be answered from here.</div>
+</div>
+<div style="display: flex; gap: 8px; align-items: baseline"><span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #5ec4d8">60%</span><span style="font-weight: 600; font-size: 14px">Glance</span></div>
+<div style="font-size: 12px; color: #8b9bab; line-height: 1.45">A card: state, title, the latest line, a pending question with its buttons, the counts.</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="position: relative; height: 420px; border: 1px solid #1f2c37; border-radius: 12px; background: #0d141a; overflow: hidden">
+<div style="position: absolute; left: 12px; top: 12px; width: 240px; height: 396px; box-sizing: border-box; border: 2px solid #f0a04b; border-radius: 12px; background: #111a22; display: flex; flex-direction: column; overflow: hidden">
+<div style="padding: 8px 10px; border-bottom: 1px solid #1f2c37; font-size: 12px; font-weight: 600">vgateway: refuse expired logins</div>
+<div style="flex: 1; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 11px; line-height: 1.4; overflow: hidden">
+<div style="align-self: flex-end; background: #1b3440; border-radius: 9px 9px 2px 9px; padding: 5px 8px; max-width: 180px">Refuse an expired login with a clear 502, add a test.</div>
+<div style="color: #dbe4ec">I'll add a credential module that checks expiresAt.</div>
+<div style="background: #151f28; border-radius: 5px; padding: 4px 6px; font-family: 'JetBrains Mono', monospace; font-size: 10px">Write src/credential.vlt <span style="color: #5fd08a">+58</span></div>
+<div style="background: #151f28; border-radius: 5px; padding: 4px 6px; font-family: 'JetBrains Mono', monospace; font-size: 10px">Bash check <span style="color: #5fd08a">33 passed</span></div>
+<div style="border: 1px solid #6b4a22; background: #1f1810; border-radius: 7px; padding: 6px; display: flex; flex-direction: column; gap: 5px"><span style="font-family: 'JetBrains Mono', monospace; font-size: 10px; color: #f5d2a8">git push -u origin agent/s2…</span><span style="display: flex; gap: 4px"><span style="font-size: 10px; font-weight: 700; color: #1a1206; background: #f0a04b; border-radius: 4px; padding: 2px 6px">Allow</span><span style="font-size: 10px; color: #f5d2a8; border: 1px solid #6b4a22; border-radius: 4px; padding: 2px 6px">Deny</span></span></div>
+</div>
+<div style="border-top: 1px solid #1f2c37; padding: 7px 10px"><div style="border: 1px solid #2a3a47; border-radius: 6px; padding: 6px 8px; font-size: 11px; color: #8b9bab">Reply, / or @…</div></div>
+</div>
+</div>
+<div style="display: flex; gap: 8px; align-items: baseline"><span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #5ec4d8">100%</span><span style="font-weight: 600; font-size: 14px">Open</span></div>
+<div style="font-size: 12px; color: #8b9bab; line-height: 1.45">The node is the chat: thread, tool calls, the permission inline, a composer. Its neighbours stay around it.</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="position: relative; height: 420px; border: 1px solid #1f2c37; border-radius: 12px; background: #0d141a; overflow: hidden">
+<div style="position: absolute; left: 12px; top: 12px; width: 240px; height: 396px; box-sizing: border-box; border: 1px solid #3a3566; border-radius: 12px; background: #111a22; display: flex; flex-direction: column; overflow: hidden">
+<div style="padding: 8px 10px; border-bottom: 1px solid #1f2c37; display: flex; gap: 6px; align-items: center; font-size: 12px"><span style="font-weight: 600">Write</span><span style="font-family: 'JetBrains Mono', monospace; color: #c4d0db; font-size: 11px">src/credential.vlt</span></div>
+<pre style="margin: 0; flex: 1; padding: 8px 10px; font-family: 'JetBrains Mono', monospace; font-size: 10px; line-height: 1.6; color: #c4d0db; white-space: pre; overflow: hidden"><span style="color: #5fd08a">+ pub credential_of : &amp;str -&gt; u64</span>
+<span style="color: #5fd08a">+   -&gt; Result String String</span>
+<span style="color: #5fd08a">+ credential_of text now_ms =</span>
+<span style="color: #5fd08a">+   t = text.trim ()</span>
+<span style="color: #5fd08a">+   | t.is_empty () = Err "no …"</span>
+<span style="color: #5fd08a">+   | t.starts_with '{' =</span>
+<span style="color: #5fd08a">+       from_login t now_ms</span>
+<span style="color: #5fd08a">+   | _ = Ok t.to_string ()</span>
+
+<span style="color: #8b9bab">  touched by: s2 turn 3</span>
+<span style="color: #8b9bab">  reviewed by: subagent review</span>
+<span style="color: #8b9bab">  in: PR #2 · commit fdd1018</span></pre>
+<div style="border-top: 1px solid #1f2c37; padding: 7px 10px; display: flex; gap: 6px; font-size: 10px"><span style="padding: 2px 6px; border-radius: 4px; background: #17222c">Open file</span><span style="padding: 2px 6px; border-radius: 4px; background: #17222c">Ask about this</span><span style="padding: 2px 6px; border-radius: 4px; background: #17222c">Revert</span></div>
+</div>
+</div>
+<div style="display: flex; gap: 8px; align-items: baseline"><span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #5ec4d8">200%</span><span style="font-weight: 600; font-size: 14px">Deep</span></div>
+<div style="font-size: 12px; color: #8b9bab; line-height: 1.45">One tool call opens into its full diff or output, with what else touched that file.</div>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":680}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>
