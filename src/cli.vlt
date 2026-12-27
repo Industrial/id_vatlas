@@ -15,7 +15,7 @@ options:
   --lens all|waiting|fleet|ticket    the lens to open with (default: all, no filter)
   --select ID                        a node to select (screenshot)
   --size WxH                         the screenshot's size (default 1400x900)
-  --open ID                          open a session in place, its chat (screenshot; repeatable)
+  --open ID                          open a session in place, its chat (a node id or vpilot's session id; screenshot; repeatable)
   --zoom Z                           the zoom, 0.05 to 4 (screenshot; on the opened or selected node)
   --graph ENDPOINT                   an id_effect_graph Graph service (default ws://127.0.0.1:7817/rpc/ws)
   --graph-token FILE                 its bearer token (default $XDG_RUNTIME_DIR/vpilot/graph.token)
