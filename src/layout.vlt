@@ -1,0 +1,277 @@
+-- The layout: a force-directed placement that stays where it is.
+--
+-- Every node shown has a body (a position and a heat). A new body starts hot,
+-- next to a neighbour that is already placed (or on a ring, by a hash of its
+-- id); a step moves each body by the forces on it (repulsion from every other
+-- body, springs along the shown edges, a weak pull to the centre), at most its
+-- heat times a step length, and cools it. A cold body does not move. So a
+-- delta moves only what it touched: the new nodes and, a little, their
+-- neighbours, which it warms. Everything is iterated in id order on f64s,
+-- so the same graph and the same deltas give the same picture every time.
+
+import std::collections::{BTreeMap, BTreeSet}
+
+import crate::lens::View
+import crate::model::Graph
+
+@derive Debug Clone Copy PartialEq Default
+pub data Body
+  pub x    f64
+  pub y    f64
+  pub heat f64
+
+@derive Debug Clone PartialEq Default
+pub data Layout
+  pub bodies (BTreeMap String Body)
+
+-- The ideal edge length, in world units.
+pub spacing : f64
+spacing = 110.0
+
+-- The longest move a fully hot body makes in one step.
+max_move : f64
+max_move = 40.0
+
+-- Heat kept per step; below `frozen` a body stops.
+cooling : f64
+cooling = 0.94
+
+frozen : f64
+frozen = 0.01
+
+-- The pull to the centre, per world unit: it keeps separate components of a
+-- view near each other.
+gravity : f64
+gravity = 0.04
+
+-- Bodies further apart than this many spacings do not push each other.
+reach : f64
+reach = 3.5
+
+-- The heat given to the placed neighbours of a new body.
+nudge : f64
+nudge = 0.3
+
+-- FNV-1a: a hash that is the same on every machine and every run.
+pub fnv : &str -> u64
+fnv s = s.bytes ().fold 14695981039346656037 (\h b -> (h ^ (u64::from b)).wrapping_mul 1099511628211)
+
+-- An angle for an id, in radians.
+angle_of : &str -> f64
+angle_of id =
+  turns = (fnv id % 3600) : u64
+  ((turns as f64) / 3600.0) * std::f64::consts::TAU
+
+-- Where a new body goes: beside its first placed neighbour, else on a ring.
+seed : &BTreeMap String Body -> &Graph -> &View -> &str -> Body
+seed placed g v id =
+  a = angle_of id
+  near = (g.edges.values ().filter (\e -> v.edges.contains (&e.id))).find_map (\e -> other_end (e.from.as_str ()) (e.to.as_str ()) id placed)
+  | near is Some b =
+    Body {
+      x = b.x + spacing * a.cos (),
+      y = b.y + spacing * a.sin (),
+      heat = 1.0,
+    }
+  | near is None   =
+    r = spacing * 2.0 + ((fnv id % 97) as f64)
+    Body {
+      x = r * a.cos (),
+      y = r * a.sin (),
+      heat = 1.0,
+    }
+
+other_end : &str -> &str -> &str -> &BTreeMap String Body -> Option Body
+other_end from to id placed =
+  | from == id = (placed.get to).copied ()
+  | to == id   = (placed.get from).copied ()
+  | _          = None
+
+-- The layout for a new view: bodies for nodes no longer shown are dropped,
+-- new nodes are seeded one at a time in id order (so one may sit beside
+-- another new one), and their placed neighbours warm up a little.
+pub synced : Layout -> &Graph -> &View -> Layout
+synced l g v =
+  kept = (l.bodies.into_iter ().filter (\kv -> v.nodes.contains (&kv.0))).collect () : BTreeMap String Body
+  fresh = ((v.nodes.iter ().filter (\id -> !kept.contains_key (id.as_str ()))).cloned ()).collect () : Vec String
+  placed = fresh.iter ().fold kept (\acc id -> placed_one acc g v id)
+  warmed = fresh.iter ().fold placed (\acc id -> warmed_around acc g v id)
+  Layout {
+    bodies = warmed,
+  }
+
+placed_one : BTreeMap String Body -> &Graph -> &View -> &String -> BTreeMap String Body
+placed_one acc g v id =
+  b = seed (&acc) g v id
+  mut out = acc
+  out.insert (id.clone ()) b
+  out
+
+warmed_around : BTreeMap String Body -> &Graph -> &View -> &String -> BTreeMap String Body
+warmed_around acc g v id =
+  ends = ((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && (e.from == *id || e.to == *id))).map (\e -> other_of (e.from.clone ()) (e.to.clone ()) id)).collect () : BTreeSet String
+  ends.iter ().fold acc (\m n -> warmed_one m n)
+
+other_of : String -> String -> &String -> String
+other_of from to id =
+  | from == *id = to
+  | _           = from
+
+warmed_one : BTreeMap String Body -> &String -> BTreeMap String Body
+warmed_one m n =
+  mut out = m
+  | out.get_mut (n.as_str ()) is Some b =
+    b.heat := b.heat.max nudge
+  out
+
+-- The force on one body.
+force_on : &BTreeMap String Body -> &[(String, String)] -> &String -> &Body -> (f64, f64)
+force_on bodies springs id b =
+  k = spacing
+  push = (bodies.iter ().filter (\o -> o.0 != id)).fold (0.0, 0.0) (\acc o -> repelled acc b o.1 k)
+  pull = (springs.iter ().filter_map (\s -> spring_end s id)).fold push (\acc other -> attracted acc b bodies other k)
+  (pull.0 - gravity * b.x, pull.1 - gravity * b.y)
+
+spring_end : &(String, String) -> &String -> Option String
+spring_end s id =
+  | s.0 == *id = Some $ s.1.clone ()
+  | s.1 == *id = Some $ s.0.clone ()
+  | _          = None
+
+-- Repulsion k²/d away from the other body. Two bodies in one spot are pushed
+-- apart along a fixed direction, so even that case is deterministic.
+repelled : (f64, f64) -> &Body -> &Body -> f64 -> (f64, f64)
+repelled acc b o k =
+  dx = b.x - o.x
+  dy = b.y - o.y
+  d = (dx * dx + dy * dy).sqrt ().max 0.01
+  f = (k * k) / d
+  | d > reach * k = acc
+  | d < 0.02 = (acc.0 + f, acc.1)
+  | _        = (acc.0 + f * dx / d, acc.1 + f * dy / d)
+
+-- A spring d²/k toward the other end of an edge.
+attracted : (f64, f64) -> &Body -> &BTreeMap String Body -> String -> f64 -> (f64, f64)
+attracted acc b bodies other k =
+  | bodies.get (other.as_str ()) is Some o =
+    dx = o.x - b.x
+    dy = o.y - b.y
+    d = (dx * dx + dy * dy).sqrt ().max 0.01
+    f = (d * d) / k
+    (acc.0 + f * dx / d, acc.1 + f * dy / d)
+  | _                                    = acc
+
+-- One step: every hot body moves along its force, at most heat × max_move,
+-- and cools. Forces are computed from the positions before the step.
+pub step : Layout -> &Graph -> &View -> Layout
+step l g v =
+  springs = ((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && e.from != e.to)).map (\e -> (e.from.clone (), e.to.clone ()))).collect () : Vec (String, String)
+  before = l.bodies.clone ()
+  moved = (l.bodies.into_iter ().map (\kv -> (kv.0.clone (), moved_body (&before) (&springs) (&kv.0) kv.1))).collect ()
+  Layout {
+    bodies = moved,
+  }
+
+moved_body : &BTreeMap String Body -> &[(String, String)] -> &String -> Body -> Body
+moved_body before springs id b =
+  | b.heat < frozen = Body {
+    heat = 0.0,
+    ...b
+  }
+  | _               =
+    f = force_on before springs id (&b)
+    len = (f.0 * f.0 + f.1 * f.1).sqrt ()
+    limit = max_move * b.heat
+    scale =
+      | len > limit = limit / len
+      | _           = 1.0
+    Body {
+      x = b.x + f.0 * scale,
+      y = b.y + f.1 * scale,
+      heat = b.heat * cooling,
+    }
+
+-- Steps until every body is cold, or `n` steps.
+pub settled : Layout -> &Graph -> &View -> u32 -> Layout
+settled l g v n = (0..n).fold l (\acc _ -> stepped_if_hot acc g v)
+
+stepped_if_hot : Layout -> &Graph -> &View -> Layout
+stepped_if_hot l g v =
+  | is_cold (&l) = l
+  | _            = step l g v
+
+pub is_cold : &Layout -> bool
+is_cold l = l.bodies.values ().all (\b -> b.heat < frozen)
+
+-- The bounding box of the bodies: (min x, min y, max x, max y).
+pub bounds : &Layout -> Option (f64, f64, f64, f64)
+bounds l =
+  | l.bodies.is_empty () = None
+  | _                    = Some $ l.bodies.values ().fold (f64::MAX, f64::MAX, f64::MIN, f64::MIN) (\acc b -> (acc.0.min b.x, acc.1.min b.y, acc.2.max b.x, acc.3.max b.y))
+
+@cfg test
+import crate::lens::{Lens, view_of}
+@cfg test
+import crate::model::{Change, Kind, apply, apply_all, delta, edge, empty, node}
+
+@cfg test
+star : u32 -> Graph
+star n =
+  hub = delta 0 1 (Change::NodeUp $ node "hub" Kind::Host 1)
+  spokes = ((1..=n).flat_map (\i -> [delta (u64::from i) 1 (Change::NodeUp $ node (&format! \-> "n{i}") Kind::Agent 1), delta (u64::from (i + 100)) 1 (Change::EdgeUp $ edge (&format! \-> "e{i}") (&format! \-> "n{i}") "hub" "on" 1)])).collect () : Vec _
+  apply_all (apply empty (&hub)) (&spokes)
+
+@cfg test
+laid : &Graph -> Layout
+laid g =
+  v = view_of g Lens::Everything (&BTreeSet::new ())
+  settled (synced (Layout::default ()) g (&v)) g (&v) 400
+
+test "the same graph lays out the same way every time"
+  g = star 6
+  assert_eq! \-> laid (&g) \-> laid (&g)
+
+test "a layout settles: every body goes cold"
+  g = star 6
+  assert! \-> is_cold (&laid (&g))
+
+test "bodies are pulled apart, edges are kept short"
+  g = star 6
+  l = laid (&g)
+  hub = l.bodies["hub"]
+  spoke = l.bodies["n1"]
+  d = ((hub.x - spoke.x).powi 2 + (hub.y - spoke.y).powi 2).sqrt ()
+  assert! \-> d > 30.0
+  assert! \-> d < spacing * 3.0
+
+test "a new node does not move the nodes it does not touch"
+  g = star 6
+  before = laid (&g)
+  mut g2 = apply g (&delta 200 2 (Change::NodeUp $ node "loner" Kind::Task 2))
+  g2 := apply g2 (&delta 201 2 (Change::NodeUp $ node "n7" Kind::Agent 2))
+  g2 := apply g2 (&delta 202 2 (Change::EdgeUp $ edge "e7" "n7" "hub" "on" 2))
+  v2 = view_of (&g2) Lens::Everything (&BTreeSet::new ())
+  after = settled (synced (before.clone ()) (&g2) (&v2)) (&g2) (&v2) 400
+  moved = \id -> ((after.bodies[id].x - before.bodies[id].x).powi 2 + (after.bodies[id].y - before.bodies[id].y).powi 2).sqrt ()
+  assert! \-> moved "n3" == 0.0
+  assert! \-> moved "n5" == 0.0
+  assert! \-> moved "hub" < spacing
+  assert! \-> after.bodies.contains_key ("loner")
+
+test "a node that leaves the view leaves the layout"
+  g = star 3
+  l = laid (&g)
+  g2 = apply g (&delta 300 3 (Change::Gone $ "n2".to_string ()))
+  v2 = view_of (&g2) Lens::Everything (&BTreeSet::new ())
+  assert! \-> !(synced l (&g2) (&v2)).bodies.contains_key ("n2")
+
+test "a new node starts beside a placed neighbour"
+  g = star 3
+  l = laid (&g)
+  g2 = apply (apply g (&delta 400 4 (Change::NodeUp $ node "n9" Kind::Agent 4))) (&delta 401 4 (Change::EdgeUp $ edge "e9" "n9" "hub" "on" 4))
+  v2 = view_of (&g2) Lens::Everything (&BTreeSet::new ())
+  s = synced l (&g2) (&v2)
+  hub = s.bodies["hub"]
+  n9 = s.bodies["n9"]
+  d = ((hub.x - n9.x).powi 2 + (hub.y - n9.y).powi 2).sqrt ()
+  assert! \-> (d - spacing).abs () < 0.001

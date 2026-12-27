@@ -1,0 +1,61 @@
+[package]
+name = "id_vatlas"
+version = "0.1.0"
+edition = "2024"
+authors = ["Industrial"]
+description = "Atlas: a native desktop graph browser for everything your coding agents do; Dioxus Native shell, Vello canvas, written in Voltaic on id_effect"
+license = "MIT"
+repository = "https://github.com/Industrial/id_vatlas"
+readme = "README.md"
+keywords = ["graph", "agent", "dioxus", "vello", "voltaic"]
+categories = ["gui", "visualization"]
+include = [
+  "src/**",
+  "assets/**",
+  "build.rs",
+  "Cargo.toml",
+  "Cargo.lock",
+  "README.md",
+  "LICENSE",
+  "CHANGELOG.md",
+]
+build = "build.rs"
+
+[dependencies]
+# One id_effect version per build (types do not unify across versions): pinned exactly.
+id_effect = "=0.13.0"
+
+# The shell: Dioxus components rendered by Blitz (Dioxus Native) on wgpu. No webview,
+# no JavaScript. Pinned exactly: Dioxus Native is young and moves between patches.
+dioxus = { version = "=0.7.10", default-features = false, features = ["macro", "html", "signals", "hooks"] }
+# hot-reload: 0.7.10 reads dioxus_cli_config for the window title without it (a build error).
+dioxus-native = { version = "=0.7.10", default-features = false, features = ["system-fonts", "hot-reload"] }
+
+# The canvas: our own scene, painted through anyrender, into a wgpu texture (vello) in the
+# window and into an image (vello_cpu) for headless screenshots. Versions follow
+# dioxus-native 0.7.10's own (anyrender 0.6, vello 0.6, wgpu 26, parley 0.6).
+anyrender = "=0.6.2"
+anyrender_vello = "=0.6.2"
+anyrender_vello_cpu = "=0.8.1"
+vello = "=0.6.0"
+blitz-dom = { version = "=0.2.4", default-features = false, features = ["system_fonts"] }
+blitz-paint = { version = "=0.2.1", default-features = false }
+blitz-traits = "=0.2.0"
+parley = { version = "=0.6.0", default-features = false, features = ["std", "system"] }
+kurbo = "0.12"
+peniko = "0.5"
+png = "0.17"
+futures-util = "0.3"
+
+# Voltaic as a library: build.rs compiles src/*.vlt to Rust. Pinned exactly.
+[build-dependencies]
+voltaic-driver = "=3.1.0"
+voltaic-diag = "=3.1.0"
+
+[lib]
+name = "id_vatlas"
+path = "src/lib.rs"
+
+[[bin]]
+name = "atlas"
+path = "src/main.rs"

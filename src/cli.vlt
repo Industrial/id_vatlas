@@ -1,0 +1,136 @@
+-- The command line.
+
+import crate::lens::Lens
+
+pub usage : &'static str
+usage = """atlas: a graph browser for everything your coding agents do
+
+usage:
+  atlas [--demo]                     open the window on the scripted demo fleet
+  atlas --screenshot FILE [options]  render the demo to a PNG, without a window
+  atlas --help
+
+options:
+  --lens waiting|fleet|ticket|all    the lens to open with (default: waiting)
+  --select ID                        a node to select (screenshot)
+  --size WxH                         the screenshot's size (default 1400x900)
+  --graph ENDPOINT                   an id_effect_graph GraphService to subscribe to
+  --vpilot SOCKET                    vpilot's local API socket for commands
+
+Without --graph and --vpilot, Atlas runs on its scripted source and scripted
+vpilot (the demo): id_effect_graph and vpilot's API are not released yet."""
+
+@derive Debug Clone PartialEq
+pub data Options
+  pub screenshot (Option String)
+  pub lens       Lens
+  pub select     (Option String)
+  pub width      u32
+  pub height     u32
+  pub graph      (Option String)
+  pub vpilot     (Option String)
+
+@derive Debug Clone PartialEq
+pub data Command
+  = Help
+  | Run Options
+
+pub defaults : Options
+defaults = Options {
+  screenshot = None,
+  lens = Lens::WaitingOnMe,
+  select = None,
+  width = 1400,
+  height = 900,
+  graph = None,
+  vpilot = None,
+}
+
+pub lens_named : &str -> Result Lens String
+lens_named s =
+  | s == "waiting" = Ok Lens::WaitingOnMe
+  | s == "fleet"   = Ok Lens::Fleet
+  | s == "ticket"  = Ok Lens::ByTicket
+  | s == "all"     = Ok Lens::Everything
+  | _              = Err "--lens {s}: one of waiting, fleet, ticket, all"
+
+size_named : &str -> Result (u32, u32) String
+size_named s =
+  parts = (s.split 'x').collect () : Vec (&str)
+  | parts.len () == 2 =
+    w = (parts[0].parse ()).map_err (\_e -> "--size {s}: WxH, e.g. 1400x900")
+    h = (parts[1].parse ()).map_err (\_e -> "--size {s}: WxH, e.g. 1400x900")
+    | w is Ok wv && h is Ok hv && wv >= 600 && hv >= 400 = Ok (wv, hv)
+    | _                                                  = Err "--size {s}: at least 600x400"
+  | _                 = Err "--size {s}: WxH, e.g. 1400x900"
+
+-- Options from the arguments, folded left to right.
+pub parse_args : &[String] -> Result Command String
+parse_args args =
+  | args.iter ().any (\a -> a == "--help" || a == "-h") = Ok Command::Help
+  | _                                                  = (parsed args (defaults ())).map (\o -> Command::Run o)
+
+parsed : &[String] -> Options -> Result Options String
+parsed args o =
+  | args.is_empty () = Ok o
+  | args[0] == "--demo" = parsed (&args[1..args.len ()]) o
+  | args.len () < 2 = Err "{args[0]}: unknown, or missing its value"
+  | _ =
+    v = args[1].clone ()
+    rest = &args[2..args.len ()]
+    flag = args[0].as_str ()
+    | flag == "--screenshot" = parsed rest (Options {
+      screenshot = Some v,
+      ...o
+    })
+    | flag == "--lens"       = parsed rest (Options {
+      lens = (lens_named (&v))?,
+      ...o
+    })
+    | flag == "--select"     = parsed rest (Options {
+      select = Some v,
+      ...o
+    })
+    | flag == "--size"       =
+      wh = (size_named (&v))?
+      parsed rest (Options {
+        width = wh.0,
+        height = wh.1,
+        ...o
+      })
+    | flag == "--graph"      = parsed rest (Options {
+      graph = Some v,
+      ...o
+    })
+    | flag == "--vpilot"     = parsed rest (Options {
+      vpilot = Some v,
+      ...o
+    })
+    | _                      = Err "{flag}: unknown option"
+
+@cfg test
+args : &[&str] -> Vec String
+args xs = (xs.iter ().map (\s -> s.to_string ())).collect ()
+
+test "no arguments open the demo window"
+  assert_eq! \-> parse_args (&args (&[])) \-> Ok (Command::Run (defaults ()))
+  assert_eq! \-> parse_args (&args (&["--demo"])) \-> Ok (Command::Run (defaults ()))
+
+test "a screenshot with a lens, a selection and a size"
+  got = parse_args (&args (&["--screenshot", "/t/a.png", "--lens", "fleet", "--select", "host:muninn", "--size", "1200x800"]))
+  want = Options {
+    screenshot = Some ("/t/a.png".to_string ()),
+    lens = Lens::Fleet,
+    select = Some ("host:muninn".to_string ()),
+    width = 1200,
+    height = 800,
+    ...defaults ()
+  }
+  assert_eq! \-> got \-> Ok (Command::Run want)
+
+test "bad options are refused with a reason"
+  assert! \-> (parse_args (&args (&["--lens", "nope"]))).is_err ()
+  assert! \-> (parse_args (&args (&["--size", "10x10"]))).is_err ()
+  assert! \-> (parse_args (&args (&["--frobnicate", "1"]))).is_err ()
+  assert! \-> (parse_args (&args (&["--screenshot"]))).is_err ()
+  assert_eq! \-> parse_args (&args (&["--help"])) \-> Ok Command::Help

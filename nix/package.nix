@@ -1,0 +1,56 @@
+# The atlas binary, built from Cargo.lock alone: no generated Cargo.nix, so a
+# dependency bump (equilibrium's, or anyone's) needs no regeneration step.
+#
+# Atlas opens a window through winit (Wayland, with X11 as the fallback) and
+# draws with wgpu (Vulkan, or GL), all loaded at run time with dlopen: the
+# wrapper puts those libraries on LD_LIBRARY_PATH. The GPU driver itself comes
+# from the host (/run/opengl-driver on NixOS).
+{
+  lib,
+  rustPlatform,
+  makeWrapper,
+  python3,
+  wayland,
+  libxkbcommon,
+  vulkan-loader,
+  libGL,
+  xorg,
+}: let
+  manifest = (lib.importTOML ../Cargo.toml).package;
+  runtimeLibs = [
+    wayland
+    libxkbcommon
+    vulkan-loader
+    libGL
+    xorg.libX11
+    xorg.libXcursor
+    xorg.libXi
+    xorg.libXrandr
+  ];
+in
+  rustPlatform.buildRustPackage {
+    pname = manifest.name;
+    inherit (manifest) version;
+    src = lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions [../Cargo.toml ../Cargo.lock ../build.rs ../src ../assets];
+    };
+    cargoLock.lockFile = ../Cargo.lock;
+    # python3: stylo (Blitz's CSS engine) generates code with it at build time.
+    nativeBuildInputs = [makeWrapper python3];
+    # The tests are the Voltaic `test` blocks: the pure core, the scripted
+    # source and vpilot, and a headless screenshot (vello_cpu, no GPU, no
+    # window, the embedded font).
+    doCheck = true;
+    postFixup = ''
+      wrapProgram $out/bin/atlas \
+        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs}
+    '';
+    meta = {
+      inherit (manifest) description;
+      homepage = manifest.repository;
+      license = lib.licenses.mit;
+      platforms = lib.platforms.linux;
+      mainProgram = "atlas";
+    };
+  }

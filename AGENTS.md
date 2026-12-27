@@ -1,0 +1,97 @@
+# Agent instructions
+
+id_vatlas is one program in its own repository: a crate (`id_vatlas`, binary
+`atlas`) and a flake (package, overlay, checks). It is part of a set of `id_v*`
+tools kept on each other's latest releases by
+[equilibrium](https://github.com/Industrial/equilibrium).
+
+Atlas is a native desktop graph browser for what coding agents do. The state
+is one value (`Atlas`, `src/state.vlt`) changed by pure functions; Dioxus
+Native owns the event loop and keeps that value in a signal; the canvas paints
+a display list (`Mark`s, `src/scene.vlt`) with Vello. Effects (the source's
+stream, commands) run on id_effect's runtime, started from the shell.
+
+## Layout
+
+| Path | What |
+|------|------|
+| `src/model.vlt` | Nodes, edges, kinds, deltas; applying them; `as_of` over a log |
+| `src/lens.vlt` | The lenses and the view (node and edge ids) each one picks |
+| `src/layout.vlt` | The incremental force layout: deterministic, seeded beside neighbours |
+| `src/view.vlt` | The camera (pan, zoom, fit) and hit-testing |
+| `src/actions.vlt` | Which actions a node offers |
+| `src/scene.vlt` | The display list: graph + layout + camera → `Mark`s, the palette |
+| `src/paint.vlt` | Marks → any anyrender scene (GPU or CPU); text with parley and the embedded font |
+| `src/state.vlt` | The app state and every transition (select, drag, rewind, receive …) |
+| `src/common.vlt` | The error types |
+| `src/source.vlt` | `AtlasSource` and the scripted source (log, subscribers, live script) |
+| `src/commands.vlt` | `AtlasCommands` and the scripted vpilot |
+| `src/demo.vlt` | The demo fleet's history and live script |
+| `src/ui.vlt` | The Dioxus components (`rsx!`) and the wiring to the effects |
+| `src/canvas.vlt` | The Blitz custom paint source: our Vello renderer into a wgpu texture |
+| `src/shot.vlt` | The headless screenshot (vello_cpu) and its test |
+| `src/cli.vlt` | Options and usage |
+| `src/app.vlt` | `main_code`: the window or a screenshot |
+| `assets/` | The shell's CSS, the Inter font and its licence |
+| `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust, and the entry point |
+| `build.rs` | Compiles `src/*.vlt` into `OUT_DIR` with `voltaic-driver` |
+| `nix/package.nix` | The package, from `Cargo.lock` alone, wrapped with the dlopen'd libraries |
+| `devenv.nix` | The development environment; `flake.nix` never imports it |
+
+## Commands
+
+Run everything through devenv; nothing else is assumed on PATH.
+
+```sh
+devenv shell -- check       # fmt, clippy -D warnings, tests, cargo package
+devenv shell -- check-nix   # alejandra, nix flake check (the package with its tests)
+devenv test                 # both: the CI gate
+devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
+```
+
+## Rules
+
+- Source is Voltaic (`.vlt`) on id_effect. The pure core (model, lens, layout,
+  view, actions, scene, state) has no Rust hatches and is where behaviour
+  changes go, with a `test` block in the file they touch.
+- Verbatim Rust (`= rust` bodies) is allowed only where Voltaic cannot say it,
+  and stays thin glue:
+  - `src/ui.vlt`: `rsx!` markup, Dioxus hooks and event handlers, spawning
+    the source's stream on id_effect's runtime (Dioxus owns the event loop).
+  - `src/canvas.vlt`: the `CustomPaintSource` impl and wgpu texture plumbing
+    (and `ATLAS_CAPTURE`, which writes the first GPU frame as a PNG).
+  - `src/shot.vlt`: building a Blitz document headlessly and compositing.
+  - `src/app.vlt`: `dioxus_native::launch_cfg`.
+- No hand-rolled threads, loops or retries: use id_effect's streams, queues
+  and effects.
+- Never attach `onwheel` or read element coordinates: Blitz 0.2 leaves wheel
+  data and `element_coordinates` unimplemented (they panic). Pointer positions
+  are client coordinates minus the canvas origin (`canvas_left`/`canvas_top`
+  in `src/ui.vlt`, the pane sizes in `assets/atlas.css`): change both together.
+- Voltaic, id_effect, Dioxus and the Blitz/anyrender/vello crates are pinned
+  exactly (`=x.y.z`): they move together. Bump deliberately, run the full gate
+  and look at a screenshot.
+- `Cargo.lock` is committed and is what Nix builds from; never hand-edit it.
+- Tests must not open a window or need a GPU: the screenshot test renders with
+  vello_cpu and the embedded font.
+- Keep the binary name `atlas`.
+- Commits are conventional (`feat:`, `fix:`, `chore:` …): equilibrium picks the
+  next release version from them.
+
+## Backends
+
+`AtlasSource` and `AtlasCommands` are capabilities with scripted
+implementations. The id_effect_graph source (Industrial/id_effect, ADR 0022)
+and the vpilot client (Industrial/id_vpilot's local socket) are added as
+further implementations when those are released; `--graph` and `--vpilot`
+refuse with that reason until then.
+
+## Releases
+
+A tag `vX.Y.Z` is a release. equilibrium cuts them: after its own work merges, it
+opens a release pull request (`chore(release): vX.Y.Z`: Cargo.toml's version,
+Cargo.lock, CHANGELOG.md), and once that merges it pushes the tag. `publish.yml`
+then checks the tag against Cargo.toml's version, creates the GitHub Release,
+attaches the binary, .crate and SBOM, and publishes to crates.io. Tags are not
+signed. Flake consumers pin the tag (`github:Industrial/id_vatlas/vX.Y.Z`), and
+equilibrium moves that pin.

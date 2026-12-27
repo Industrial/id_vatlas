@@ -1,0 +1,225 @@
+-- `AtlasCommands`: what Atlas asks of the vpilot that owns a session.
+--
+--   send_prompt        type a prompt into the session's claude
+--   answer_permission  allow (once) or deny a waiting permission request
+--   stop               end the session
+--   start              start a session in an idle slot
+--
+-- A command's effect comes back only as new facts in the graph: Atlas never
+-- writes a fact, and never assumes a command worked because it returned.
+--
+-- `ScriptedCommands` stands in for vpilot: it turns each command into the facts
+-- vpilot's hooks would report (pure functions below, tested), appended to the
+-- scripted source. The real client (vpilot's local API on
+-- `$XDG_RUNTIME_DIR/vpilot/api.sock`) implements the same class when vpilot
+-- documents that API.
+
+import std::sync::Arc
+
+import id_effect::{Effect, HNil, fail}
+
+import crate::actions::Action
+import crate::actions::session_of
+import crate::common::CommandError
+import crate::model::{Change, Edge, Graph, Kind, Node, as_of, node_prop}
+import crate::source::{Scripted, append, latest_of, log_of}
+
+@derive Debug Clone Copy PartialEq Eq
+pub data Answer
+  = AllowOnce
+  | Refuse
+
+pub class AtlasCommands
+  name : &Self -> String
+  send_prompt : &Self -> String -> String -> Effect () CommandError HNil
+  answer_permission : &Self -> String -> Answer -> Effect () CommandError HNil
+  stop : &Self -> String -> Effect () CommandError HNil
+  start : &Self -> String -> Effect () CommandError HNil
+
+pub newtype CommandsTool = CommandsTool (pub Arc (dyn AtlasCommands + Send + Sync))
+
+instance Clone CommandsTool
+  clone : &Self -> Self
+  clone it = CommandsTool $ Arc::clone $ &it.0
+
+-- One action on one node, with the prompt text for Send prompt.
+pub perform : CommandsTool -> &Node -> Action -> String -> Effect () CommandError HNil
+perform c n a text =
+  | a == Action::Allow = c.0.answer_permission (n.id.clone ()) AllowOnce
+  | a == Action::Deny  = c.0.answer_permission (n.id.clone ()) Refuse
+  | a == Action::Start = c.0.start (n.id.clone ())
+  | _                  = to_session c (session_of n) a text (n.id.clone ())
+
+to_session : CommandsTool -> Option String -> Action -> String -> String -> Effect () CommandError HNil
+to_session c session a text id =
+  | session is Some s = sent c s a text
+  | _                 = fail $ CommandError::Refused "{id}: no session to send to"
+
+sent : CommandsTool -> String -> Action -> String -> Effect () CommandError HNil
+sent c s a text =
+  | a == Action::Stop         = c.0.stop s
+  | text.trim ().is_empty () = fail $ CommandError::Refused $ "an empty prompt".to_string ()
+  | _                         = c.0.send_prompt s text
+
+-- A node with one property set (added if missing), keeping the others' order.
+pub with_prop : &Node -> &str -> &str -> Node
+with_prop n key value =
+  mut out = n.clone ()
+  | out.props.iter_mut ().find (\p -> p.0 == key) is Some p =
+    p.1 := value.to_string ()
+  | _                                                     =
+    out.props.push ((key.to_string (), value.to_string ()))
+  out
+
+answer_word : Answer -> &'static str
+answer_word a =
+  | a == AllowOnce = "allowed once"
+  | _              = "denied"
+
+-- The facts an answer produces: the request is retracted (its waits_for
+-- edge with it), and its session runs again.
+pub answered : &Graph -> &str -> Answer -> Result (Vec Change) String
+answered g id answer =
+  | g.nodes.get (id) is Some p && p.kind == Kind::PermissionRequest =
+    -- Allowed or denied, the session goes on: claude decides what to do next.
+    st = "running"
+    session = (node_prop p "session").and_then (\s -> (g.nodes.get (s.as_str ())).cloned ())
+    mut out = [Change::Gone (id.to_string ())].to_vec ()
+    | session is Some s =
+      out.push (Change::NodeUp $ with_prop (&with_prop (&s) "state" st) "last answer" (answer_word answer))
+    Ok out
+  | _                                                                = Err "{id}: not a waiting permission request"
+
+-- The facts a prompt produces: the session runs, one turn more.
+pub prompted : &Graph -> &str -> &str -> Result (Vec Change) String
+prompted g session text =
+  | g.nodes.get (session) is Some s && s.kind == Kind::Agent =
+    turns = ((node_prop s "turns").and_then (\t -> t.parse ().ok ())).unwrap_or 0 : u64
+    running = with_prop (&with_prop (&with_prop s "state" "running") "turns" (&format! \-> "{}" \-> turns + 1)) "last prompt" text
+    Ok $ [Change::NodeUp running].to_vec ()
+  | _                                                        = Err "{session}: no such session"
+
+-- The facts a stop produces: the session is stopped, its slot idle again.
+pub stopped : &Graph -> &str -> Result (Vec Change) String
+stopped g session =
+  | g.nodes.get (session) is Some s && s.kind == Kind::Agent =
+    mut out = [Change::NodeUp (with_prop s "state" "stopped")].to_vec ()
+    slots = ((g.edges.values ().filter (\e -> e.from == session && e.pred == "runs_in")).filter_map (\e -> g.nodes.get (e.to.as_str ()))).collect () : Vec (&Node)
+    slots.iter ().for_each (\slot -> out.push (Change::NodeUp $ with_prop slot "state" "idle"))
+    Ok out
+  | _                                                        = Err "{session}: no such session"
+
+-- The facts a start produces: a new session in the slot, the slot busy.
+pub started : &Graph -> &str -> u64 -> i64 -> Result (Vec Change) String
+started g slot serial at =
+  | g.nodes.get (slot) is Some s && s.kind == Kind::Slot && node_prop s "state" == Some ("idle".to_string ()) =
+    id = "agent:new{serial}"
+    agent = Node {
+      id = id.clone (),
+      kind = Kind::Agent,
+      label = "new{serial}",
+      props = [("state".to_string (), "running".to_string ()), ("turns".to_string (), "0".to_string ()), ("extra calls".to_string (), "0".to_string ())].to_vec (),
+      since = at,
+    }
+    runs = Edge {
+      id = "runs:new{serial}",
+      from = id,
+      to = slot.to_string (),
+      pred = "runs_in".to_string (),
+      props = Vec::new (),
+      since = at,
+    }
+    Ok $ [Change::NodeUp agent, Change::EdgeUp runs, Change::NodeUp (with_prop s "state" "busy")].to_vec ()
+  | _ = Err "{slot}: not an idle slot"
+
+-- vpilot, scripted: commands become facts in the scripted source, one second
+-- of demo time after the latest fact.
+@derive Clone
+pub data ScriptedCommands
+  pub source Scripted
+
+-- Apply the facts a command produced, or refuse it.
+applied : &Scripted -> (Graph -> Result (Vec Change) String) -> Effect () CommandError HNil
+applied s make =
+  at = latest_of s + 1000
+  g = as_of (&log_of s) i64::MAX
+  r = make g
+  | r is Ok changes = (append s at changes).widen ()
+  | r is Err why    = fail $ CommandError::Refused why
+
+name (it ScriptedCommands) = "scripted vpilot".to_string ()
+
+send_prompt (it ScriptedCommands) session text = applied (&it.source) (move \g -> prompted (&g) (&session) (&text))
+
+answer_permission (it ScriptedCommands) id answer = applied (&it.source) (move \g -> answered (&g) (&id) answer)
+
+stop (it ScriptedCommands) session = applied (&it.source) (move \g -> stopped (&g) (&session))
+
+start (it ScriptedCommands) slot =
+  at = latest_of (&it.source) + 1000
+  serial = (u64::try_from (at % 100000)).unwrap_or 0
+  applied (&it.source) (move \g -> started (&g) (&slot) serial at)
+
+@cfg test
+import id_effect::testing::run_test
+@cfg test
+import crate::model::{apply_all, empty, state_of}
+@cfg test
+import crate::source::demo_source
+
+@cfg test
+demo_graph : Graph
+demo_graph = apply_all empty (&crate::demo::history ())
+
+test "allowing a request retracts it and the session runs again"
+  g = demo_graph ()
+  cs = (answered (&g) "perm:7c5d/14" AllowOnce).expect "answerable"
+  numbered = crate::demo::numbered (((cs.into_iter ()).map (\c -> (1, c))).collect ()) 900
+  g2 = apply_all g (&numbered)
+  assert! \-> !g2.nodes.contains_key ("perm:7c5d/14")
+  assert! \-> !g2.edges.contains_key ("waits:7c5d/14")
+  assert_eq! \-> state_of (&g2.nodes["agent:7c5d"]) \-> "running"
+
+test "answering what is not a permission request is refused"
+  assert! \-> (answered (&demo_graph ()) "agent:7c5d" Refuse).is_err ()
+  assert! \-> (answered (&demo_graph ()) "perm:none" AllowOnce).is_err ()
+
+test "a prompt counts a turn and records the prompt"
+  cs = (prompted (&demo_graph ()) "agent:33f0" "rebase on main").expect "a session"
+  | &cs[0] is Change::NodeUp n =
+    assert_eq! \-> node_prop (&n) "turns" \-> Some ("5".to_string ())
+    assert_eq! \-> node_prop (&n) "last prompt" \-> Some ("rebase on main".to_string ())
+    assert_eq! \-> state_of (&n) \-> "running"
+  | _                         = panic! \-> "not a node"
+
+test "stopping a session idles its slot"
+  cs = (stopped (&demo_graph ()) "agent:a91e").expect "a session"
+  assert_eq! \-> cs.len () \-> 2
+  | &cs[1] is Change::NodeUp slot =
+    assert_eq! \-> slot.id \-> "slot:drakkar/agent-1"
+    assert_eq! \-> state_of (&slot) \-> "idle"
+  | _                            = panic! \-> "not a slot"
+
+test "only an idle slot starts a session"
+  assert! \-> (started (&demo_graph ()) "slot:muninn/agent-3" 1 5).is_ok ()
+  assert! \-> (started (&demo_graph ()) "slot:drakkar/agent-1" 1 5).is_err ()
+
+test "scripted vpilot: a command's result arrives as facts in the source"
+  s = demo_source ()
+  c = CommandsTool $ Arc::new $ ScriptedCommands {
+    source = s.clone (),
+  }
+  g = demo_graph ()
+  p = g.nodes["perm:7c5d/14"].clone ()
+  assert! \-> (run_test $ perform (c.clone ()) (&p) Action::Allow (String::new ())).into_result ().is_ok ()
+  after = as_of (&log_of (&s)) i64::MAX
+  assert! \-> !after.nodes.contains_key ("perm:7c5d/14")
+  assert! \-> (run_test $ perform c (&p) Action::Allow (String::new ())).into_result ().is_err ()
+
+test "an empty prompt is refused before it reaches vpilot"
+  s = demo_source ()
+  c = CommandsTool $ Arc::new $ ScriptedCommands {
+    source = s.clone (),
+  }
+  a = demo_graph ().nodes["agent:33f0"].clone ()
+  assert! \-> (run_test $ perform c (&a) Action::SendPrompt ("  ".to_string ())).into_result ().is_err ()

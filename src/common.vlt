@@ -1,0 +1,12 @@
+-- The errors Atlas's two capabilities fail with.
+
+-- The graph source: the store could not be reached, or answered nonsense.
+pub errors SourceError
+  Unreachable String  "graph source unreachable: {0}"
+  Malformed String    "graph source sent something Atlas cannot read: {0}"
+
+-- A command to a session: the session's vpilot refused it (the session is
+-- gone, the prompt was answered already, no capability), or could not be reached.
+pub errors CommandError
+  Refused String    "refused: {0}"
+  Offline String    "vpilot unreachable: {0}"

@@ -1,0 +1,132 @@
+-- Lenses: saved questions over the graph. A lens picks the nodes to show;
+-- the view is those nodes, the neighbours of every node the person expanded,
+-- and the edges between what is shown.
+--
+-- Against the scripted source a lens is applied here, on the client. Against
+-- id_effect_graph the same lens is the query Atlas subscribes to, and this
+-- filter only trims what the store already narrowed.
+
+import std::collections::BTreeSet
+
+import crate::model::{Graph, Kind, Node, neighbours, state_of}
+import crate::model::Kind::{Agent, Host, Issue, PermissionRequest, PullRequest, Slot, Task}
+
+@derive Debug Clone Copy PartialEq Eq PartialOrd Ord Hash
+pub data Lens
+  = WaitingOnMe
+  | Fleet
+  | ByTicket
+  | Everything
+
+-- The lenses, in the order the left pane lists them.
+pub lenses : Vec Lens
+lenses = [WaitingOnMe, Fleet, ByTicket, Everything].to_vec ()
+
+pub lens_name : Lens -> &'static str
+lens_name l =
+  | l is WaitingOnMe = "Waiting on me"
+  | l is Fleet       = "Fleet"
+  | l is ByTicket    = "By ticket"
+  | l is Everything  = "Everything"
+
+-- The lens's query, as the store would be asked it (the status line shows it).
+pub lens_query : Lens -> &'static str
+lens_query l =
+  | l is WaitingOnMe = "waiting-on-me: PermissionRequest | Agent(state=waiting), 2 hops"
+  | l is Fleet       = "fleet: Host, Slot, Agent"
+  | l is ByTicket    = "by-ticket: Task, Issue, PullRequest, Agent"
+  | l is Everything  = "everything"
+
+-- What is shown: node ids and edge ids.
+@derive Debug Clone PartialEq Eq Default
+pub data View
+  pub nodes (BTreeSet String)
+  pub edges (BTreeSet String)
+
+-- A node that needs the person: a permission prompt, or an agent waiting
+-- for a prompt.
+pub needs_me : &Node -> bool
+needs_me n = n.kind == PermissionRequest || (n.kind == Agent && state_of n == "waiting")
+
+-- How many nodes need the person (the lens's badge).
+pub waiting_count : &Graph -> usize
+waiting_count g = (g.nodes.values ().filter (\n -> needs_me n)).count ()
+
+-- The nodes within `hops` edges of `seeds`.
+pub reach : &Graph -> BTreeSet String -> u32 -> BTreeSet String
+reach g seeds hops = ((0..hops).fold seeds (\acc _ -> grown g acc))
+
+grown : &Graph -> BTreeSet String -> BTreeSet String
+grown g set =
+  more = (set.iter ().flat_map (\id -> neighbours g id)).collect () : BTreeSet String
+  (set.union (&more)).cloned ().collect ()
+
+-- The nodes a lens picks on its own.
+pub picked : &Graph -> Lens -> BTreeSet String
+picked g l =
+  | l is WaitingOnMe = reach g (waiting_ids g) 2
+  | l is Fleet       = ids_of g (&[Host, Slot, Agent])
+  | l is ByTicket    = ids_of g (&[Task, Issue, PullRequest, Agent])
+  | l is Everything  = g.nodes.keys ().cloned ().collect ()
+
+waiting_ids : &Graph -> BTreeSet String
+waiting_ids g = ((g.nodes.values ().filter (\n -> needs_me n)).map (\n -> n.id.clone ())).collect ()
+
+ids_of : &Graph -> &[Kind] -> BTreeSet String
+ids_of g kinds = ((g.nodes.values ().filter (\n -> kinds.contains (&n.kind))).map (\n -> n.id.clone ())).collect ()
+
+-- The view of a graph through a lens, with the expanded nodes' neighbours.
+pub view_of : &Graph -> Lens -> &BTreeSet String -> View
+view_of g l expanded =
+  base = picked g l
+  extra = ((expanded.iter ().filter (\id -> g.nodes.contains_key (id.as_str ()))).flat_map (\id -> grown g ([id.clone ()].into_iter ().collect ()))).collect () : BTreeSet String
+  nodes = (base.union (&extra)).cloned ().collect () : BTreeSet String
+  edges = ((g.edges.values ().filter (\e -> nodes.contains (&e.from) && nodes.contains (&e.to))).map (\e -> e.id.clone ())).collect ()
+  View {
+    nodes,
+    edges,
+  }
+
+@cfg test
+import crate::model::{Change, apply_all, delta, edge, empty, node}
+
+@cfg test
+fleet : Graph
+fleet =
+  mut wait = node "agent:7c5d" Agent 1
+  wait.props := [("state".to_string (), "waiting".to_string ())].to_vec ()
+  log = [delta 1 1 (Change::NodeUp $ node "host:muninn" Host 1), delta 2 1 (Change::NodeUp $ node "slot:agent-2" Slot 1), delta 3 1 (Change::NodeUp wait), delta 4 1 (Change::NodeUp $ node "agent:a91e" Agent 1), delta 5 1 (Change::NodeUp $ node "perm:a91e/3" Kind::PermissionRequest 1), delta 6 1 (Change::NodeUp $ node "pr:953" Kind::PullRequest 1), delta 7 1 (Change::NodeUp $ node "repo:x" Kind::Repository 1), delta 8 1 (Change::EdgeUp $ edge "e1" "slot:agent-2" "host:muninn" "on" 1), delta 9 1 (Change::EdgeUp $ edge "e2" "agent:7c5d" "slot:agent-2" "runs_in" 1), delta 10 1 (Change::EdgeUp $ edge "e3" "agent:a91e" "perm:a91e/3" "waits_for" 1), delta 11 1 (Change::EdgeUp $ edge "e4" "pr:953" "repo:x" "in" 1)].to_vec ()
+  apply_all empty (&log)
+
+test "waiting on me: permission prompts and waiting agents, with two hops of context"
+  g = fleet ()
+  v = view_of (&g) WaitingOnMe (&BTreeSet::new ())
+  assert! \-> v.nodes.contains ("perm:a91e/3")
+  assert! \-> v.nodes.contains ("agent:7c5d")
+  assert! \-> v.nodes.contains ("host:muninn")
+  assert! \-> !(v.nodes.contains ("pr:953"))
+  assert_eq! \-> waiting_count (&g) \-> 2
+
+test "fleet: hosts, slots and agents and the edges between them"
+  g = fleet ()
+  v = view_of (&g) Fleet (&BTreeSet::new ())
+  assert_eq! \-> v.nodes.len () \-> 4
+  assert! \-> v.edges.contains ("e1")
+  assert! \-> v.edges.contains ("e2")
+  assert! \-> !(v.edges.contains ("e3"))
+
+test "expanding a node pulls in its neighbours"
+  g = fleet ()
+  expanded = ["pr:953".to_string ()].into_iter ().collect () : BTreeSet String
+  v = view_of (&g) Fleet (&expanded)
+  assert! \-> v.nodes.contains ("repo:x")
+  assert! \-> v.edges.contains ("e4")
+
+test "an expanded node that is gone expands nothing"
+  g = fleet ()
+  expanded = ["gone:1".to_string ()].into_iter ().collect () : BTreeSet String
+  assert_eq! \-> view_of (&g) Fleet (&expanded) \-> view_of (&g) Fleet (&BTreeSet::new ())
+
+test "everything is every node"
+  g = fleet ()
+  assert_eq! \-> (view_of (&g) Everything (&BTreeSet::new ())).nodes.len () \-> g.nodes.len ()

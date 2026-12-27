@@ -1,0 +1,399 @@
+-- The shell: Dioxus components, rendered by Blitz (Dioxus Native). No
+-- webview, no JavaScript. Lenses on the left, the canvas in the middle (our
+-- own Vello-painted widget, `canvas.vlt`, through Blitz's custom paint hook),
+-- the inspector on the right, the timeline and the status line at the bottom.
+--
+-- The seam (designing-with-id-effect §13): Dioxus owns the event loop. The
+-- window's state is one `Atlas` in a signal, changed only by the pure
+-- functions of `state.vlt`. Everything that talks to the outside is an
+-- id_effect `Effect` or `Stream`, run at this edge on id_effect's runtime
+-- (`Runtime::global ().run`, a Send future Dioxus polls): the subscription,
+-- `as_of`, every command. Their results come back into the signal.
+
+import std::sync::{Arc, Mutex}
+
+import dioxus::prelude::*
+import dioxus_native::{DioxusNativeWindowRenderer, use_wgpu}
+import id_effect::{Exit, HNil, Runtime, Stream}
+
+import crate::actions::{action_label, actions_for, is_primary}
+import crate::canvas::GraphCanvas
+import crate::commands::{CommandsTool, perform}
+import crate::lens::{Lens, lens_name, lens_query, lenses, waiting_count}
+import crate::model::{Delta, Node, age, clock, edges_of, kind_counts, kind_name, state_of}
+import crate::scene::colour_of
+import crate::source::{DriverTool, SourceTool}
+import crate::state::{Atlas, chose_lens, dragged, fit, live, needing, pressed, received, released, rewound, select, selected_node, shown, sized, time_at, timeline_at, toggled_expand, with_prompt, with_status, zoomed}
+
+-- The canvas's origin in the window (assets/atlas.css: the left pane's width,
+-- the top bar's height).
+pub canvas_left : f64
+canvas_left = 210.0
+
+pub canvas_top : f64
+canvas_top = 44.0
+
+-- Segments in the timeline: each is a click target for its instant.
+segments : usize
+segments = 48
+
+pub css : &'static str
+css = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/atlas.css"))
+
+-- What the shell and the canvas share: the state to draw, the canvas's size
+-- (logical pixels, written by the canvas when it paints) and a frame counter.
+@derive Clone Default
+pub data Shared
+  pub atlas (Option Atlas)
+  pub size  (f64, f64)
+  pub frame u64
+
+-- Everything the shell is given, once, at the edge (`app.vlt`).
+@derive Clone
+pub data Wiring
+  pub source   SourceTool
+  pub commands CommandsTool
+  pub driver   (Option DriverTool)
+  pub initial  Atlas
+  pub shared   (Arc (Mutex Shared))
+  -- Subscribe on start (off for a headless screenshot, which is given its state).
+  pub live     bool
+
+-- Write the state the canvas draws, and count a frame.
+pub published : &Arc (Mutex Shared) -> &Atlas -> u64
+published shared a =
+  | shared.lock () is Ok held =
+    mut s = held
+    s.atlas := Some $ a.clone ()
+    s.frame += 1
+    s.frame
+  | _                         = 0
+
+-- The canvas size the canvas last painted at.
+pub size_of : &Arc (Mutex Shared) -> (f64, f64)
+size_of shared = (shared.lock ().map (\s -> s.size)).unwrap_or ((0.0, 0.0))
+
+-- The state, resized to the canvas the person is looking at.
+current : Signal Atlas -> &Arc (Mutex Shared) -> Atlas
+current atlas shared =
+  s = size_of shared
+  a = atlas.read ().clone ()
+  | s.0 > 1.0 && s.1 > 1.0 = sized a s.0 s.1
+  | _                      = a
+
+-- The subscription, at the edge: every batch the stream yields goes into the
+-- signal. `stream` is pulled one chunk at a time on id_effect's runtime.
+pub feed : Wiring -> Signal Atlas -> ()
+feed w atlas = rust
+  let mut atlas = atlas;
+  if let Some(d) = w.driver.clone() {
+      spawn(async move {
+          let _ = Runtime::global().run(d.0.drive()).await;
+      });
+  }
+  let query = lens_query(Lens::Everything).to_string();
+  let stream = w.source.0.subscribe(query);
+  spawn(async move {
+      let mut stream: Stream<Vec<Delta>, crate::common::SourceError, HNil> = stream;
+      loop {
+          match Runtime::global().run(stream.next_chunk()).await {
+              Exit::Success(Some((chunk, rest))) => {
+                  let batch: Vec<Delta> = chunk.into_vec().concat();
+                  let next = received(atlas.read().clone(), batch);
+                  atlas.set(next);
+                  stream = rest;
+              }
+              Exit::Success(None) => {
+                  let next = with_status(atlas.read().clone(), "the source closed the subscription".to_string());
+                  atlas.set(next);
+                  break;
+              }
+              Exit::Failure(cause) => {
+                  let next = with_status(atlas.read().clone(), format!("subscription failed: {cause:?}"));
+                  atlas.set(next);
+                  break;
+              }
+          }
+      }
+  })
+
+-- Rewind to `t`: ask the source for the graph as of then.
+rewind : Wiring -> Signal Atlas -> i64 -> ()
+rewind w atlas t = rust
+  let mut atlas = atlas;
+  spawn(async move {
+      match Runtime::global().run(w.source.0.as_of(t)).await {
+          Exit::Success(g) => {
+              let next = rewound(atlas.read().clone(), t, g);
+              atlas.set(next);
+          }
+          Exit::Failure(cause) => {
+              let next = with_status(atlas.read().clone(), format!("as of {}: {cause:?}", clock(t)));
+              atlas.set(next);
+          }
+      }
+  })
+
+-- Run an action on a node; its outcome shows in the status line, its facts
+-- arrive through the subscription.
+act : Wiring -> Signal Atlas -> Node -> crate::actions::Action -> ()
+act w atlas n a = rust
+  let mut atlas = atlas;
+  let text = atlas.read().prompt.clone();
+  let label = format!("{} on {}", action_label(a), n.label);
+  spawn(async move {
+      let exit = Runtime::global().run(perform(w.commands.clone(), &n, a, text)).await;
+      let message = match exit {
+          Exit::Success(()) => format!("{label}: sent to {}", w.commands.0.name()),
+          Exit::Failure(cause) => format!("{label} failed: {cause:?}"),
+      };
+      let mut next = with_status(atlas.read().clone(), message);
+      if a == crate::actions::Action::SendPrompt {
+          next = with_prompt(next, String::new());
+      }
+      atlas.set(next);
+  })
+
+-- The root component.
+pub app : Element
+app = rust
+  let wiring: Wiring = use_context();
+  let w0 = wiring.clone();
+  let mut atlas = use_signal(move || w0.initial.clone());
+  let shared = wiring.shared.clone();
+  let paint_shared = shared.clone();
+  // A headless document (src/shot.vlt) has no window renderer: creating one
+  // probes the GPU, which a CI runner without a display cannot answer. The
+  // answer is fixed for the document's lifetime, so the hook order is too.
+  let windowed = use_hook(|| try_consume_context::<DioxusNativeWindowRenderer>().is_some());
+  let paint_id = if windowed { use_wgpu(move || GraphCanvas::new(paint_shared)) } else { 0 };
+  let w1 = wiring.clone();
+  use_hook(move || {
+      if w1.live {
+          feed(w1.clone(), atlas);
+      }
+  });
+  let a = atlas.read().clone();
+  let frame = published(&shared, &a);
+  let g = shown(&a).clone();
+  let need = needing(&a);
+  let lens_now = a.lens;
+  let rewound_now = a.as_of.is_some();
+  let at = a.as_of.unwrap_or(a.latest);
+  let marker = timeline_at(&a);
+  let selected = selected_node(&a);
+  let s_down = shared.clone();
+  let s_move = shared.clone();
+  let s_up = shared.clone();
+  let s_zoom_in = shared.clone();
+  let s_zoom_out = shared.clone();
+  let s_fit = shared.clone();
+  let w_time = wiring.clone();
+  rsx! {
+      style { {css()} }
+      div { class: "app",
+          div { class: "top",
+              span { class: "brand", "Atlas" }
+              span { class: "crumb", b { "{lens_name(lens_now)}" } }
+              if need > 0 {
+                  span { class: "need", "· {need} need you" }
+              }
+              span { class: "spacer" }
+              span { class: "query", "{lens_query(lens_now)}" }
+              div { class: "zoom",
+                  span { class: "btn", onclick: move |_| { let n = zoomed(current(atlas, &s_zoom_out), 1.0 / 1.25); atlas.set(n); }, "−" }
+                  span { class: "btn", onclick: move |_| { let n = zoomed(current(atlas, &s_zoom_in), 1.25); atlas.set(n); }, "+" }
+                  span { class: "btn", onclick: move |_| { let n = fit(current(atlas, &s_fit)); atlas.set(n); }, "Fit" }
+              }
+          }
+          div { class: "main",
+              div { class: "left",
+                  div { class: "h", "Lenses" }
+                  for l in lenses() {
+                      div {
+                          class: if l == lens_now { "lens on" } else { "lens" },
+                          onclick: move |_| { let n = chose_lens(atlas.read().clone(), l); atlas.set(n); },
+                          span { "{lens_name(l)}" }
+                          if l == Lens::WaitingOnMe && waiting_count(&g) > 0 {
+                              span { class: "badge", "{waiting_count(&g)}" }
+                          }
+                      }
+                  }
+                  div { class: "h", "Kinds" }
+                  for (k, n) in kind_counts(&g) {
+                      div { class: "kind",
+                          span { class: "swatch", style: "background: #{colour_of(&k) >> 8:06x};" }
+                          span { "{kind_name(&k)}" }
+                          span { class: "count", "{n}" }
+                      }
+                  }
+              }
+              div { class: "canvas", id: "atlas-canvas-box",
+                  canvas {
+                      id: "atlas-canvas",
+                      "src": paint_id,
+                      "data-frame": "{frame}",
+                      onmousedown: move |e: Event<MouseData>| {
+                          let p = e.client_coordinates();
+                          let n = pressed(current(atlas, &s_down), p.x - canvas_left(), p.y - canvas_top());
+                          atlas.set(n);
+                      },
+                      onmousemove: move |e: Event<MouseData>| {
+                          if atlas.read().drag.is_some() {
+                              let p = e.client_coordinates();
+                              let n = dragged(current(atlas, &s_move), p.x - canvas_left(), p.y - canvas_top());
+                              atlas.set(n);
+                          }
+                      },
+                      onmouseup: move |e: Event<MouseData>| {
+                          let p = e.client_coordinates();
+                          let n = released(current(atlas, &s_up), p.x - canvas_left(), p.y - canvas_top());
+                          atlas.set(n);
+                      },
+                  }
+              }
+              div { class: "right",
+                  {inspector(wiring.clone(), atlas, &a, selected.clone())}
+              }
+          }
+          div { class: "timeline",
+              span { class: "btn", onclick: move |_| { let n = live(atlas.read().clone()); atlas.set(n); }, "Live" }
+              span { "{clock(a.start)}" }
+              div { class: "track",
+                  for i in 0..segments() {
+                      {segment(w_time.clone(), atlas, &a, i, marker)}
+                  }
+              }
+              span { "{clock(a.latest)}" }
+              span { class: if rewound_now { "when rewound" } else { "when" },
+                  if rewound_now { "as of {clock(at)}" } else { "live · {clock(at)}" }
+              }
+          }
+          div { class: "status",
+              span { class: if rewound_now { "dot past" } else { "dot" } }
+              span { "source " b { "{wiring.source.0.name()}" } }
+              span { "commands " b { "{wiring.commands.0.name()}" } }
+              span { b { "{g.nodes.len()}" } " nodes · " b { "{g.edges.len()}" } " edges · cursor " b { "{a.graph.cursor}" } }
+              span { "{a.status}" }
+          }
+      }
+  }
+
+-- One segment of the timeline: a click rewinds to its instant (the last one
+-- goes live).
+segment : Wiring -> Signal Atlas -> &Atlas -> usize -> f64 -> Element
+segment w atlas a i marker = rust
+  let mut atlas = atlas;
+  let n = segments();
+  let frac = (i as f64 + 1.0) / n as f64;
+  let here = ((marker * n as f64).ceil() as usize).max(1) - 1 == i;
+  let class = if here { "seg at" } else if frac <= marker { "seg past" } else { "seg" };
+  let t = time_at(a, frac);
+  let last = i + 1 == n;
+  rsx! {
+      div {
+          class: "{class}",
+          onclick: move |_| {
+              if last {
+                  let next = live(atlas.read().clone());
+                  atlas.set(next);
+              } else {
+                  rewind(w.clone(), atlas, t);
+              }
+          },
+      }
+  }
+
+-- The inspector: the selected node's kind, state, properties and edges, and
+-- the actions its kind offers.
+inspector : Wiring -> Signal Atlas -> &Atlas -> Option Node -> Element
+inspector w atlas a selected = rust
+  let mut atlas = atlas;
+  let Some(n) = selected else {
+      return rsx! {
+          div { class: "h", "Inspector" }
+          div { class: "empty", "Click a node to inspect it. Drag to pan; + and − zoom." }
+      };
+  };
+  let g = shown(a).clone();
+  let st = state_of(&n);
+  let chip = match st.as_str() {
+      "waiting" => "chip wait",
+      "running" | "busy" | "green" => "chip run",
+      "red" | "stopped" => "chip bad",
+      _ => "chip",
+  };
+  let now = a.as_of.unwrap_or(a.latest);
+  let edges = edges_of(&g, &n.id);
+  let actions = if a.as_of.is_some() { Vec::new() } else { actions_for(&n) };
+  let expanded = a.expanded.contains(&n.id);
+  let id = n.id.clone();
+  let is_agent = actions.contains(&crate::actions::Action::SendPrompt);
+  let prompt = a.prompt.clone();
+  rsx! {
+      div { class: "h", "Inspector · {kind_name(&n.kind)}" }
+      div { class: "title", "{n.label}" }
+      div { class: "chips",
+          if !st.is_empty() { span { class: "{chip}", "{st}" } }
+          span { class: "chip", "since {clock(n.since)} · {age((now - n.since).max(0))}" }
+      }
+      div { class: "kv",
+          div { class: "row", span { class: "k", "id" } span { class: "v", "{n.id}" } }
+          for (k, v) in n.props.clone() {
+              if k != "state" {
+                  div { class: "row", span { class: "k", "{k}" } span { class: "v", "{v}" } }
+              }
+          }
+      }
+      if is_agent && a.as_of.is_none() {
+          input {
+              class: "prompt",
+              r#type: "text",
+              value: "{prompt}",
+              placeholder: "a prompt for this session",
+              oninput: move |e: Event<FormData>| { let next = with_prompt(atlas.read().clone(), e.value()); atlas.set(next); },
+          }
+      }
+      div { class: "btns",
+          for act_now in actions {
+              span {
+                  class: if is_primary(act_now) { "btn pri" } else if act_now == crate::actions::Action::Stop || act_now == crate::actions::Action::Deny { "btn warn" } else { "btn" },
+                  onclick: {
+                      let w = w.clone();
+                      let n = n.clone();
+                      move |_| act(w.clone(), atlas, n.clone(), act_now)
+                  },
+                  "{action_label(act_now)}"
+              }
+          }
+          span {
+              class: "btn",
+              onclick: move |_| { let next = toggled_expand(atlas.read().clone(), id.clone()); atlas.set(next); },
+              if expanded { "Collapse" } else { "Expand neighbours" }
+          }
+      }
+      div { class: "h", "Edges · {edges.len()}" }
+      for e in edges {
+          {edge_row(atlas, &g, &n.id, e.clone(), now)}
+      }
+      if a.as_of.is_some() {
+          div { class: "empty", "Rewound: actions are off. Live to act." }
+      }
+  }
+
+edge_row : Signal Atlas -> &crate::model::Graph -> &str -> crate::model::Edge -> i64 -> Element
+edge_row atlas g here e now = rust
+  let mut atlas = atlas;
+  let outgoing = e.from == here;
+  let other = if outgoing { e.to.clone() } else { e.from.clone() };
+  let label = g.nodes.get(&other).map(|o| o.label.clone()).unwrap_or_else(|| other.clone());
+  let arrow = if outgoing { "→" } else { "←" };
+  let waited = if e.pred == "waits_for" { format!(" · {}", age((now - e.since).max(0))) } else { String::new() };
+  rsx! {
+      div {
+          class: "edge",
+          onclick: move |_| { let next = select(atlas.read().clone(), other.clone()); atlas.set(next); },
+          span { class: "p", "{arrow} {e.pred}{waited}" }
+          span { "{label}" }
+      }
+  }
