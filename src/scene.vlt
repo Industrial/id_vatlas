@@ -990,7 +990,10 @@ edge_marks : &mut Vec Mark -> &Graph -> &View -> &Layout -> &Camera -> &BTreeSet
 edge_marks out g v l c seen opened now =
   -- Culled: an edge is drawn when one of its boxes is on screen.
   drawn = (((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && !nesting (&e.pred))).filter_map (\e -> ends_of l opened (&e.from) (&e.to) (&e.pred) e.since)).filter (\d -> seen.contains (&d.0) || seen.contains (&d.1))).collect () : BTreeSet (String, String, String, i64)
-  drawn.iter ().for_each (\d -> curve_marks out l c (&d.0) (&d.1) (&d.2) d.3 now)
+  -- A retry or an edit says more than the fork under it: one curve per pair.
+  redone = ((drawn.iter ().filter (\d -> d.2 == "retries" || d.2 == "edits")).map (\d -> (d.0.clone (), d.1.clone ()))).collect () : BTreeSet (String, String)
+  kept = (drawn.iter ().filter (\d -> !(d.2 == "forked_from" && redone.contains (&(d.0.clone (), d.1.clone ()))))).cloned ().collect () : Vec (String, String, String, i64)
+  kept.iter ().for_each (\d -> curve_marks out l c (&d.0) (&d.1) (&d.2) d.3 now)
   ()
 
 nesting : &str -> bool

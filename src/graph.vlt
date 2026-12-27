@@ -570,9 +570,26 @@ instance crate::commands::AtlasCommands GraphCommands
   start : &Self -> String -> Effect () crate::common::CommandError HNil
   start it slot = through (target_or (&it.source) (&slot)) (move \t -> it.vpilot.start t)
   fork : &Self -> String -> Option String -> Effect () crate::common::CommandError HNil
-  fork it session turn = through (target_or (&it.source) (&session)) (move \t -> it.vpilot.fork t (turn.clone ()))
-  retry : &Self -> String -> String -> Option String -> Effect () crate::common::CommandError HNil
-  retry it session turn prompt = through (target_or (&it.source) (&session)) (move \t -> it.vpilot.retry t (turn.clone ()) (prompt.clone ()))
+  fork it session turn = through2 (target_or (&it.source) (&session)) (uuid_or (&it.source) turn) (move \t u -> it.vpilot.fork t u)
+  retry : &Self -> String -> String -> Effect () crate::common::CommandError HNil
+  retry it session turn = through2 (target_or (&it.source) (&session)) (uuid_or (&it.source) (Some (turn.clone ()))) (move \t u -> it.vpilot.retry t (u.unwrap_or_default ()))
+  edit : &Self -> String -> String -> String -> Effect () crate::common::CommandError HNil
+  edit it session turn text = through2 (target_or (&it.source) (&session)) (uuid_or (&it.source) (Some (turn.clone ()))) (move \t u -> it.vpilot.edit t (u.unwrap_or_default ()) (text.clone ()))
+
+-- vpilot names a turn by its prompt's transcript uuid (`prompt_uuid`, 0.7).
+uuid_of : &GraphSource -> &str -> Result String crate::common::CommandError
+uuid_of s turn = (((graph_now s).nodes.get (turn)).and_then (\t -> crate::model::node_prop t "prompt_uuid")).ok_or (crate::common::CommandError::Refused "{turn}: no prompt uuid (vpilot 0.7 names turns by it)")
+
+uuid_or : &GraphSource -> Option String -> Result (Option String) crate::common::CommandError
+uuid_or s turn =
+  | turn is Some t = (uuid_of s (&t)).map (\u -> Some u)
+  | _              = Ok None
+
+through2 : Result String crate::common::CommandError -> Result (Option String) crate::common::CommandError -> ((String, Option String) -> Effect () crate::common::CommandError HNil) -> Effect () crate::common::CommandError HNil
+through2 target other go =
+  | (target, other) is (Ok t, Ok o) = go t o
+  | (target, other) is (Err e, _)   = fail e
+  | (target, other) is (_, Err e)   = fail e
 
 through : Result String crate::common::CommandError -> (String -> Effect () crate::common::CommandError HNil) -> Effect () crate::common::CommandError HNil
 through target go =

@@ -42,8 +42,10 @@ pub class AtlasCommands
   start : &Self -> String -> Effect () CommandError HNil
   -- A new session with a session's conversation, up to a turn when given.
   fork : &Self -> String -> Option String -> Effect () CommandError HNil
-  -- A new session from before a turn, that turn's prompt (or another) sent.
-  retry : &Self -> String -> String -> Option String -> Effect () CommandError HNil
+  -- A new session from before a turn, that turn's prompt sent again.
+  retry : &Self -> String -> String -> Effect () CommandError HNil
+  -- A new session from before a turn, another prompt sent instead.
+  edit : &Self -> String -> String -> String -> Effect () CommandError HNil
 
 pub newtype CommandsTool = CommandsTool (pub Arc (dyn AtlasCommands + Send + Sync))
 
@@ -72,8 +74,8 @@ branched : CommandsTool -> &Node -> Action -> String -> Effect () CommandError H
 branched c n a text =
   session = node_prop n "session"
   | session is Some s && a == Action::Fork  = c.0.fork s (Some (n.id.clone ()))
-  | session is Some s && a == Action::Retry = c.0.retry s (n.id.clone ()) None
-  | session is Some s                       = c.0.retry s (n.id.clone ()) (Some (text.trim ().to_string ()))
+  | session is Some s && a == Action::Retry = c.0.retry s (n.id.clone ())
+  | session is Some s                       = c.0.edit s (n.id.clone ()) (text.trim ().to_string ())
   | _ = fail $ CommandError::Refused "{n.id}: no session to branch"
 
 to_session : CommandsTool -> Option String -> Action -> String -> String -> Effect () CommandError HNil
@@ -181,6 +183,14 @@ forked g session turn again at =
     | _ = Ok out
   | _ = Err "{session}: no such session"
 
+-- The session's turn before `turn` (vpilot 0.7: a retry or an edit keeps
+-- the conversation up to it); none when `turn` is the first.
+pub turn_before : &Graph -> &str -> &str -> Option String
+turn_before g session turn =
+  at = ((g.nodes.get (turn)).map (\t -> t.since)).unwrap_or (i64::MAX)
+  mine = ((g.edges.values ().filter (\e -> e.to == session && e.pred == "part_of")).filter_map (\e -> g.nodes.get (e.from.as_str ()))).filter (\t -> crate::model::kind_name (&t.kind) == "Turn" && t.since < at && t.id != turn)
+  (mine.max_by_key (\t -> (t.since, t.id.clone ()))).map (\t -> t.id.clone ())
+
 -- The facts a start produces: a new session in the slot, the slot busy.
 pub started : &Graph -> &str -> u64 -> i64 -> Result (Vec Change) String
 started g slot serial at =
@@ -235,9 +245,13 @@ fork (it ScriptedCommands) session turn =
   at = latest_of (&it.source) + 1000
   applied (&it.source) (move \g -> forked (&g) (&session) (turn.clone ()) None at)
 
-retry (it ScriptedCommands) session turn prompt =
+retry (it ScriptedCommands) session turn =
   at = latest_of (&it.source) + 1000
-  applied (&it.source) (move \g -> forked (&g) (&session) None (Some ((turn.clone (), prompt.clone ()))) at)
+  applied (&it.source) (move \g -> forked (&g) (&session) (turn_before (&g) (&session) (&turn)) (Some ((turn.clone (), None))) at)
+
+edit (it ScriptedCommands) session turn text =
+  at = latest_of (&it.source) + 1000
+  applied (&it.source) (move \g -> forked (&g) (&session) (turn_before (&g) (&session) (&turn)) (Some ((turn.clone (), Some (text.clone ())))) at)
 
 start (it ScriptedCommands) slot =
   at = latest_of (&it.source) + 1000
