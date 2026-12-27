@@ -141,9 +141,11 @@ unified b args t =
 
 bound : Binding -> &Term -> &String -> Option Binding
 bound acc term value =
-  | term is Term::Val c = (Some acc).filter (\_ -> c == value)
+  | term is Term::Val c && c == value = Some acc
+  | term is Term::Val _ = None
   | term is Term::Var v && v == "_" = Some acc
-  | term is Term::Var v && acc.get (v) is Some have = (Some acc.clone ()).filter (\_ -> have == value)
+  | term is Term::Var v && acc.get (v) is Some have && have == value = Some acc.clone ()
+  | term is Term::Var v && acc.contains_key (v) = None
   | term is Term::Var v =
     mut out = acc
     out.insert (v.clone ()) (value.clone ())
