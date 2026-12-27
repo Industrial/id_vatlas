@@ -51,4 +51,5 @@ voltaic!(ui);
 voltaic!(canvas);
 voltaic!(shot);
 voltaic!(cli);
+voltaic!(cpu);
 voltaic!(app);
