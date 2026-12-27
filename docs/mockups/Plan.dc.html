@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Atlas: the plan</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0b1117}
+</style>
+</helmet>
+<div style="width: 900px; height: 1820px; box-sizing: border-box; padding: 40px 44px; background: #0f171e; color: #e6edf3; font-family: Inter, system-ui, sans-serif; display: flex; flex-direction: column; gap: 26px">
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<h1 style="margin: 0; font-size: 30px; font-weight: 700">The plan: chat inside the graph</h1>
+<p style="margin: 0; font-size: 14px; line-height: 1.55; color: #c4d0db">Atlas (id_vatlas) is the interface; vpilot is the engine that drives each Claude Code session and writes everything it sees into the graph. The graph is the product. A conversation is one more thing in it, and it opens where it sits.</p>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+<div style="background: #131e27; border-radius: 10px; padding: 14px; font-size: 13px; line-height: 1.5"><div style="font-weight: 700; margin-bottom: 4px">Everything by default</div><span style="color: #c4d0db">No filter means every host, slot, session, turn, tool call, file, branch and PR. Filters narrow; they are never the way in.</span></div>
+<div style="background: #131e27; border-radius: 10px; padding: 14px; font-size: 13px; line-height: 1.5"><div style="font-weight: 700; margin-bottom: 4px">Zoom changes detail, not membership</div><span style="color: #c4d0db">Dot, pill, card, chat, diff: the same node at five distances. Nothing pops in or out.</span></div>
+<div style="background: #131e27; border-radius: 10px; padding: 14px; font-size: 13px; line-height: 1.5"><div style="font-weight: 700; margin-bottom: 4px">Messages are anchored</div><span style="color: #c4d0db">Each tool call is an edge to what it touched, so a chat explains the graph and the graph indexes the chat.</span></div>
+<div style="background: #131e27; border-radius: 10px; padding: 14px; font-size: 13px; line-height: 1.5"><div style="font-weight: 700; margin-bottom: 4px">Moving around is cheap</div><span style="color: #c4d0db">Back and forward like a browser, breadcrumbs, ⌘K to jump, lenses as saved queries, a minimap, rewind in time.</span></div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 700">Every chat feature, and where it lives</h2>
+<div style="display: grid; grid-template-columns: 170px minmax(0, 1fr) 150px; border: 1px solid #1f2c37; border-radius: 10px; overflow: hidden; font-size: 12px; line-height: 1.45">
+<div style="padding: 8px 10px; background: #17222c; font-weight: 700; color: #8b9bab">Feature</div><div style="padding: 8px 10px; background: #17222c; font-weight: 700; color: #8b9bab">In the graph</div><div style="padding: 8px 10px; background: #17222c; font-weight: 700; color: #8b9bab">Needs</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">Streaming replies</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">Text grows in the open node; the glance card shows the latest line.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">vpilot partial events</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">Markdown, code, copy</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">Rendered in the thread; code blocks copy with one click.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">Atlas renderer</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">Tool calls and diffs</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">Folded rows; each is also a node linked to its file, command or URL, and opens to the full diff or output.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">ToolCall input/output</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">Thinking</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">Collapsed "thought for 14s", expandable.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">transcript facts</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">Permission prompts</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">Inline in the thread and on the glance card; Allow once, always for this rule, Deny with a reason.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">vpilot answer (has it)</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">Interrupt, queue</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">Esc in the composer interrupts; a message sent mid-turn queues and shows as pending.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">vpilot interrupt op</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">Edit, retry, fork</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">A branch in the graph: the forked session hangs off the turn it came from, both visible side by side.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">resume / fork via vpilot</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">@ mentions, attachments</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">@ anything in the graph, or drag a node onto the composer: a file, a PR, another session's reply. Images by drop.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">vpilot input op</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">Slash commands, modes</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">/ menu in the composer; model, effort and plan mode as chips on the node.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">vpilot keys (has it)</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">Context and cost</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">A meter on every card; totals per host and fleet when zoomed out.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">usage facts, gateway audit</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">Todos, subagents</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">A progress bar on the card; each subagent its own node, spawned from the turn that started it.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">transcript facts</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">History and search</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">⌘K searches every message on every host; the timeline replays any moment.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">graph text index</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">Many sessions at once</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">Open several nodes side by side; select a set and send, answer or stop them together.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">Atlas selection</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">Notifications</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">A desktop notification for anything waiting; clicking it flies the camera to the node.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">Atlas, from the watch</div>
+<div style="padding: 7px 10px; border-top: 1px solid #1f2c37; font-weight: 600">The raw terminal</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #c4d0db">A tab on the open node for anything the thread can't show.</div><div style="padding: 7px 10px; border-top: 1px solid #1f2c37; color: #8b9bab">vpilot screen (has it)</div>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 700">Milestones</h2>
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="display: grid; grid-template-columns: 44px minmax(0, 1fr) 170px; gap: 12px; align-items: start; background: #131e27; border-radius: 10px; padding: 12px; font-size: 13px; line-height: 1.5"><span style="font-family: 'JetBrains Mono', monospace; color: #5ec4d8; font-weight: 600">M1</span><div><div style="font-weight: 700">The whole transcript in the graph</div><span style="color: #c4d0db">Message, Thinking, ToolCall with input and output, Subagent, Todo, Usage, read from Claude Code's transcript. Partial text as watch events, not statements. Big outputs stored by hash.</span></div><span style="color: #8b9bab; font-size: 12px">id_vpilot 0.5</span></div>
+<div style="display: grid; grid-template-columns: 44px minmax(0, 1fr) 170px; gap: 12px; align-items: start; background: #131e27; border-radius: 10px; padding: 12px; font-size: 13px; line-height: 1.5"><span style="font-family: 'JetBrains Mono', monospace; color: #5ec4d8; font-weight: 600">M2</span><div><div style="font-weight: 700">Semantic zoom and containment layout</div><span style="color: #c4d0db">Five detail levels; host, slot, session as nested regions; artifacts placed beside what touched them; thousands of nodes at 60 fps.</span></div><span style="color: #8b9bab; font-size: 12px">id_vatlas 0.3</span></div>
+<div style="display: grid; grid-template-columns: 44px minmax(0, 1fr) 170px; gap: 12px; align-items: start; background: #131e27; border-radius: 10px; padding: 12px; font-size: 13px; line-height: 1.5"><span style="font-family: 'JetBrains Mono', monospace; color: #5ec4d8; font-weight: 600">M3</span><div><div style="font-weight: 700">The chat in the node</div><span style="color: #c4d0db">Thread with markdown, code, tool rows, diffs, inline permissions; composer with / and @, interrupt, queue; streaming.</span></div><span style="color: #8b9bab; font-size: 12px">id_vatlas 0.4, id_vpilot 0.6</span></div>
+<div style="display: grid; grid-template-columns: 44px minmax(0, 1fr) 170px; gap: 12px; align-items: start; background: #131e27; border-radius: 10px; padding: 12px; font-size: 13px; line-height: 1.5"><span style="font-family: 'JetBrains Mono', monospace; color: #5ec4d8; font-weight: 600">M4</span><div><div style="font-weight: 700">Getting around</div><span style="color: #c4d0db">Back and forward, breadcrumbs, ⌘K, lenses as Datalog queries you can save, selection sets, minimap, notifications.</span></div><span style="color: #8b9bab; font-size: 12px">id_vatlas 0.5</span></div>
+<div style="display: grid; grid-template-columns: 44px minmax(0, 1fr) 170px; gap: 12px; align-items: start; background: #131e27; border-radius: 10px; padding: 12px; font-size: 13px; line-height: 1.5"><span style="font-family: 'JetBrains Mono', monospace; color: #5ec4d8; font-weight: 600">M5</span><div><div style="font-weight: 700">Branching conversations</div><span style="color: #c4d0db">Fork, edit-and-resend and retry as graph branches, through Claude Code's resume and fork.</span></div><span style="color: #8b9bab; font-size: 12px">both</span></div>
+<div style="display: grid; grid-template-columns: 44px minmax(0, 1fr) 170px; gap: 12px; align-items: start; background: #131e27; border-radius: 10px; padding: 12px; font-size: 13px; line-height: 1.5"><span style="font-family: 'JetBrains Mono', monospace; color: #5ec4d8; font-weight: 600">M6</span><div><div style="font-weight: 700">The whole fleet</div><span style="color: #c4d0db">Every host's graph over the mesh, one Atlas sees and steers them all. This is the fleet epic.</span></div><span style="color: #8b9bab; font-size: 12px">fleet epic, after drakkar</span></div>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 700">Open questions</h2>
+<ul style="margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.6; color: #c4d0db">
+<li>Rendering the thread inside a Vello canvas node: Atlas's own text layout, or a Blitz document per open node.</li>
+<li>Where transcripts live: whole in the graph, or only their structure, with the text by hash beside it.</li>
+<li>One product name: keep Atlas for the window and vpilot for the engine, or call the whole thing vpilot.</li>
+</ul>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":900,"height":1820}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

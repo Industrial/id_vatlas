@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Atlas: everything, one session opened in place</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0b1117}
+a{color:#7cc8da}a:hover{color:#a8dcea}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 1440px; height: 960px; box-sizing: border-box; background: #0b1117; color: #e6edf3; font-family: Inter, system-ui, sans-serif; font-size: 13px; display: flex; flex-direction: column; overflow: hidden">
+
+<header style="height: 56px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #1f2c37; background: #0f171e">
+<div style="font-weight: 700; font-size: 18px; color: #5ec4d8; letter-spacing: 0.2px">Atlas</div>
+<div style="display: flex; gap: 4px; margin-left: 8px">
+<button aria-label="Back" style="width: 32px; height: 32px; border-radius: 6px; border: 1px solid #2a3a47; background: #131e27; color: #e6edf3; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M9 2 L4 7 L9 12" fill="none" stroke="currentColor" stroke-width="1.6"></path></svg></button>
+<button aria-label="Forward" style="width: 32px; height: 32px; border-radius: 6px; border: 1px solid #2a3a47; background: #131e27; color: #6b7c8c; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2 L10 7 L5 12" fill="none" stroke="currentColor" stroke-width="1.6"></path></svg></button>
+</div>
+<nav aria-label="Where you are" style="display: flex; align-items: center; gap: 6px; color: #8b9bab; font-size: 13px">
+<a href="#" style="color: #8b9bab; text-decoration: none">Everything</a><span aria-hidden="true">/</span>
+<a href="#" style="color: #8b9bab; text-decoration: none">drakkar</a><span aria-hidden="true">/</span>
+<a href="#" style="color: #8b9bab; text-decoration: none">slot 2</a><span aria-hidden="true">/</span>
+<span style="color: #e6edf3; font-weight: 600">s2 · vgateway: refuse expired logins</span>
+</nav>
+<div style="flex: 1"></div>
+<label style="display: flex; align-items: center; gap: 8px; width: 380px; height: 34px; box-sizing: border-box; padding: 0 10px; border-radius: 8px; border: 1px solid #2a3a47; background: #0b1117; color: #8b9bab">
+<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"></circle><path d="M9.2 9.2 L12.5 12.5" stroke="currentColor" stroke-width="1.5"></path></svg>
+<span style="position: absolute; width: 1px; height: 1px; overflow: hidden">Filter or jump</span>
+<input type="text" placeholder="Filter: kind:Session state:waiting host:muninn — or jump to anything" style="flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: #e6edf3; font-family: inherit; font-size: 12px">
+<span style="font-family: 'JetBrains Mono', monospace; font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid #2a3a47">⌘K</span>
+</label>
+<div style="color: #8b9bab; font-size: 12px">3 hosts · 7 sessions · <span style="color: #f0a04b; font-weight: 600">1 needs you</span></div>
+<div style="display: flex; align-items: center; gap: 4px">
+<button aria-label="Zoom out" style="width: 32px; height: 32px; border-radius: 6px; border: 1px solid #2a3a47; background: #131e27; color: #e6edf3">−</button>
+<div style="width: 48px; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #c4d0db">100%</div>
+<button aria-label="Zoom in" style="width: 32px; height: 32px; border-radius: 6px; border: 1px solid #2a3a47; background: #131e27; color: #e6edf3">+</button>
+<button style="height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid #2a3a47; background: #131e27; color: #e6edf3">Fit</button>
+</div>
+</header>
+
+<div style="flex: 1; display: flex; min-height: 0">
+
+<aside style="width: 220px; box-sizing: border-box; padding: 16px 10px; border-right: 1px solid #1f2c37; background: #0f171e; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 11px; color: #8b9bab; text-transform: uppercase; letter-spacing: 0.8px; padding: 0 8px 6px">Lenses</div>
+<button style="display: flex; justify-content: space-between; align-items: center; height: 34px; padding: 0 10px; border-radius: 6px; border: 0; background: #17313a; color: #e6edf3; font-size: 13px; font-weight: 600; text-align: left">Everything<span style="font-size: 11px; color: #8bd3e2; font-weight: 500">no filter</span></button>
+<button style="display: flex; justify-content: space-between; align-items: center; height: 34px; padding: 0 10px; border-radius: 6px; border: 0; background: transparent; color: #c4d0db; font-size: 13px; text-align: left">Waiting on me<span style="font-size: 11px; color: #1a1206; background: #f0a04b; border-radius: 9px; padding: 1px 7px; font-weight: 700">1</span></button>
+<button style="display: flex; justify-content: space-between; align-items: center; height: 34px; padding: 0 10px; border-radius: 6px; border: 0; background: transparent; color: #c4d0db; font-size: 13px; text-align: left">Running now<span style="font-size: 12px; color: #8b9bab">3</span></button>
+<button style="display: flex; justify-content: space-between; align-items: center; height: 34px; padding: 0 10px; border-radius: 6px; border: 0; background: transparent; color: #c4d0db; font-size: 13px; text-align: left">Changed today<span style="font-size: 12px; color: #8b9bab">41</span></button>
+<button style="display: flex; justify-content: space-between; align-items: center; height: 34px; padding: 0 10px; border-radius: 6px; border: 0; background: transparent; color: #c4d0db; font-size: 13px; text-align: left">By repository<span style="font-size: 12px; color: #8b9bab">5</span></button>
+<button style="display: flex; justify-content: space-between; align-items: center; height: 34px; padding: 0 10px; border-radius: 6px; border: 0; background: transparent; color: #c4d0db; font-size: 13px; text-align: left">By ticket<span style="font-size: 12px; color: #8b9bab">2</span></button>
+
+<div style="font-size: 11px; color: #8b9bab; text-transform: uppercase; letter-spacing: 0.8px; padding: 16px 8px 6px">Saved</div>
+<button style="height: 30px; padding: 0 10px; border-radius: 6px; border: 0; background: transparent; color: #c4d0db; font-size: 13px; text-align: left">★ vgateway work</button>
+<button style="height: 30px; padding: 0 10px; border-radius: 6px; border: 0; background: transparent; color: #c4d0db; font-size: 13px; text-align: left">★ #402 agent VMs</button>
+
+<div style="font-size: 11px; color: #8b9bab; text-transform: uppercase; letter-spacing: 0.8px; padding: 16px 8px 6px">Kinds · all shown</div>
+<div style="display: flex; flex-direction: column; gap: 2px; padding: 0 8px; font-size: 12px; color: #c4d0db">
+<div style="display: flex; align-items: center; gap: 8px; height: 22px"><span style="width: 10px; height: 10px; border-radius: 2px; background: #4fb3c8"></span><span style="flex: 1">Host</span><span style="color: #8b9bab">3</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 22px"><span style="width: 10px; height: 10px; border-radius: 2px; background: #6d8aa0"></span><span style="flex: 1">Slot</span><span style="color: #8b9bab">5</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 22px"><span style="width: 10px; height: 10px; border-radius: 5px; background: #5fd08a"></span><span style="flex: 1">Session</span><span style="color: #8b9bab">7</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 22px"><span style="width: 10px; height: 10px; border-radius: 5px; background: #3f8f62"></span><span style="flex: 1">Turn · Message</span><span style="color: #8b9bab">63</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 22px"><span style="width: 10px; height: 10px; border-radius: 2px; background: #8a7fd0"></span><span style="flex: 1">Tool call</span><span style="color: #8b9bab">214</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 22px"><span style="width: 10px; height: 10px; transform: rotate(45deg); background: #f0a04b"></span><span style="flex: 1">Permission</span><span style="color: #8b9bab">1</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 22px"><span style="width: 10px; height: 10px; border-radius: 2px; background: #9aa7b4"></span><span style="flex: 1">Branch · File</span><span style="color: #8b9bab">16</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 22px"><span style="width: 10px; height: 10px; border-radius: 2px; background: #b392f0"></span><span style="flex: 1">PR · Issue</span><span style="color: #8b9bab">5</span></div>
+</div>
+</aside>
+
+<main aria-label="The graph" style="position: relative; flex: 1; overflow: hidden; background-color: #0b1117; background-image: radial-gradient(#16212b 1px, transparent 1px); background-size: 24px 24px">
+
+<!-- host regions -->
+<div style="position: absolute; left: 16px; top: 16px; width: 800px; height: 748px; box-sizing: border-box; border: 1px solid #2b5562; border-radius: 14px; background: rgba(79,179,200,0.035)"></div>
+<div style="position: absolute; left: 32px; top: 24px; display: flex; gap: 8px; align-items: center; font-size: 12px"><span style="width: 8px; height: 8px; border-radius: 4px; background: #5fd08a"></span><span style="font-weight: 700; color: #8bd3e2">drakkar</span><span style="color: #8b9bab">desktop · 2 slots · gateway on tom's login</span></div>
+
+<div style="position: absolute; left: 32px; top: 52px; width: 504px; height: 700px; box-sizing: border-box; border: 1px dashed #36505e; border-radius: 10px"></div>
+<div style="position: absolute; left: 44px; top: 58px; font-size: 11px; color: #8b9bab">slot 2 · microVM 10.233.2.2 · 4 vCPU</div>
+
+<div style="position: absolute; left: 548px; top: 52px; width: 256px; height: 172px; box-sizing: border-box; border: 1px dashed #36505e; border-radius: 10px"></div>
+<div style="position: absolute; left: 560px; top: 58px; font-size: 11px; color: #8b9bab">slot 1 · microVM</div>
+
+<div style="position: absolute; left: 832px; top: 16px; width: 372px; height: 300px; box-sizing: border-box; border: 1px solid #2b5562; border-radius: 14px; background: rgba(79,179,200,0.035)"></div>
+<div style="position: absolute; left: 848px; top: 24px; display: flex; gap: 8px; align-items: center; font-size: 12px"><span style="width: 8px; height: 8px; border-radius: 4px; background: #5fd08a"></span><span style="font-weight: 700; color: #8bd3e2">muninn</span><span style="color: #8b9bab">laptop · intermittent</span></div>
+
+<div style="position: absolute; left: 832px; top: 332px; width: 372px; height: 260px; box-sizing: border-box; border: 1px dashed #2b3f4a; border-radius: 14px"></div>
+<div style="position: absolute; left: 848px; top: 340px; display: flex; gap: 8px; align-items: center; font-size: 12px"><span style="width: 8px; height: 8px; border-radius: 4px; border: 1px solid #8b9bab"></span><span style="font-weight: 700; color: #8b9bab">mimir</span><span style="color: #8b9bab">server · no agent slots yet</span></div>
+
+<div style="position: absolute; left: 832px; top: 608px; width: 372px; height: 156px; box-sizing: border-box; border: 1px solid #3d3456; border-radius: 14px; background: rgba(179,146,240,0.035)"></div>
+<div style="position: absolute; left: 848px; top: 616px; font-size: 12px; font-weight: 700; color: #c7b3f5">github · Industrial</div>
+
+<!-- edges -->
+<svg width="1220" height="780" viewBox="0 0 1220 780" style="position: absolute; left: 0; top: 0" aria-hidden="true">
+<defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#5a7385"></path></marker></defs>
+<path d="M 520 120 C 540 120, 540 400, 560 400" fill="none" stroke="#5a7385" stroke-width="1.4" marker-end="url(#ah)"></path>
+<path d="M 520 330 C 540 330, 540 456, 560 456" fill="none" stroke="#8a7fd0" stroke-width="1.4" marker-end="url(#ah)"></path>
+<path d="M 520 690 C 540 690, 540 690, 560 690" fill="none" stroke="#5fd08a" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#ah)"></path>
+<path d="M 788 400 C 820 400, 820 668, 848 668" fill="none" stroke="#b392f0" stroke-width="1.4" marker-end="url(#ah)"></path>
+<path d="M 520 390 C 536 390, 536 520, 560 520" fill="none" stroke="#8a7fd0" stroke-width="1.4" marker-end="url(#ah)"></path>
+</svg>
+<div style="position: absolute; left: 527px; top: 428px; font-size: 10px; color: #a99ee6; background: #0b1117; padding: 0 3px">edited</div>
+<div style="position: absolute; left: 527px; top: 672px; font-size: 10px; color: #7fdca2; background: #0b1117; padding: 0 3px">spawned</div>
+<div style="position: absolute; left: 800px; top: 520px; font-size: 10px; color: #c7b3f5; background: #0b1117; padding: 0 3px">opened</div>
+
+<!-- the opened session: chat inside the node -->
+<section aria-label="Session s2, opened in place" style="position: absolute; left: 44px; top: 76px; width: 476px; height: 664px; box-sizing: border-box; border: 2px solid #f0a04b; border-radius: 14px; background: #111a22; box-shadow: 0 0 0 6px rgba(240,160,75,0.12), 0 12px 40px rgba(0,0,0,0.45); display: flex; flex-direction: column; overflow: hidden">
+<div style="padding: 12px 14px 10px; border-bottom: 1px solid #1f2c37; display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; align-items: center; gap: 8px">
+<span style="font-size: 11px; font-weight: 700; color: #1a1206; background: #f0a04b; border-radius: 10px; padding: 2px 8px">waiting on you · 2m</span>
+<span style="font-weight: 600; font-size: 14px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">vgateway: refuse expired logins</span>
+<button aria-label="Fork from here" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid #2a3a47; background: #131e27; color: #c4d0db"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="4" cy="3" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"></circle><circle cx="10" cy="3" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"></circle><circle cx="4" cy="11" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"></circle><path d="M4 4.6 L4 9.4 M10 4.6 C10 8, 4 7, 4 9.4" fill="none" stroke="currentColor" stroke-width="1.3"></path></svg></button>
+<button aria-label="Stop session" style="width: 28px; height: 28px; border-radius: 6px; border: 1px solid #2a3a47; background: #131e27; color: #f47067"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1" fill="currentColor"></rect></svg></button>
+</div>
+<div style="display: flex; gap: 6px; flex-wrap: wrap; font-size: 11px; color: #c4d0db">
+<span style="padding: 2px 7px; border-radius: 5px; background: #17222c">sonnet · high</span>
+<span style="padding: 2px 7px; border-radius: 5px; background: #17222c; font-family: 'JetBrains Mono', monospace">agent/s2-gw-expiry</span>
+<span style="padding: 2px 7px; border-radius: 5px; background: #17222c">id_vgateway</span>
+<span style="flex: 1"></span>
+<span style="display: inline-flex; align-items: center; width: 70px; height: 6px; border-radius: 3px; background: #1f2c37; margin-top: 5px"><span style="width: 21px; height: 6px; border-radius: 3px; background: #5ec4d8"></span></span>
+<span style="color: #8b9bab">41k · $0.38</span>
+</div>
+</div>
+
+<div style="flex: 1; min-height: 0; overflow: hidden; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px">
+<div style="align-self: flex-end; max-width: 360px; background: #1b3440; border-radius: 12px 12px 3px 12px; padding: 8px 11px; line-height: 1.45">Make vgateway refuse an expired Claude login with a clear 502, and add a test. Don't refresh the token.</div>
+<div style="font-size: 11px; color: #8b9bab; display: flex; gap: 6px; align-items: center"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6 L5 9 L10 3" fill="none" stroke="#5fd08a" stroke-width="1.5"></path></svg>Thought for 14s · <a href="#" style="font-size: 11px">show</a></div>
+<div style="line-height: 1.5; color: #dbe4ec">I'll add a <code style="font-family: 'JetBrains Mono', monospace; font-size: 12px; background: #17222c; padding: 1px 4px; border-radius: 3px">credential</code> module that reads the login per request and checks <code style="font-family: 'JetBrains Mono', monospace; font-size: 12px; background: #17222c; padding: 1px 4px; border-radius: 3px">expiresAt</code> before forwarding.</div>
+<div style="display: flex; flex-direction: column; gap: 4px; font-size: 12px">
+<div style="display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border-radius: 6px; background: #151f28; outline: 1px solid #3a3566"><span style="width: 7px; height: 7px; border-radius: 2px; background: #8a7fd0"></span><span style="font-weight: 600">Write</span><span style="font-family: 'JetBrains Mono', monospace; color: #c4d0db; flex: 1">src/credential.vlt</span><span style="color: #5fd08a">+58</span></div>
+</div>
+<pre style="flex-shrink: 0; margin: 0; padding: 8px 10px; border-radius: 8px; background: #0b1117; border: 1px solid #1f2c37; font-family: 'JetBrains Mono', monospace; font-size: 11px; line-height: 1.55; color: #c4d0db; white-space: pre; overflow: hidden">| expires &lt;= now_ms = Err "login expired; use claude"
+| _                 = Ok token.to_string ()</pre>
+<div style="display: flex; flex-direction: column; gap: 4px; font-size: 12px">
+<div style="display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border-radius: 6px; background: #151f28"><span style="width: 7px; height: 7px; border-radius: 2px; background: #8a7fd0"></span><span style="font-weight: 600">Edit</span><span style="font-family: 'JetBrains Mono', monospace; color: #c4d0db; flex: 1">src/proxy.vlt</span><span style="color: #5fd08a">+5</span><span style="color: #f47067">−4</span></div>
+<div style="display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border-radius: 6px; background: #151f28"><span style="width: 7px; height: 7px; border-radius: 2px; background: #8a7fd0"></span><span style="font-weight: 600">Bash</span><span style="font-family: 'JetBrains Mono', monospace; color: #c4d0db; flex: 1">devenv shell -- check</span><span style="color: #5fd08a">33 passed</span><span style="color: #8b9bab">1m 12s</span></div>
+</div>
+<div style="line-height: 1.5; color: #dbe4ec">Tests pass, including the expired-login case. Ready to push the branch.</div>
+<div role="group" aria-label="Permission request" style="border: 1px solid #6b4a22; background: #1f1810; border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; gap: 8px; align-items: center; font-size: 12px"><span style="width: 9px; height: 9px; transform: rotate(45deg); background: #f0a04b"></span><span style="font-weight: 600">Bash wants to run</span></div>
+<code style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #f5d2a8">git push -u origin agent/s2-gw-expiry</code>
+<div style="display: flex; gap: 6px">
+<button style="height: 30px; padding: 0 12px; border-radius: 6px; border: 0; background: #f0a04b; color: #1a1206; font-weight: 700; font-size: 12px">Allow once</button>
+<button style="height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid #6b4a22; background: transparent; color: #f5d2a8; font-size: 12px">Always for git push</button>
+<button style="height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid #6b4a22; background: transparent; color: #f5d2a8; font-size: 12px">Deny…</button>
+</div>
+</div>
+</div>
+
+<div style="border-top: 1px solid #1f2c37; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: #0f171e">
+<div style="display: flex; gap: 6px; font-size: 11px"><span style="padding: 2px 7px; border-radius: 5px; background: #1d1a33; color: #c9c2f2; font-family: 'JetBrains Mono', monospace">@src/credential.vlt</span><span style="padding: 2px 7px; border-radius: 5px; background: #24193a; color: #d6c6f7">@PR #2</span><span style="color: #8b9bab; align-self: center">drag any node here to mention it</span></div>
+<label style="display: flex; gap: 8px; align-items: flex-end">
+<span style="position: absolute; width: 1px; height: 1px; overflow: hidden">Message this session</span>
+<textarea rows="2" placeholder="Reply, / for commands, @ for anything in the graph" style="flex: 1; resize: none; border: 1px solid #2a3a47; border-radius: 8px; background: #0b1117; color: #e6edf3; font-family: inherit; font-size: 13px; padding: 8px 10px"></textarea>
+<button aria-label="Send" style="width: 38px; height: 38px; border-radius: 8px; border: 0; background: #5ec4d8; color: #08222a"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8 L13 8 M9 4 L13 8 L9 12" fill="none" stroke="currentColor" stroke-width="1.8"></path></svg></button>
+</label>
+<div style="display: flex; gap: 10px; font-size: 11px; color: #8b9bab"><span>Enter sends · Esc interrupts</span><span style="flex: 1"></span><span>sonnet ▾</span><span>effort high ▾</span><span>plan off</span></div>
+</div>
+</section>
+
+<!-- slot 1: a streaming session at glance zoom -->
+<div style="position: absolute; left: 560px; top: 80px; width: 232px; height: 132px; box-sizing: border-box; border: 1px solid #2f6a49; border-radius: 10px; background: #111a22; padding: 10px; display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; gap: 6px; align-items: center; font-size: 11px"><span style="width: 8px; height: 8px; border-radius: 4px; background: #5fd08a; box-shadow: 0 0 0 3px rgba(95,208,138,0.2)"></span><span style="color: #7fdca2; font-weight: 600">running · turn 6</span><span style="flex: 1"></span><span style="color: #8b9bab">haiku</span></div>
+<div style="font-weight: 600; font-size: 13px">vpilot: transcript facts</div>
+<div style="font-size: 11px; color: #c4d0db; line-height: 1.45">Mapping <span style="font-family: 'JetBrains Mono', monospace">tool_result</span> lines to ToolCall outputs, now writing the fixture…<span style="display: inline-block; width: 6px; height: 11px; background: #5fd08a; vertical-align: -1px; margin-left: 2px"></span></div>
+<div style="display: flex; gap: 6px; align-items: center; font-size: 10px; color: #8b9bab"><span style="flex: 1; height: 4px; border-radius: 2px; background: #1f2c37; display: flex"><span style="width: 60%; height: 4px; border-radius: 2px; background: #5fd08a"></span></span>todo 3/5</div>
+</div>
+
+<div style="position: absolute; left: 560px; top: 240px; font-size: 11px; color: #8b9bab">host sessions</div>
+<div style="position: absolute; left: 560px; top: 258px; width: 232px; height: 96px; box-sizing: border-box; border: 1px solid #2a3a47; border-radius: 10px; background: #111a22; padding: 10px; display: flex; flex-direction: column; gap: 5px">
+<div style="display: flex; gap: 6px; align-items: center; font-size: 11px"><span style="width: 8px; height: 8px; border-radius: 4px; background: #6b7c8c"></span><span style="color: #c4d0db">idle · 41 turns</span><span style="flex: 1"></span><span style="color: #8b9bab">opus</span></div>
+<div style="font-weight: 600; font-size: 13px">.dotfiles · you, on the host</div>
+<div style="font-size: 11px; color: #8b9bab">Last: "drakkar first" · 3m ago</div>
+</div>
+
+<div style="position: absolute; left: 560px; top: 382px; width: 228px; height: 36px; box-sizing: border-box; border: 1px solid #3a4652; border-radius: 8px; background: #121a21; padding: 0 10px; display: flex; align-items: center; gap: 8px; font-size: 12px"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="3" cy="2.5" r="1.4" fill="none" stroke="#9aa7b4" stroke-width="1.2"></circle><circle cx="3" cy="9.5" r="1.4" fill="none" stroke="#9aa7b4" stroke-width="1.2"></circle><circle cx="9" cy="4" r="1.4" fill="none" stroke="#9aa7b4" stroke-width="1.2"></circle><path d="M3 4 L3 8 M9 5.4 C9 7.5 3 6.5 3 8" fill="none" stroke="#9aa7b4" stroke-width="1.2"></path></svg><span style="font-family: 'JetBrains Mono', monospace; color: #c4d0db">agent/s2-gw-expiry</span></div>
+<div style="position: absolute; left: 560px; top: 438px; width: 228px; height: 36px; box-sizing: border-box; border: 1px solid #3a3566; border-radius: 8px; background: #121a21; padding: 0 10px; display: flex; align-items: center; gap: 8px; font-size: 12px"><span style="width: 8px; height: 10px; border: 1.2px solid #a99ee6; border-radius: 1px"></span><span style="font-family: 'JetBrains Mono', monospace; color: #c4d0db">src/credential.vlt</span><span style="flex: 1"></span><span style="color: #5fd08a; font-size: 11px">new</span></div>
+<div style="position: absolute; left: 560px; top: 502px; width: 228px; height: 36px; box-sizing: border-box; border: 1px solid #3a3566; border-radius: 8px; background: #121a21; padding: 0 10px; display: flex; align-items: center; gap: 8px; font-size: 12px"><span style="width: 8px; height: 10px; border: 1.2px solid #a99ee6; border-radius: 1px"></span><span style="font-family: 'JetBrains Mono', monospace; color: #c4d0db">src/proxy.vlt</span><span style="flex: 1"></span><span style="color: #8b9bab; font-size: 11px">+5 −4</span></div>
+
+<div style="position: absolute; left: 560px; top: 626px; width: 232px; height: 120px; box-sizing: border-box; border: 1px dashed #2f6a49; border-radius: 10px; background: #111a22; padding: 10px; display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; gap: 6px; align-items: center; font-size: 11px"><span style="width: 8px; height: 8px; border-radius: 4px; background: #5fd08a"></span><span style="color: #7fdca2; font-weight: 600">subagent · done</span><span style="flex: 1"></span><span style="color: #8b9bab">2m</span></div>
+<div style="font-weight: 600; font-size: 13px">review: credential.vlt</div>
+<div style="font-size: 11px; color: #c4d0db; line-height: 1.45">No token in any error path. One nit: describe the expiry in minutes.</div>
+</div>
+
+<!-- muninn -->
+<div style="position: absolute; left: 848px; top: 54px; width: 340px; height: 112px; box-sizing: border-box; border: 1px dashed #36505e; border-radius: 10px"></div>
+<div style="position: absolute; left: 860px; top: 60px; font-size: 11px; color: #8b9bab">slot 1</div>
+<div style="position: absolute; left: 860px; top: 78px; width: 316px; height: 78px; box-sizing: border-box; border: 1px solid #2f6a49; border-radius: 10px; background: #111a22; padding: 9px 10px; display: flex; flex-direction: column; gap: 5px">
+<div style="display: flex; gap: 6px; align-items: center; font-size: 11px"><span style="width: 8px; height: 8px; border-radius: 4px; background: #5fd08a"></span><span style="color: #7fdca2; font-weight: 600">running · turn 2</span><span style="flex: 1"></span><span style="color: #8b9bab">sonnet</span></div>
+<div style="font-weight: 600; font-size: 13px">STIG check: agent-vm hardening</div>
+</div>
+<div style="position: absolute; left: 848px; top: 180px; width: 340px; height: 120px; box-sizing: border-box; border: 1px dashed #36505e; border-radius: 10px"></div>
+<div style="position: absolute; left: 860px; top: 186px; font-size: 11px; color: #8b9bab">slot 2 · free</div>
+<div style="position: absolute; left: 860px; top: 212px; width: 316px; height: 76px; box-sizing: border-box; border: 1px dashed #2a3a47; border-radius: 10px; display: flex; align-items: center; justify-content: center; gap: 8px; color: #8b9bab; font-size: 12px"><span style="font-size: 16px">+</span>Start a session here</div>
+
+<!-- mimir -->
+<div style="position: absolute; left: 860px; top: 368px; width: 316px; height: 80px; box-sizing: border-box; border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: #8b9bab; font-size: 12px; text-align: center; line-height: 1.5">Joins over the mesh once the fleet epic lands:<br>agent-vm, gateway and vpilot here too.</div>
+
+<!-- github -->
+<div style="position: absolute; left: 848px; top: 644px; width: 340px; height: 48px; box-sizing: border-box; border: 1px solid #4a3d6e; border-radius: 8px; background: #151226; padding: 0 10px; display: flex; align-items: center; gap: 8px; font-size: 12px"><span style="font-weight: 700; color: #c7b3f5">PR #2</span><span style="color: #c4d0db; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">credential may be Claude Code's login</span><span style="color: #5fd08a; font-size: 11px">checks ✓</span></div>
+<div style="position: absolute; left: 848px; top: 702px; width: 340px; height: 48px; box-sizing: border-box; border: 1px solid #4a3d6e; border-radius: 8px; background: #151226; padding: 0 10px; display: flex; align-items: center; gap: 8px; font-size: 12px"><span style="font-weight: 700; color: #e7a3a3">#402</span><span style="color: #c4d0db; flex: 1">agent VMs: the LLM gateway</span><span style="color: #f0a04b; font-size: 11px">needs-human</span></div>
+
+<!-- minimap -->
+<div aria-label="Minimap" style="position: absolute; right: 28px; top: 470px; width: 168px; height: 108px; box-sizing: border-box; border: 1px solid #2a3a47; border-radius: 8px; background: rgba(15,23,30,0.92)">
+<div style="position: absolute; left: 10px; top: 10px; width: 92px; height: 86px; border: 1px solid #2b5562; border-radius: 3px"></div>
+<div style="position: absolute; left: 108px; top: 10px; width: 48px; height: 34px; border: 1px solid #2b5562; border-radius: 3px"></div>
+<div style="position: absolute; left: 108px; top: 48px; width: 48px; height: 28px; border: 1px dashed #2b3f4a; border-radius: 3px"></div>
+<div style="position: absolute; left: 108px; top: 80px; width: 48px; height: 16px; border: 1px solid #3d3456; border-radius: 3px"></div>
+<div style="position: absolute; left: 14px; top: 18px; width: 4px; height: 4px; border-radius: 2px; background: #f0a04b"></div>
+<div style="position: absolute; left: 6px; top: 6px; width: 154px; height: 94px; border: 1.5px solid #5ec4d8; border-radius: 4px"></div>
+</div>
+</main>
+</div>
+
+<footer style="height: 64px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; gap: 12px; border-top: 1px solid #1f2c37; background: #0f171e">
+<button style="height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid #5ec4d8; background: #10303a; color: #8bd3e2; font-weight: 600; font-size: 12px">Live</button>
+<span style="font-size: 11px; color: #8b9bab">12:40</span>
+<div style="position: relative; flex: 1; height: 26px; border-radius: 6px; background: #121b23">
+<div style="position: absolute; left: 0; top: 11px; width: 100%; height: 4px; background: #1f2c37"></div>
+<div style="position: absolute; left: 22%; top: 6px; width: 3px; height: 14px; border-radius: 2px; background: #5fd08a"></div>
+<div style="position: absolute; left: 31%; top: 6px; width: 3px; height: 14px; border-radius: 2px; background: #5fd08a"></div>
+<div style="position: absolute; left: 47%; top: 6px; width: 3px; height: 14px; border-radius: 2px; background: #8a7fd0"></div>
+<div style="position: absolute; left: 58%; top: 6px; width: 3px; height: 14px; border-radius: 2px; background: #b392f0"></div>
+<div style="position: absolute; left: 71%; top: 6px; width: 3px; height: 14px; border-radius: 2px; background: #8a7fd0"></div>
+<div style="position: absolute; left: 93%; top: 4px; width: 10px; height: 10px; transform: rotate(45deg); margin-top: 3px; background: #f0a04b"></div>
+<div style="position: absolute; right: 0; top: 0; width: 3px; height: 26px; background: #5ec4d8"></div>
+</div>
+<span style="font-size: 11px; color: #8b9bab">13:06</span>
+<span style="font-size: 12px; color: #c4d0db">drag back to replay the whole system</span>
+</footer>
+<div style="height: 28px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; gap: 18px; font-size: 11px; color: #8b9bab; background: #0b1117; border-top: 1px solid #16212b">
+<span><span style="color: #5fd08a">●</span> graph ws://127.0.0.1:7817</span>
+<span>fleet: drakkar <span style="color: #5fd08a">●</span> muninn <span style="color: #5fd08a">●</span> mimir <span>○</span></span>
+<span>1,284 statements · cursor 9,412</span>
+<span style="flex: 1"></span>
+<span>Space+drag pans · scroll zooms · double-click opens a node in place · ⌫ goes back</span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":960}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

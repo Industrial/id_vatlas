@@ -27,6 +27,45 @@ through Blitz's custom paint hook. Written in
 [Voltaic](https://github.com/Industrial/voltaic) on
 [id_effect](https://github.com/Industrial/id_effect).
 
+## Screenshots
+
+Rendered headlessly by `atlas --screenshot`, from the real program.
+
+| | |
+|---|---|
+| ![The live graph from vpilot 0.4 on one host](docs/screenshots/graph-live-everything.png) | ![vpilot's sessions, one waiting on a permission](docs/screenshots/vpilot-waiting.png) |
+| *Everything*, from vpilot's live graph | *Waiting on me*, from vpilot's socket |
+| ![The Fleet lens on vpilot's sessions](docs/screenshots/vpilot-fleet.png) | ![The By ticket lens on the demo fleet](docs/screenshots/demo-ticket.png) |
+| *Fleet*, from vpilot | *By ticket*, on the demo fleet |
+
+## Where it is going: the chat inside the graph
+
+The approved design for the next releases. The graph is the product; a
+session's conversation is what its node becomes when you zoom in. With no
+filter, Atlas shows everything running on every host; zooming changes how much
+each node shows, never which nodes are there. These are mockups, not
+screenshots: the sources are in [`docs/mockups/`](docs/mockups/) (`.dc.html`).
+
+![Mockup: everything on three hosts, one session opened in place as a chat with an inline permission](docs/mockups/mockup-main.png)
+
+![Mockup: semantic zoom, one session at fleet, host, glance, open and deep distances](docs/mockups/mockup-zoom.png)
+
+<details>
+<summary>The plan: every chat feature, where it lives in the graph, and the milestones</summary>
+
+![The plan: principles, feature map and milestones M1 to M6](docs/mockups/mockup-plan.png)
+
+</details>
+
+| Milestone | What | Where |
+|---|---|---|
+| M1 | The whole transcript in the graph: messages, thinking, tool calls with input and output, subagents, todos, usage | id_vpilot 0.5 |
+| M2 | Semantic zoom (five levels) and containment layout: host, slot, session, what it spawned | id_vatlas 0.3 |
+| M3 | The chat in the node: thread, tool rows, diffs, inline permissions, composer with `/` and `@`, interrupt, queue, streaming | id_vatlas 0.4, id_vpilot 0.6 |
+| M4 | Getting around: back and forward, breadcrumbs, ⌘K, saved lenses, selection sets, minimap, notifications | id_vatlas 0.5 |
+| M5 | Branching conversations: fork, edit and retry as graph branches | both |
+| M6 | The whole fleet over the mesh: one Atlas sees and steers every host | fleet epic |
+
 ## Backends
 
 Atlas talks to two capabilities:
