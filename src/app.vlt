@@ -17,19 +17,17 @@ import crate::source::log_of
 import crate::graph::{GraphCommands, default_endpoint, default_token_file, graph_source, token_in}
 import crate::ui::{Shared, Wiring, app}
 
--- vpilot's socket when Atlas should use it: `--vpilot`, or (for the window,
--- without `--demo`) the default socket when it exists. Screenshots default to
--- the demo, which is the same picture everywhere.
+-- vpilot's socket when Atlas should use it: `--vpilot`, or (without `--demo`)
+-- the default socket when it exists. The window and screenshots choose alike.
 pub vpilot_socket : &Options -> Option String
 vpilot_socket o =
   | o.demo                  = None
   | o.vpilot.is_some ()     = o.vpilot.clone ()
-  | o.screenshot.is_some () = None
   | _                       = (default_socket ()).filter (\p -> (std::path::Path::new p).exists ())
 
 -- The Graph service when Atlas should use it: `--graph` (its token must be
--- there), or (for the window, without `--demo`) the default endpoint when the
--- token file exists. Endpoint and token.
+-- there), or (without `--demo` or `--vpilot`) the default endpoint when the
+-- token file exists, for the window and screenshots alike. Endpoint and token.
 pub graph_endpoint : &Options -> Result (Option (String, String)) String
 graph_endpoint o =
   file = (o.graph_token.clone ()).or (default_token_file ())
@@ -37,7 +35,7 @@ graph_endpoint o =
   | o.demo = Ok None
   | o.graph.is_some () && token.is_none () = Err "--graph: no token in {file.unwrap_or_default ()} (--graph-token FILE)"
   | o.graph.is_some () = Ok $ Some ((o.graph.clone ()).unwrap_or_default (), token.unwrap_or_default ())
-  | o.screenshot.is_some () || o.vpilot.is_some () = Ok None
+  | o.vpilot.is_some () = Ok None
   | token.is_some () = Ok $ Some (default_endpoint (), token.unwrap_or_default ())
   | _ = Ok None
 
@@ -97,13 +95,17 @@ graph_snapshot o endpoint token width height =
   now = now_ms ()
   base = chose_lens (atlas (now - 60000) now width height) o.lens
   a0 = received base (facts_of (&g?) now)
+  socket = ((o.vpilot.clone ()).or (default_socket ())).unwrap_or_default ()
   a1 =
     | o.select.clone () is Some id = select a0 id
     | _                            = a0
   Ok $ Wiring {
     source = SourceTool $ Arc::new $ src.clone (),
-    commands = CommandsTool $ Arc::new $ ScriptedCommands {
-      source = crate::source::scripted_with $ Vec::new (),
+    commands = CommandsTool $ Arc::new $ GraphCommands {
+      source = src.clone (),
+      vpilot = VpilotCommands {
+        socket,
+      },
     },
     driver = None,
     initial = with_status a1 "graph {endpoint}, as of now",
@@ -246,3 +248,29 @@ opened : Wiring -> std::process::ExitCode
 opened w =
   window w
   std::process::ExitCode::SUCCESS
+
+@cfg test
+shot_options : Option String -> Options
+shot_options token = Options {
+  screenshot = Some ("/dev/null".to_string ()),
+  graph_token = token,
+  ...crate::cli::defaults ()
+}
+
+test "a screenshot picks its source as the window does: the graph when its token is there"
+  file = std::env::temp_dir ().join "atlas-app-test.token"
+  (std::fs::write (&file) "t-shot").expect "token"
+  path = file.to_string_lossy ().to_string ()
+  got = graph_endpoint (&shot_options (Some (path.clone ())))
+  assert_eq! \-> got \-> Ok (Some ((crate::graph::default_endpoint (), "t-shot".to_string ())))
+  demo = Options {
+    demo = true,
+    ...shot_options (Some (path.clone ()))
+  }
+  assert_eq! \-> graph_endpoint (&demo) \-> Ok None
+  vp = Options {
+    vpilot = Some ("/nowhere.sock".to_string ()),
+    ...shot_options (Some path)
+  }
+  assert_eq! \-> graph_endpoint (&vp) \-> Ok None
+  assert_eq! \-> vpilot_socket (&vp) \-> Some ("/nowhere.sock".to_string ())
