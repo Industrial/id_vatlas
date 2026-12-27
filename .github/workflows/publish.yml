@@ -109,7 +109,7 @@ jobs:
         run: |
           nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#python3 nixpkgs#cargo-cyclonedx --command bash -c '
             # No .crate while a dependency is a git one: crates.io refuses those.
-            if ! grep -q 'git = "' Cargo.toml; then
+            if ! grep -q "git = \"" Cargo.toml; then
               cargo package --locked
               cp target/package/id_vatlas-*.crate dist/
             fi
@@ -119,9 +119,6 @@ jobs:
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: dist/*
-|
-            dist/atlas-*
-            dist/id_vatlas-*.crate
       - uses: actions/attest-sbom@v2
         with:
           subject-path: dist/atlas-*
@@ -155,7 +152,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: |
           nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#python3 --command bash -c '
-            if grep -q 'git = "' Cargo.toml; then
+            if grep -q "git = \"" Cargo.toml; then
               echo "git dependencies: crates.io refuses them, this release is GitHub-only"; exit 0
             fi
             version=$(sed -n "s/^version = \"\(.*\)\"/\1/p" Cargo.toml | head -1)
