@@ -347,7 +347,11 @@ marks_of a = marks (shown a) (&view a) (&a.layout) (&a.camera) (a.selected.clone
 
 -- The zoom as the header shows it: "100% · glance".
 pub zoom_label : &Atlas -> String
-zoom_label a = "{(a.camera.zoom * 100.0).round ()}% · {detail_name (detail_at a.camera.zoom)}"
+zoom_label a =
+  d = detail_at a.camera.zoom
+  open = (a.selected.as_ref ()).is_some_and (\id -> a.opened.contains (id))
+  shown_d = crate::scene::card_detail d open
+  "{(a.camera.zoom * 100.0).round ()}% · {detail_name shown_d}"
 
 -- Open a session in place (its chat), and fly the camera to it; or close it.
 pub toggled_open : Atlas -> String -> Atlas
@@ -428,7 +432,7 @@ test "opening a session grows its card into its chat and flies the camera to it"
   assert! \-> after.h > before.h * 3.0
   assert! \-> o.camera.zoom >= 1.0
   assert_eq! \-> o.selected \-> Some ("agent:s2".to_string ())
-  assert! \-> (zoom_label (&o)).ends_with "glance"
+  assert! \-> (zoom_label (&o)).ends_with "open"
   closed = toggled_open o ("agent:s2".to_string ())
   assert_eq! \-> closed.layout.bodies["agent:s2"].h \-> before.h
 

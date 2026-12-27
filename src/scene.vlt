@@ -85,7 +85,7 @@ detail_name d =
   | _           = "deep"
 
 -- A card's own level: an opened card shows its chat from glance on.
-card_detail : Detail -> bool -> Detail
+pub card_detail : Detail -> bool -> Detail
 card_detail d opened =
   | opened && d == Glance = Open
   | opened                = d
