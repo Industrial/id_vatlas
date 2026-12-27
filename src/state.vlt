@@ -7,7 +7,9 @@
 import std::collections::BTreeSet
 
 import crate::layout::{Layout, laid_out}
-import crate::lens::{Lens, View, view_of, waiting_count}
+import crate::lens::{Lens, View, view_with, waiting_count}
+import crate::query::Saved
+import crate::nav::{Place, minimap_jump, visited}
 import crate::model::{Delta, Graph, Node, apply_all, empty}
 import crate::actions::Action
 import crate::chat::{Chat, mentioned, scrolled, toggled_thought, wanted}
@@ -42,6 +44,15 @@ pub data Atlas
   pub grabbed  (Option String)
   -- The open sessions' chats: fetched texts, partial text, folds, scroll.
   pub chat     Chat
+  -- The person's saved lenses (Datalog).
+  pub saved    (Vec Saved)
+  -- Where the person was (camera and selection), and where Back left.
+  pub back     (Vec Place)
+  pub forward  (Vec Place)
+  -- The jump palette's query while it is open (⌘K).
+  pub palette  (Option String)
+  -- A lens being written: `Name = rules`.
+  pub draft    String
 
 pub atlas : i64 -> i64 -> f64 -> f64 -> Atlas
 atlas start latest width height = Atlas {
@@ -63,6 +74,11 @@ atlas start latest width height = Atlas {
   drag = None,
   grabbed = None,
   chat = Chat::default (),
+  saved = Vec::new (),
+  back = Vec::new (),
+  forward = Vec::new (),
+  palette = None,
+  draft = String::new (),
 }
 
 -- The graph on screen: the past while rewound, else the live one.
@@ -73,7 +89,7 @@ shown a =
   | _              = &a.graph
 
 pub view : &Atlas -> View
-view a = view_of (shown a) a.lens (&a.expanded)
+view a = view_with (shown a) a.lens (&a.expanded) (&a.saved)
 
 -- The layout brought up to date with what is shown, and the camera refitted
 -- while it follows.
@@ -124,7 +140,7 @@ chose_lens a l = relaid $ Atlas {
 pub clicked : Atlas -> f64 -> f64 -> Atlas
 clicked a x y =
   hot = hot_under (&a) x y
-  | hot is Some h = hotted a (&h)
+  | hot is Some h = hotted a (&h) x y
   | _             = picked a x y
 
 -- A click on a box: select it, or open the selected session.
@@ -134,6 +150,10 @@ picked a x y =
   again = hit.is_some () && hit == a.selected
   card = (hit.as_ref ().and_then (\id -> a.layout.bodies.get (id.as_str ()))).is_some_and (\b -> b.role == crate::layout::Role::Card)
   | again && card && hit is Some id = toggled_open a id
+  | hit.is_some () && hit != a.selected = Atlas {
+    selected = hit,
+    ...visited a
+  }
   | _ = Atlas {
     selected = hit,
     ...a
@@ -155,8 +175,9 @@ hot_hit m px py =
 -- A hotspot's change to the window (a thought unfolded, a thread
 -- scrolled); the ones that are commands (`hot_command`) or the clipboard
 -- are the shell's, and leave the state as it is.
-pub hotted : Atlas -> &str -> Atlas
-hotted a h =
+pub hotted : Atlas -> &str -> f64 -> f64 -> Atlas
+hotted a h x y =
+  | h == "minimap" = minimap_jump a x y
   | (h.strip_prefix "think:") is Some id = Atlas {
     chat = toggled_thought (a.chat.clone ()) (id.to_string ()),
     ...a
@@ -355,7 +376,10 @@ zoom_label a =
 
 -- Open a session in place (its chat), and fly the camera to it; or close it.
 pub toggled_open : Atlas -> String -> Atlas
-toggled_open a id =
+toggled_open a id = opened_in (visited a) id
+
+opened_in : Atlas -> String -> Atlas
+opened_in a id =
   mut op = a.opened.clone ()
   | op.contains (&id) =
     op.remove (&id)

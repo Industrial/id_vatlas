@@ -48,7 +48,7 @@ wiring_for o =
   | vpilot_socket o is Some socket = Ok $ vpilot_wiring o socket
   | _                  =
     src = demo_source ()
-    initial = chose_lens (atlas (crate::demo::t0 ()) (crate::demo::now ()) 860.0 700.0) o.lens
+    initial = begun o (crate::demo::t0 ()) (crate::demo::now ()) 860.0 700.0
     Ok $ Wiring {
       source = SourceTool $ Arc::new $ src.clone (),
       commands = CommandsTool $ Arc::new $ ScriptedCommands {
@@ -70,7 +70,7 @@ graph_wiring o endpoint token =
     ...graph_source (endpoint.clone ()) token
   }
   now = now_ms ()
-  initial = with_status (chose_lens (atlas (now - 60000) now 860.0 700.0) o.lens) "graph {endpoint}"
+  initial = with_status (begun o (now - 60000) now 860.0 700.0) "graph {endpoint}"
   Wiring {
     source = SourceTool $ Arc::new $ src.clone (),
     commands = CommandsTool $ Arc::new $ GraphCommands {
@@ -94,7 +94,7 @@ graph_snapshot o endpoint token width height =
   }
   g = (((crate::graph::graph_at (src.clone ()) i64::MAX).block_on ()).into_result ()).map_err (\e -> "{endpoint}: {e:?}")
   now = now_ms ()
-  base = chose_lens (atlas (now - 60000) now width height) o.lens
+  base = begun o (now - 60000) now width height
   a0 = received base (facts_of (&g?) now)
   socket = ((o.vpilot.clone ()).or (default_socket ())).unwrap_or_default ()
   a1 =
@@ -130,7 +130,7 @@ vpilot_wiring : &Options -> String -> Wiring
 vpilot_wiring o socket =
   src = vpilot_source (socket.clone ())
   now = now_ms ()
-  initial = with_status (chose_lens (atlas (now - 60000) now 860.0 700.0) o.lens) "vpilot {socket}"
+  initial = with_status (begun o (now - 60000) now 860.0 700.0) "vpilot {socket}"
   Wiring {
     source = SourceTool $ Arc::new $ src.clone (),
     commands = CommandsTool $ Arc::new $ VpilotCommands {
@@ -148,7 +148,7 @@ vpilot_snapshot o socket width height =
   src = vpilot_source (socket.clone ())
   (polled (src.clone ())).block_on ()
   now = now_ms ()
-  base = chose_lens (atlas (now - 60000) now width height) o.lens
+  base = begun o (now - 60000) now width height
   a0 = received base (log_of (&src.store))
   a1 =
     | o.select.clone () is Some id = select a0 id
@@ -163,6 +163,25 @@ vpilot_snapshot o socket width height =
     shared = Arc::new $ Mutex::new $ Shared::default (),
     live = false,
   }
+
+-- The saved lenses' file: `$XDG_CONFIG_HOME/atlas/lenses` (or ~/.config).
+pub lenses_file : Option String
+lenses_file =
+  base = ((std::env::var "XDG_CONFIG_HOME").ok ()).or (((std::env::var "HOME").ok ()).map (\h -> "{h}/.config"))
+  base.map (\b -> "{b}/atlas/lenses")
+
+-- The saved lenses, read once at start (none when there is no file).
+pub saved_lenses : Vec crate::query::Saved
+saved_lenses = (((lenses_file ()).and_then (\f -> (std::fs::read_to_string f).ok ())).map (\t -> crate::query::saved_in (&t))).unwrap_or_default ()
+
+-- A fresh state with the saved lenses, and the lens `--lens` named.
+begun : &Options -> i64 -> i64 -> f64 -> f64 -> Atlas
+begun o start latest width height =
+  a = crate::nav::with_saved (atlas start latest width height) (saved_lenses ())
+  named = (o.lens_name.as_ref ()).and_then (\n -> crate::nav::lens_called (&a) n)
+  | named is Some l = chose_lens a l
+  | (o.lens_name).is_some () = with_status (chose_lens a o.lens) "no lens {(o.lens_name.clone ()).unwrap_or_default ()}"
+  | _ = chose_lens a o.lens
 
 -- Open the window (returns when it closes): on the CPU (softbuffer, no GPU
 -- device) unless `--gpu`.
@@ -255,7 +274,29 @@ resolved a id =
 -- The sessions `--open` names opened, and the camera at `--zoom`, centred on
 -- the first opened (else the selected) node.
 framed : &Options -> Atlas -> Atlas
-framed o a =
+framed o a = extras o (camera_for o (lensed o a))
+
+-- The saved lenses (a screenshot's state starts without them) and the one
+-- `--lens NAME` chose.
+lensed : &Options -> Atlas -> Atlas
+lensed o a =
+  have =
+    | a.saved.is_empty () = crate::nav::with_saved a (saved_lenses ())
+    | _                   = a
+  named = (o.lens_name.as_ref ()).and_then (\n -> crate::nav::lens_called (&have) n)
+  | named is Some l = chose_lens have l
+  | _               = have
+
+-- The jump palette and the marked set `--search` and `--mark` ask for.
+extras : &Options -> Atlas -> Atlas
+extras o a =
+  marks = (o.mark.iter ().map (\id -> resolved (&a) id)).collect () : Vec String
+  marked = marks.iter ().fold a (\acc id -> crate::nav::toggled_mark acc (id.clone ()))
+  | o.search.clone () is Some q = crate::nav::with_query marked q
+  | _                  = marked
+
+camera_for : &Options -> Atlas -> Atlas
+camera_for o a =
   ids = (o.open.iter ().map (\id -> resolved (&a) id)).collect () : Vec String
   opened = ids.iter ().fold a (\acc id -> crate::state::toggled_open acc (id.clone ()))
   focus = (ids.first ().cloned ()).or (opened.selected.clone ())

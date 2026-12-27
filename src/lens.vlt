@@ -9,6 +9,7 @@
 import std::collections::BTreeSet
 
 import crate::model::{Graph, Kind, Node, neighbours, state_of}
+import crate::query::{Saved, parsed, shown_by}
 import crate::model::Kind::{Agent, Host, Issue, PermissionRequest, PullRequest, Slot, Task}
 
 @derive Debug Clone Copy PartialEq Eq PartialOrd Ord Hash
@@ -17,6 +18,8 @@ pub data Lens
   | Fleet
   | ByTicket
   | Everything
+  -- A saved lens (Datalog, `query.vlt`), by its place in the saved list.
+  | Custom u32
 
 -- The lenses, in the order the left pane lists them.
 pub lenses : Vec Lens
@@ -28,6 +31,7 @@ lens_name l =
   | l is Fleet       = "Fleet"
   | l is ByTicket    = "By ticket"
   | l is Everything  = "Everything (no filter)"
+  | _                = "Saved lens"
 
 -- The lens's query, as the store would be asked it (the status line shows it).
 pub lens_query : Lens -> &'static str
@@ -36,6 +40,7 @@ lens_query l =
   | l is Fleet       = "fleet: Host, Slot, Agent"
   | l is ByTicket    = "by-ticket: Task, Issue, PullRequest, Agent"
   | l is Everything  = "everything"
+  | _                = "datalog"
 
 -- What is shown: node ids and edge ids.
 @derive Debug Clone PartialEq Eq Default
@@ -68,6 +73,16 @@ picked g l =
   | l is Fleet       = ids_of g (&[Host, Slot, Agent])
   | l is ByTicket    = ids_of g (&[Task, Issue, PullRequest, Agent])
   | l is Everything  = g.nodes.keys ().cloned ().collect ()
+  | _                = BTreeSet::new ()
+
+-- The nodes a lens picks, saved lenses among them: what its rules show, and
+-- the hosts and slots they sit in.
+pub picked_with : &Graph -> Lens -> &[Saved] -> BTreeSet String
+picked_with g l saved =
+  | l is Custom i && saved.get (i as usize) is Some s =
+    rules = (parsed (&s.query)).unwrap_or_default ()
+    ((shown_by g (&rules)).union (&ids_of g (&[Host, Slot]))).cloned ().collect ()
+  | _ = picked g l
 
 waiting_ids : &Graph -> BTreeSet String
 waiting_ids g = ((g.nodes.values ().filter (\n -> needs_me n)).map (\n -> n.id.clone ())).collect ()
@@ -77,8 +92,12 @@ ids_of g kinds = ((g.nodes.values ().filter (\n -> kinds.contains (&n.kind))).ma
 
 -- The view of a graph through a lens, with the expanded nodes' neighbours.
 pub view_of : &Graph -> Lens -> &BTreeSet String -> View
-view_of g l expanded =
-  base = picked g l
+view_of g l expanded = view_with g l expanded (&[])
+
+-- The view through a lens that may be a saved one.
+pub view_with : &Graph -> Lens -> &BTreeSet String -> &[Saved] -> View
+view_with g l expanded saved =
+  base = picked_with g l saved
   extra = ((expanded.iter ().filter (\id -> g.nodes.contains_key (id.as_str ()))).flat_map (\id -> grown g ([id.clone ()].into_iter ().collect ()))).collect () : BTreeSet String
   nodes = (base.union (&extra)).cloned ().collect () : BTreeSet String
   edges = ((g.edges.values ().filter (\e -> nodes.contains (&e.from) && nodes.contains (&e.to))).map (\e -> e.id.clone ())).collect ()
@@ -130,3 +149,15 @@ test "an expanded node that is gone expands nothing"
 test "everything is every node"
   g = fleet ()
   assert_eq! \-> (view_of (&g) Everything (&BTreeSet::new ())).nodes.len () \-> g.nodes.len ()
+
+test "a saved lens shows what its rules show, in their hosts and slots"
+  g = fleet ()
+  saved = [Saved {
+    name = "prs".to_string (),
+    query = "show(P) :- kind(P, \"PullRequest\").".to_string (),
+  }].to_vec ()
+  v = view_with (&g) (Custom 0) (&BTreeSet::new ()) (&saved)
+  assert! \-> v.nodes.contains ("pr:953")
+  assert! \-> v.nodes.contains ("host:muninn")
+  assert! \-> !(v.nodes.contains ("agent:7c5d"))
+  assert! \-> (view_with (&g) (Custom 3) (&BTreeSet::new ()) (&saved)).nodes.is_empty ()

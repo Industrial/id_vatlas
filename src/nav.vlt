@@ -1,0 +1,418 @@
+-- Getting around: Back and Forward over the places the person went (a
+-- selection and its camera), breadcrumbs from the selection up to its host,
+-- the jump palette (⌘K) over every node and message, marked sets with their
+-- batch commands, the minimap, and what newly needs the person (a desktop
+-- notification that flies the camera to it). Pure, over `Atlas`.
+
+import std::collections::BTreeSet
+
+import crate::actions::{Action, actions_for}
+import crate::chat::text_of
+import crate::lens::{Lens, needs_me}
+import crate::layout::{Layout, Role}
+import crate::model::{Graph, Node, kind_name, node_prop}
+import crate::query::{Saved, parsed}
+import crate::state::{Atlas, relaid, shown}
+import crate::view::{Camera, centred_on}
+
+-- A place: where the camera was and what was selected.
+@derive Debug Clone PartialEq
+pub data Place
+  pub camera   Camera
+  pub selected (Option String)
+
+-- How many places Back remembers.
+pub history_len : usize
+history_len = 64
+
+pub place_of : &Atlas -> Place
+place_of a = Place {
+  camera = a.camera,
+  selected = a.selected.clone (),
+}
+
+-- Remember where the person is before going somewhere else.
+pub visited : Atlas -> Atlas
+visited a =
+  here = place_of (&a)
+  | a.back.last () == Some (&here) = a
+  | _ =
+    mut back = a.back.clone ()
+    back.push here
+    keep = (back.len ()).saturating_sub history_len
+    Atlas {
+      back = back.split_off keep,
+      forward = Vec::new (),
+      ...a
+    }
+
+pub went_back : Atlas -> Atlas
+went_back a =
+  mut back = a.back.clone ()
+  | back.pop () is Some p =
+    mut forward = a.forward.clone ()
+    forward.push (place_of (&a))
+    at a p back forward
+  | _ = a
+
+pub went_forward : Atlas -> Atlas
+went_forward a =
+  mut forward = a.forward.clone ()
+  | forward.pop () is Some p =
+    mut back = a.back.clone ()
+    back.push (place_of (&a))
+    at a p back forward
+  | _ = a
+
+at : Atlas -> Place -> Vec Place -> Vec Place -> Atlas
+at a p back forward = Atlas {
+  camera = p.camera,
+  selected = p.selected,
+  back,
+  forward,
+  follow = false,
+  ...a
+}
+
+-- The box a node is drawn in: its own, or its card's (content).
+pub box_of : &Layout -> &str -> Option String
+box_of l id =
+  | l.bodies.contains_key (id) = Some (id.to_string ())
+  | _                          = (l.owner.get (id)).cloned ()
+
+-- The selection's breadcrumbs, from its host's region down: (id, label).
+pub crumbs : &Atlas -> Vec (String, String)
+crumbs a =
+  start = (a.selected.as_ref ()).and_then (\id -> box_of (&a.layout) id)
+  mut chain = (start.map (\id -> up_from (&a.layout) (&id) 8)).unwrap_or_default ()
+  chain.reverse ()
+  ((chain.iter ()).map (\id -> (id.clone (), crumb_label a id))).collect ()
+
+up_from : &Layout -> &String -> u32 -> Vec String
+up_from l id depth =
+  parent = (((l.bodies.get (id.as_str ())).and_then (\b -> b.parent.clone ())).filter (\_ -> depth > 0))
+  mut above = (parent.map (\p -> up_from l (&p) (depth - 1))).unwrap_or_default ()
+  above.insert 0 (id.clone ())
+  above
+
+crumb_label : &Atlas -> &String -> String
+crumb_label a id =
+  node = (shown a).nodes.get (id.as_str ())
+  | node is Some n = n.label.clone ()
+  | _ = (((a.layout.bodies.get (id.as_str ())).map (\b -> b.label.clone ())).filter (\l -> !l.is_empty ())).unwrap_or (id.clone ())
+
+-- Fly to a node: remember where the person was, select it, open its
+-- session when it is part of one (a message, a tool call), centre on it.
+pub flown_to : Atlas -> String -> Atlas
+flown_to a id =
+  card = box_of (&a.layout) (&id)
+  owned = card.as_ref ().is_some_and (\c -> c != &id)
+  session = (card.clone ()).filter (\c -> owned && ((shown (&a)).nodes.get (c.as_str ())).is_some_and (\n -> n.kind == crate::model::Kind::Agent))
+  b = visited a
+  opened =
+    | session is Some s && !b.opened.contains (&s) =
+      mut op = b.opened.clone ()
+      op.insert (s.clone ())
+      relaid $ Atlas {
+        opened = op,
+        ...b
+      }
+    | _ = b
+  target = (card.clone ()).unwrap_or (id.clone ())
+  Atlas {
+    camera = centred_on opened.camera (&opened.layout) (&target) (opened.camera.zoom.max 1.0),
+    selected = Some id,
+    follow = false,
+    palette = None,
+    ...opened
+  }
+
+-- The jump palette: open, its query, closed.
+pub opened_palette : Atlas -> Atlas
+opened_palette a = Atlas {
+  palette = Some ((a.palette.clone ()).unwrap_or_default ()),
+  ...a
+}
+
+pub with_query : Atlas -> String -> Atlas
+with_query a q = Atlas {
+  palette = Some q,
+  ...a
+}
+
+pub closed_palette : Atlas -> Atlas
+closed_palette a = Atlas {
+  palette = None,
+  ...a
+}
+
+-- A palette result: the node, what kind it is, its label and the line the
+-- query matched in.
+@derive Debug Clone PartialEq
+pub data Hit
+  pub id      String
+  pub kind    String
+  pub label   String
+  pub snippet String
+
+-- Every node whose label or text holds all the query's words (any case):
+-- sessions first, then the rest, at most `max`.
+pub search : &Graph -> &crate::chat::Chat -> &str -> usize -> Vec Hit
+search g chat q max =
+  words = (((q.to_lowercase ()).split_whitespace ()).map (\w -> w.to_string ())).collect () : Vec String
+  mut hits = (((g.nodes.values ()).filter_map (\n -> hit_of n chat (&words))).collect ()) : Vec Hit
+  hits.sort_by_key (\h -> (h.kind != "Agent", h.kind.clone (), h.label.clone ()))
+  | words.is_empty () = Vec::new ()
+  | _                 = (hits.into_iter ().take max).collect ()
+
+hit_of : &Node -> &crate::chat::Chat -> &[String] -> Option Hit
+hit_of n chat words =
+  texts = (["text", "prompt", "reply", "title", "path", "description", "what", "command"].iter ()).filter_map (\k -> text_of n k chat)
+  all = ((([n.label.clone ()].into_iter ()).chain texts).collect ()) : Vec String
+  hay = (all.join "\n").to_lowercase ()
+  first = ((words.first ()).cloned ()).unwrap_or_default ()
+  line = (((all.iter ()).find (\t -> t.to_lowercase ().contains (first.as_str ()))).cloned ()).unwrap_or_default ()
+  | words.iter ().all (\w -> hay.contains (w.as_str ())) = Some $ Hit {
+    id = n.id.clone (),
+    kind = kind_name (&n.kind),
+    label = n.label.clone (),
+    snippet = snippet_of (&line) (&first),
+  }
+  | _ = None
+
+-- The part of a text around a word, on one line.
+pub snippet_of : &str -> &str -> String
+snippet_of text word =
+  flat = (text.split_whitespace ()).collect () : Vec (&str)
+  one = flat.join " "
+  lower = one.to_lowercase ()
+  chars = (one.chars ()).collect () : Vec char
+  pos = ((lower.split_once word).map (\p -> p.0.chars ().count ())).unwrap_or 0
+  from = pos.saturating_sub 40
+  to = (pos + 80).min (chars.len ())
+  body = (((chars.iter ()).skip from).take (to - from)).collect () : String
+  lead =
+    | from > 0 = "…"
+    | _        = ""
+  tail =
+    | to < chars.len () = "…"
+    | _                 = ""
+  "{lead}{body}{tail}"
+
+-- Marked nodes: a set the person builds (shift-click) to act on at once.
+pub toggled_mark : Atlas -> String -> Atlas
+toggled_mark a id =
+  mut chat = a.chat.clone ()
+  | chat.marked.contains (&id) =
+    chat.marked.remove (&id)
+  | _ =
+    chat.marked.insert id
+  Atlas {
+    chat,
+    ...a
+  }
+
+pub cleared_marks : Atlas -> Atlas
+cleared_marks a =
+  mut chat = a.chat.clone ()
+  chat.marked.clear ()
+  Atlas {
+    chat,
+    ...a
+  }
+
+-- The commands a marked set offers: each one some marked node offers.
+pub batch_actions : &Atlas -> Vec Action
+batch_actions a =
+  offered = ((marked_nodes a).iter ().flat_map (\n -> actions_for n)).collect () : BTreeSet Action
+  (([Action::SendPrompt, Action::Allow, Action::Deny, Action::Interrupt, Action::Stop].into_iter ()).filter (\x -> offered.contains (x))).collect ()
+
+-- The marked nodes that offer a command.
+pub batch_targets : &Atlas -> Action -> Vec Node
+batch_targets a act = ((marked_nodes a).into_iter ().filter (\n -> (actions_for (&n)).contains (&act))).collect ()
+
+marked_nodes : &Atlas -> Vec Node
+marked_nodes a = ((a.chat.marked.iter ()).filter_map (\id -> ((shown a).nodes.get (id.as_str ())).cloned ())).collect ()
+
+-- The minimap's frame on the canvas: its box (x, y, w, h), the world box it
+-- shows (x, y) and its scale.
+pub minimap_frame : &Layout -> &Camera -> Option (f64, f64, f64, f64, f64, f64, f64)
+minimap_frame l c =
+  regions = ((l.bodies.values ()).filter (\b -> b.role == Role::Region)).collect () : Vec (&crate::layout::Body)
+  minx = (regions.iter ().map (\b -> b.x)).fold f64::MAX (\m v -> m.min v)
+  miny = (regions.iter ().map (\b -> b.y)).fold f64::MAX (\m v -> m.min v)
+  maxx = (regions.iter ().map (\b -> b.x + b.w)).fold f64::MIN (\m v -> m.max v)
+  maxy = (regions.iter ().map (\b -> b.y + b.h)).fold f64::MIN (\m v -> m.max v)
+  bw = 180.0
+  bh = 120.0
+  scale = ((bw - 12.0) / ((maxx - minx).max 1.0)).min ((bh - 12.0) / ((maxy - miny).max 1.0))
+  w = (maxx - minx) * scale + 12.0
+  h = (maxy - miny) * scale + 12.0
+  | regions.is_empty () || c.width < 400.0 = None
+  | _ = Some ((c.width - w - 12.0, c.height - h - 12.0, w, h, minx, miny, scale))
+
+-- A click on the minimap centres the camera on that point of the world.
+pub minimap_jump : Atlas -> f64 -> f64 -> Atlas
+minimap_jump a x y =
+  | minimap_frame (&a.layout) (&a.camera) is Some f =
+    wx = f.4 + (x - f.0 - 6.0) / f.6
+    wy = f.5 + (y - f.1 - 6.0) / f.6
+    z = a.camera.zoom
+    b = visited a
+    Atlas {
+      camera = Camera {
+        x = wx - b.camera.width / (2.0 * z),
+        y = wy - b.camera.height / (2.0 * z),
+        ...b.camera
+      },
+      follow = false,
+      ...b
+    }
+  | _ = a
+
+-- What needs the person now that did not before (a request, a session
+-- waiting for a prompt): the desktop notifies these.
+pub newly_needing : &Graph -> &Graph -> Vec Node
+newly_needing before after =
+  was = ((before.nodes.values ()).filter (\n -> needs_me n)).map (\n -> n.id.clone ())
+  old = was.collect () : BTreeSet String
+  | before.nodes.is_empty () = Vec::new ()
+  | _ = (((after.nodes.values ()).filter (\n -> needs_me n && !old.contains (&n.id))).cloned ()).collect ()
+
+-- A notification's text: what needs the person.
+pub notice_of : &Node -> (String, String)
+notice_of n =
+  | n.kind == crate::model::Kind::PermissionRequest =
+    tool = (node_prop n "tool").unwrap_or ("A tool".to_string ())
+    what = ((node_prop n "what").or (node_prop n "command")).unwrap_or (n.label.clone ())
+    ("{tool} wants to run".to_string (), what)
+  | _ = ("{n.label} waits for a prompt".to_string (), (node_prop n "title").unwrap_or_default ())
+
+-- Saved lenses: a draft `Name = rules` added, or why not.
+pub with_draft : Atlas -> String -> Atlas
+with_draft a text = Atlas {
+  draft = text,
+  ...a
+}
+
+pub saved_draft : &Atlas -> Result Saved String
+saved_draft a =
+  kv = a.draft.split_once '='
+  | kv is Some (name, query) && !name.trim ().is_empty () =
+    q = query.trim ()
+    (parsed q).map (\_ -> Saved {
+      name = name.trim ().to_string (),
+      query = q.to_string (),
+    })
+  | _ = Err "write it as: Name = show(X) :- …".to_string ()
+
+-- The saved lenses loaded (or one more saved), and the lens list's entries
+-- for them.
+pub with_saved : Atlas -> Vec Saved -> Atlas
+with_saved a saved = relaid $ Atlas {
+  saved,
+  ...a
+}
+
+pub added_lens : Atlas -> Saved -> Atlas
+added_lens a s =
+  mut saved = a.saved.clone ()
+  saved.push s
+  n = (saved.len () - 1) as u32
+  relaid $ Atlas {
+    saved,
+    lens = Lens::Custom n,
+    draft = String::new (),
+    follow = true,
+    ...a
+  }
+
+-- A lens by name: a built-in one, else a saved one.
+pub lens_called : &Atlas -> &str -> Option Lens
+lens_called a name =
+  built = crate::cli::lens_named name
+  at = (a.saved.iter ()).position (\s -> s.name == name)
+  | built is Ok l = Some l
+  | _             = at.map (\i -> Lens::Custom (i as u32))
+
+-- A lens's name, saved ones by theirs.
+pub lens_title : &Atlas -> Lens -> String
+lens_title a l =
+  | l is Lens::Custom i && a.saved.get (i as usize) is Some s = s.name.clone ()
+  | _ = (crate::lens::lens_name l).to_string ()
+
+pub lens_text : &Atlas -> Lens -> String
+lens_text a l =
+  | l is Lens::Custom i && a.saved.get (i as usize) is Some s = s.query.clone ()
+  | _ = (crate::lens::lens_query l).to_string ()
+
+@cfg test
+import crate::state::{atlas, received, select, toggled_open}
+
+@cfg test
+demo : Atlas
+demo = received (atlas (crate::demo::t0 ()) (crate::demo::now ()) 900.0 600.0) (crate::demo::history ())
+
+test "back and forward walk the places the person went"
+  a = demo ()
+  b = toggled_open (a.clone ()) ("agent:s2".to_string ())
+  assert_eq! \-> b.back.len () \-> 1
+  back = went_back (b.clone ())
+  assert_eq! \-> back.camera \-> a.camera
+  assert_eq! \-> back.selected \-> a.selected
+  fwd = went_forward back
+  assert_eq! \-> fwd.camera \-> b.camera
+  assert_eq! \-> fwd.selected \-> Some ("agent:s2".to_string ())
+  assert_eq! \-> (went_back (demo ())).camera \-> a.camera
+
+test "breadcrumbs run from the host down to the selection"
+  a = select (demo ()) ("perm:s2/2".to_string ())
+  cs = ((crumbs (&a)).iter ().map (\c -> c.0.clone ())).collect () : Vec String
+  assert_eq! \-> cs.first () \-> Some (&"host:drakkar".to_string ())
+  assert_eq! \-> cs.last () \-> Some (&"agent:s2".to_string ())
+
+test "the palette finds messages by their words and flies to their session, opened"
+  a = demo ()
+  hits = search (&a.graph) (&a.chat) "expired login" 10
+  assert! \-> hits.iter ().any (\h -> h.id == "msg:s2/2")
+  assert! \-> (search (&a.graph) (&a.chat) "" 10).is_empty ()
+  there = flown_to a ("msg:s2/2".to_string ())
+  assert! \-> there.opened.contains ("agent:s2")
+  assert_eq! \-> there.selected \-> Some ("msg:s2/2".to_string ())
+  assert_eq! \-> there.back.len () \-> 1
+  assert_eq! \-> snippet_of "one two three" "two" \-> "one two three"
+
+test "a marked set offers each command some marked node offers, and acts on those"
+  a = toggled_mark (toggled_mark (demo ()) ("perm:s2/2".to_string ())) ("agent:s1".to_string ())
+  acts = batch_actions (&a)
+  assert! \-> acts.contains (&Action::Allow)
+  assert! \-> acts.contains (&Action::Stop)
+  assert_eq! \-> (batch_targets (&a) Action::Allow).len () \-> 1
+  assert! \-> (cleared_marks a).chat.marked.is_empty ()
+
+test "the minimap's click centres the camera on that point"
+  a = demo ()
+  f = (minimap_frame (&a.layout) (&a.camera)).expect "a minimap"
+  b = minimap_jump (a.clone ()) (f.0 + f.2 / 2.0) (f.1 + f.3 / 2.0)
+  assert! \-> !b.follow
+  assert! \-> b.camera != a.camera
+  assert_eq! \-> b.back.len () \-> 1
+
+test "only what newly needs the person is notified"
+  before = crate::model::as_of (&crate::demo::history ()) (crate::demo::at 60 0)
+  after = crate::model::as_of (&crate::demo::history ()) (crate::demo::now ())
+  fresh = newly_needing (&before) (&after)
+  assert! \-> fresh.iter ().any (\n -> n.id == "perm:s2/2")
+  assert! \-> (newly_needing (&crate::model::empty ()) (&after)).is_empty ()
+  assert! \-> !(notice_of (&fresh[0])).0.is_empty ()
+
+test "a lens drafted as Name = rules is saved and chosen"
+  a = with_draft (demo ()) ("Files = show(F) :- kind(F, \"File\").".to_string ())
+  s = (saved_draft (&a)).expect "a lens"
+  b = added_lens a s
+  assert_eq! \-> b.lens \-> Lens::Custom 0
+  assert_eq! \-> lens_title (&b) b.lens \-> "Files"
+  assert! \-> b.layout.bodies.contains_key ("file:src/credential.vlt")
+  assert! \-> !b.layout.bodies.contains_key ("agent:s1")
+  assert_eq! \-> lens_called (&b) "Files" \-> Some (Lens::Custom 0)
+  assert! \-> (saved_draft (&with_draft (demo ()) ("nope".to_string ()))).is_err ()

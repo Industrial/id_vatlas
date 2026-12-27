@@ -1,0 +1,208 @@
+-- Saved lenses: Datalog over the graph Atlas shows. A lens is rules; the
+-- nodes it shows are the first argument of `show`. The facts are
+--
+--   kind(N, K)      a node and its kind ("Agent", "Message" …)
+--   prop(N, P, V)   a node's property ("label" is its label)
+--   edge(A, P, B)   an edge from A to B
+--
+-- and every rule's head is a fact later rules can use (no recursion: rules
+-- run in order; a rule ends with `).`). Variables start with a capital letter or `?`; constants are
+-- "quoted" (no commas or brackets inside) or bare words. `_` matches anything.
+--
+--   show(S) :- kind(S, "Agent"), prop(S, "state", "waiting").
+--   busy(S) :- edge(S, "working_on", T).  show(F) :- busy(S), edge(S, P, F).
+
+import std::collections::{BTreeMap, BTreeSet}
+
+import crate::model::{Graph, kind_name}
+
+-- A lens the person saved: its name and its rules.
+@derive Debug Clone PartialEq Eq
+pub data Saved
+  pub name  String
+  pub query String
+
+@derive Debug Clone PartialEq Eq
+pub data Term
+  = Var String
+  | Val String
+
+@derive Debug Clone PartialEq Eq
+pub data Atom
+  pub pred String
+  pub args (Vec Term)
+
+@derive Debug Clone PartialEq Eq
+pub data Rule
+  pub head Atom
+  pub body (Vec Atom)
+
+type Binding = BTreeMap String String
+type Facts = BTreeMap String (Vec (Vec String))
+
+-- The rules of a query, or what is wrong with it.
+pub parsed : &str -> Result (Vec Rule) String
+parsed text =
+  rules = ((text.split ").").map (\r -> (r.trim ()).trim_end_matches '.')).filter (\r -> !r.is_empty ())
+  out = (rules.map (\r -> rule_of (&closed_atom r))).collect () : Result (Vec Rule) String
+  | out.as_ref ().is_ok_and (\rs -> !rs.iter ().any (\r -> r.head.pred == "show")) = Err "no show(…) rule".to_string ()
+  | _ = out
+
+rule_of : &str -> Result Rule String
+rule_of text =
+  parts = (text.split_once ":-").unwrap_or ((text, ""))
+  head = atom_of (parts.0.trim ())
+  body = ((split_atoms (parts.1)).iter ().map (\a -> atom_of a)).collect () : Result (Vec Atom) String
+  | head is Err e = Err e
+  | body is Err e = Err e
+  | _ = Ok $ Rule {
+    head = head.unwrap_or_else (\_ -> empty_atom ()),
+    body = body.unwrap_or_default (),
+  }
+
+empty_atom : Atom
+empty_atom = Atom {
+  pred = String::new (),
+  args = Vec::new (),
+}
+
+-- `a(X, "y"), b(Y)` into its atoms (commas inside brackets stay).
+split_atoms : &str -> Vec String
+split_atoms text =
+  pieces = (text.split "),").map (\p -> p.trim ())
+  ((pieces.filter (\p -> !p.is_empty ())).map (\p -> closed_atom p)).collect ()
+
+closed_atom : &str -> String
+closed_atom p =
+  | p.ends_with ")" = p.to_string ()
+  | _               = "{p})"
+
+atom_of : &str -> Result Atom String
+atom_of text =
+  open = text.split_once '('
+  | open is Some (name, rest) && rest.ends_with ')' && !name.trim ().is_empty () =
+    inner = (rest.strip_suffix ')').unwrap_or rest
+    args = (((inner.split ',').map (\a -> a.trim ())).filter (\a -> !a.is_empty ())).map (\a -> term_of a)
+    Ok $ Atom {
+      pred = name.trim ().to_string (),
+      args = args.collect (),
+    }
+  | _ = Err "not an atom: {text}"
+
+term_of : &str -> Term
+term_of a =
+  first = (a.chars ().next ()).unwrap_or ' '
+  | first == '?' || first.is_uppercase () || a == "_" = Term::Var (a.to_string ())
+  | _ = Term::Val ((a.trim_matches '"').to_string ())
+
+-- The base facts of a graph.
+pub facts_of : &Graph -> Facts
+facts_of g =
+  kinds = (g.nodes.values ().map (\n -> [n.id.clone (), kind_name (&n.kind)].to_vec ())).collect () : Vec (Vec String)
+  props = (g.nodes.values ().flat_map (\n -> ((n.props.iter ().map (\p -> [n.id.clone (), p.0.clone (), p.1.clone ()].to_vec ())).chain ([[n.id.clone (), "label".to_string (), n.label.clone ()].to_vec ()])).collect () : Vec (Vec String))).collect () : Vec (Vec String)
+  edges = (g.edges.values ().map (\e -> [e.from.clone (), e.pred.clone (), e.to.clone ()].to_vec ())).collect () : Vec (Vec String)
+  mut f = BTreeMap::new ()
+  f.insert ("kind".to_string ()) kinds
+  f.insert ("prop".to_string ()) props
+  f.insert ("edge".to_string ()) edges
+  f
+
+-- The node ids a query shows (`show`'s first argument), its rules run in
+-- order over the graph's facts.
+pub shown_by : &Graph -> &[Rule] -> BTreeSet String
+shown_by g rules =
+  facts = rules.iter ().fold (facts_of g) (\f r -> derived f r)
+  ((((facts.get ("show")).cloned ()).unwrap_or_default ()).into_iter ().filter_map (\t -> t.first ().cloned ())).collect ()
+
+-- The facts with one rule's conclusions added.
+derived : Facts -> &Rule -> Facts
+derived facts r =
+  start = [Binding::new ()].to_vec ()
+  found = r.body.iter ().fold start (\bs a -> joined (&facts) bs a)
+  heads = ((found.iter ()).filter_map (\b -> grounded (&r.head) b)).collect () : Vec (Vec String)
+  mut out = facts
+  mut have = ((out.get (&r.head.pred)).cloned ()).unwrap_or_default ()
+  have.extend heads
+  have.sort ()
+  have.dedup ()
+  out.insert (r.head.pred.clone ()) have
+  out
+
+-- Every way each binding extends to match an atom.
+joined : &Facts -> Vec Binding -> &Atom -> Vec Binding
+joined facts bs a =
+  tuples = ((facts.get (&a.pred)).cloned ()).unwrap_or_default ()
+  ((bs.iter ()).flat_map (\b -> (tuples.iter ()).filter_map (\t -> unified b (&a.args) t))).collect ()
+
+unified : &Binding -> &[Term] -> &[String] -> Option Binding
+unified b args t =
+  | args.len () != t.len () = None
+  | _ = (args.iter ().zip (t.iter ())).try_fold (b.clone ()) (\acc p -> bound acc p.0 p.1)
+
+bound : Binding -> &Term -> &String -> Option Binding
+bound acc term value =
+  | term is Term::Val c = (Some acc).filter (\_ -> c == value)
+  | term is Term::Var v && v == "_" = Some acc
+  | term is Term::Var v && acc.get (v) is Some have = (Some acc.clone ()).filter (\_ -> have == value)
+  | term is Term::Var v =
+    mut out = acc
+    out.insert (v.clone ()) (value.clone ())
+    Some out
+
+grounded : &Atom -> &Binding -> Option (Vec String)
+grounded head b = (head.args.iter ().map (\t -> value_of t b)).collect ()
+
+value_of : &Term -> &Binding -> Option String
+value_of t b =
+  | t is Term::Val c = Some c.clone ()
+  | t is Term::Var v = (b.get (v)).cloned ()
+
+-- Saved lenses from their file: `Name = rules` per line; `#` comments.
+pub saved_in : &str -> Vec Saved
+saved_in text = ((text.lines ()).filter_map (\l -> saved_line l)).collect ()
+
+saved_line : &str -> Option Saved
+saved_line l =
+  t = l.trim ()
+  kv = t.split_once '='
+  | t.is_empty () || t.starts_with "#" = None
+  | kv is Some (name, query) && !name.trim ().is_empty () && (parsed (query.trim ())).is_ok () = Some $ Saved {
+    name = name.trim ().to_string (),
+    query = query.trim ().to_string (),
+  }
+  | _ = None
+
+-- One line of the file.
+pub saved_text : &Saved -> String
+saved_text s = "{s.name} = {s.query}\n"
+
+@cfg test
+import crate::model::{Change, Kind, apply_all, delta, edge, empty, node}
+
+@cfg test
+little : Graph
+little =
+  mut wait = node "s1" Kind::Agent 1
+  wait.props := [("state".to_string (), "waiting".to_string ())].to_vec ()
+  log = [delta 1 1 (Change::NodeUp wait), delta 2 1 (Change::NodeUp $ node "s2" Kind::Agent 1), delta 3 1 (Change::NodeUp $ node "f1" (Kind::Other ("File".to_string ())) 1), delta 4 1 (Change::NodeUp $ node "t1" (Kind::Other ("Turn".to_string ())) 1), delta 5 1 (Change::EdgeUp $ edge "e1" "s2" "t1" "working_on" 1), delta 6 1 (Change::EdgeUp $ edge "e2" "s2" "f1" "edited" 1)].to_vec ()
+  apply_all empty (&log)
+
+test "a lens is Datalog: show what matches its rules"
+  g = little ()
+  rules = (parsed "show(S) :- kind(S, \"Agent\"), prop(S, \"state\", \"waiting\").").expect "parses"
+  assert_eq! \-> shown_by (&g) (&rules) \-> (["s1".to_string ()].into_iter ()).collect ()
+
+test "rules build on earlier rules, variables join, _ matches anything"
+  g = little ()
+  rules = (parsed "busy(S) :- edge(S, working_on, _). show(F) :- busy(S), edge(S, P, F), kind(F, \"File\").").expect "parses"
+  assert_eq! \-> shown_by (&g) (&rules) \-> (["f1".to_string ()].into_iter ()).collect ()
+
+test "a query without show, or with a broken atom, is refused"
+  assert! \-> (parsed "busy(S) :- edge(S, working_on, _).").is_err ()
+  assert! \-> (parsed "show(S) :- kind S").is_err ()
+
+test "saved lenses are lines of their file"
+  ls = saved_in "# mine\nWaiting = show(S) :- prop(S, state, waiting).\nbroken = nope\n"
+  assert_eq! \-> ls.len () \-> 1
+  assert_eq! \-> ls[0].name \-> "Waiting"
+  assert_eq! \-> saved_in (&saved_text (&ls[0])) \-> ls

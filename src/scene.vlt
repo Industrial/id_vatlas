@@ -207,7 +207,46 @@ marks g v l c selected opened now chat =
   | selected.as_ref ().and_then (\id -> l.bodies.get (id.as_str ())) is Some b =
     p = to_screen c b.x b.y
     out.push (Rect (p.0 - 4.0) (p.1 - 4.0) (b.w * c.zoom + 8.0) (b.h * c.zoom + 8.0) (12.0 * c.zoom + 4.0) 0x00000000 ink 1.5 false)
+  ((chat.marked.iter ()).filter_map (\id -> l.bodies.get (id.as_str ()))).for_each (\b -> marked_box (&mut out) b c)
+  minimap_marks (&mut out) g l c
   out
+
+-- A marked box: a dashed violet ring.
+marked_box : &mut Vec Mark -> &Body -> &Camera -> ()
+marked_box out b c =
+  p = to_screen c b.x b.y
+  out.push (Rect (p.0 - 7.0) (p.1 - 7.0) (b.w * c.zoom + 14.0) (b.h * c.zoom + 14.0) (12.0 * c.zoom + 7.0) 0x00000000 0xb392f0ff 1.5 true)
+  ()
+
+-- The minimap at the canvas's bottom right: the regions, what needs the
+-- person, and the part on screen; a click there moves the camera.
+minimap_marks : &mut Vec Mark -> &Graph -> &Layout -> &Camera -> ()
+minimap_marks out g l c =
+  | crate::nav::minimap_frame l c is Some f =
+    at = \x y -> (f.0 + 6.0 + (x - f.4) * f.6, f.1 + 6.0 + (y - f.5) * f.6)
+    out.push (Rect f.0 f.1 f.2 f.3 6.0 0x0f171ef0 0x263543ff 1.0 false)
+    ((l.bodies.values ()).filter (\b -> b.role == Role::Region)).for_each (\b -> mini_box out (at b.x b.y) (b.w * f.6) (b.h * f.6) 0x1a2a36ff)
+    ((l.bodies.iter ()).filter (\kv -> kv.1.role == Role::Card && (g.nodes.get (kv.0.as_str ())).is_some_and (\n -> needs_me n))).for_each (\kv -> mini_dot out (at (kv.1.x + kv.1.w / 2.0) (kv.1.y + kv.1.h / 2.0)))
+    tl = to_world c 0.0 0.0
+    br = to_world c c.width c.height
+    v0 = at (tl.0.max f.4) (tl.1.max f.5)
+    v1 = at br.0 br.1
+    vw = (v1.0.min (f.0 + f.2)) - v0.0
+    vh = (v1.1.min (f.1 + f.3)) - v0.1
+    | vw > 0.0 && vh > 0.0 =
+      out.push (Rect v0.0 v0.1 vw vh 2.0 0x00000000 0x5ec4d8ff 1.0 false)
+    out.push (Hot f.0 f.1 f.2 f.3 ("minimap".to_string ()))
+  ()
+
+mini_box : &mut Vec Mark -> (f64, f64) -> f64 -> f64 -> Rgba -> ()
+mini_box out p w h col =
+  out.push (Rect p.0 p.1 w h 2.0 col 0x00000000 0.0 false)
+  ()
+
+mini_dot : &mut Vec Mark -> (f64, f64) -> ()
+mini_dot out p =
+  out.push (Figure Shape::Disc p.0 p.1 2.5 wait wait 0.0)
+  ()
 
 -- The ids of the bodies that touch the canvas (with a small margin).
 pub visible : &Layout -> &Camera -> BTreeSet String
@@ -731,8 +770,8 @@ thought out m chat x y w z =
   text = crate::chat::text_of m "text" chat
   h = 20.0 * z
   label =
-    | open && text.is_some () = "▾ Thought for {secs}s · hide"
-    | text.is_some ()         = "▸ Thought for {secs}s · show"
+    | open && text.is_some () = "− Thought for {secs}s · hide"
+    | text.is_some ()         = "+ Thought for {secs}s · show"
     | _                       = "✓ Thought for {secs}s"
   out.push (Text x (y + h / 2.0) (11.0 * z) muted label 400 Align::Start)
   hot_when out (text.is_some ()) x y (w * 0.5) h (&"think:{m.id}")
@@ -1115,7 +1154,7 @@ test "an open chat draws its thread; its thought, answers and composer are hotsp
   assert! \-> hs.contains (&"think:think:s2/2".to_string ())
   ts = texts (&ms)
   assert! \-> ts.iter ().any (\t -> t.starts_with "Tests pass")
-  assert! \-> ts.iter ().any (\t -> t.starts_with "▸ Thought for 4s")
+  assert! \-> ts.iter ().any (\t -> t.starts_with "+ Thought for 4s")
 
 test "fenced code is drawn in the monospace face with a Copy hotspot"
   mut out = Vec::new ()
