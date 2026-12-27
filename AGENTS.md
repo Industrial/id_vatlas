@@ -20,6 +20,7 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/layout.vlt` | The containment layout: host regions, slot containers, session cards, artifact chips; a session's turns and tool calls are its content |
 | `src/view.vlt` | The camera (pan, zoom, fit, centre on a box) and hit-testing (innermost box) |
 | `src/actions.vlt` | Which actions a node offers |
+| `src/chat.vlt` | An open session's chat beside the graph (blobs, partial text, folds, scroll), markdown blocks, the meter, the composer's suggestions and mentions |
 | `src/scene.vlt` | The display list: graph + layout + camera → `Mark`s at five levels of detail (fleet, hosts, glance, open, deep), culled to the screen; the palette |
 | `src/paint.vlt` | Marks → any anyrender scene (GPU or CPU); text with parley and the embedded font |
 | `src/state.vlt` | The app state and every transition (select, drag, rewind, receive …) |
@@ -34,7 +35,8 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/shot.vlt` | The headless screenshot (vello_cpu) and its test |
 | `src/cli.vlt` | Options and usage |
 | `src/app.vlt` | `main_code`: the window or a screenshot |
-| `assets/` | The shell's CSS, the Inter font and its licence |
+| `assets/` | The shell's CSS, the Inter and JetBrains Mono fonts and their licences |
+| `docs/decisions/` | Decisions and their spikes (0001: the chat is drawn by Vello, its composer is the DOM) |
 | `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust, and the entry point |
 | `build.rs` | Compiles `src/*.vlt` into `OUT_DIR` with `voltaic-driver` |
 | `nix/package.nix` | The package, from `Cargo.lock` alone, wrapped with the dlopen'd libraries |
@@ -104,7 +106,10 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
   contract (its README, "The graph"): a Session is an Agent, its state read
   from its open edges (`waits_for`: waiting on you, `working_on`: running,
   else waiting for a prompt); Atlas shows the live part (no ended sessions,
-  answered requests, finished turns). The default when the token file
+  answered requests; a live session keeps its whole chat: turns, messages,
+  thoughts, tool calls and results, usage). Long texts come from vpilot's
+  `/blobs/HEX` beside the graph (`AtlasSource::blob`), what is being written
+  from vpilot's `watch` on its socket (`AtlasSource::partials`). The default when the token file
   exists. Commands go to vpilot's socket, addressed through the graph's
   sessions (`id`; a request's `session` edge).
 

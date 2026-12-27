@@ -18,7 +18,7 @@
 import std::sync::{Arc, Mutex}
 import std::time::Duration
 
-import id_effect::{Effect, HNil, Never, Queue, Stream, effect, sleep, succeed, suspend}
+import id_effect::{Effect, HNil, Never, Queue, Stream, effect, fail, sleep, succeed, suspend}
 
 import crate::common::SourceError
 import crate::demo
@@ -28,6 +28,13 @@ pub class AtlasSource
   name : &Self -> String
   subscribe : &Self -> String -> Stream (Vec Delta) SourceError HNil
   as_of : &Self -> i64 -> Effect Graph SourceError HNil
+  -- A text kept beside the graph (vpilot's `blobs/HEX`: a long message,
+  -- input or output), by its SHA-256 hex.
+  blob : &Self -> String -> Effect String SourceError HNil
+  -- What a running session's assistant is writing now, as vpilot's `watch`
+  -- shows it (its socket), by vpilot's session id: each element the latest
+  -- partial text, "" once the turn's reply is in.
+  partials : &Self -> String -> Stream String SourceError HNil
 
 pub newtype SourceTool = SourceTool (pub Arc (dyn AtlasSource + Send + Sync))
 
@@ -126,6 +133,10 @@ subscribe (it Scripted) _query = subscribed it
 as_of (it Scripted) t =
   log = Arc::clone $ &it.log
   suspend $ move \-> succeed $ as_of (&tail_of (&log) 0) t
+
+blob (it Scripted) hex = fail $ SourceError::Unreachable "no blob {hex} in the demo"
+
+partials (it Scripted) _id = Stream::from_vec (Vec::new ())
 
 -- Something a source needs running while the window is open (the scripted
 -- source: its live script), run on id_effect's runtime.

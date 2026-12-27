@@ -26,6 +26,8 @@ import crate::source::{Scripted, append, latest_of, log_of}
 @derive Debug Clone Copy PartialEq Eq
 pub data Answer
   = AllowOnce
+  -- Allow, and do not ask again for this rule (Claude Code's option 2).
+  | AllowAlways
   | Refuse
 
 pub class AtlasCommands
@@ -33,6 +35,8 @@ pub class AtlasCommands
   send_prompt : &Self -> String -> String -> Effect () CommandError HNil
   answer_permission : &Self -> String -> Answer -> Effect () CommandError HNil
   stop : &Self -> String -> Effect () CommandError HNil
+  -- Esc: the session's running turn ends.
+  interrupt : &Self -> String -> Effect () CommandError HNil
   start : &Self -> String -> Effect () CommandError HNil
 
 pub newtype CommandsTool = CommandsTool (pub Arc (dyn AtlasCommands + Send + Sync))
@@ -45,6 +49,7 @@ instance Clone CommandsTool
 pub perform : CommandsTool -> &Node -> Action -> String -> Effect () CommandError HNil
 perform c n a text =
   | a == Action::Allow = c.0.answer_permission (n.id.clone ()) AllowOnce
+  | a == Action::AllowAlways = c.0.answer_permission (n.id.clone ()) AllowAlways
   | a == Action::Deny  = c.0.answer_permission (n.id.clone ()) Refuse
   | a == Action::Start = c.0.start (n.id.clone ())
   | _                  = to_session c (session_of n) a text (n.id.clone ())
@@ -57,6 +62,7 @@ to_session c session a text id =
 sent : CommandsTool -> String -> Action -> String -> Effect () CommandError HNil
 sent c s a text =
   | a == Action::Stop         = c.0.stop s
+  | a == Action::Interrupt    = c.0.interrupt s
   | text.trim ().is_empty () = fail $ CommandError::Refused $ "an empty prompt".to_string ()
   | _                         = c.0.send_prompt s text
 
@@ -73,6 +79,7 @@ with_prop n key value =
 answer_word : Answer -> &'static str
 answer_word a =
   | a == AllowOnce = "allowed once"
+  | a == AllowAlways = "always allowed"
   | _              = "denied"
 
 -- The facts an answer produces: the request is retracted (its waits_for
@@ -97,6 +104,13 @@ prompted g session text =
     running = with_prop (&with_prop (&with_prop s "state" "running") "turns" (&format! \-> "{}" \-> turns + 1)) "last prompt" text
     Ok $ [Change::NodeUp running].to_vec ()
   | _                                                        = Err "{session}: no such session"
+
+-- The facts an interrupt produces: the session waits for a prompt again.
+pub interrupted : &Graph -> &str -> Result (Vec Change) String
+interrupted g session =
+  | g.nodes.get (session) is Some s && s.kind == Kind::Agent && node_prop s "state" == Some ("running".to_string ()) =
+    Ok $ [Change::NodeUp (with_prop s "state" "waiting")].to_vec ()
+  | _ = Err "{session}: no running turn to interrupt"
 
 -- The facts a stop produces: the session is stopped, its slot idle again.
 pub stopped : &Graph -> &str -> Result (Vec Change) String
@@ -154,6 +168,8 @@ answer_permission (it ScriptedCommands) id answer = applied (&it.source) (move \
 
 stop (it ScriptedCommands) session = applied (&it.source) (move \g -> stopped (&g) (&session))
 
+interrupt (it ScriptedCommands) session = applied (&it.source) (move \g -> interrupted (&g) (&session))
+
 start (it ScriptedCommands) slot =
   at = latest_of (&it.source) + 1000
   serial = (u64::try_from (at % 100000)).unwrap_or 0
@@ -162,7 +178,7 @@ start (it ScriptedCommands) slot =
 @cfg test
 import id_effect::testing::run_test
 @cfg test
-import crate::model::{apply_all, empty, state_of}
+import crate::model::{Delta, apply_all, empty, state_of}
 @cfg test
 import crate::source::demo_source
 
@@ -222,3 +238,11 @@ test "an empty prompt is refused before it reaches vpilot"
   }
   a = demo_graph ().nodes["agent:s1"].clone ()
   assert! \-> (run_test $ perform c (&a) Action::SendPrompt ("  ".to_string ())).into_result ().is_err ()
+
+test "an interrupt sends a running session back to waiting; an idle one refuses it"
+  g = demo_graph ()
+  running = ((g.nodes.values ().find (\n -> n.kind == Kind::Agent && state_of n == "running")).map (\n -> n.id.clone ())).expect "a running agent"
+  cs = (interrupted (&g) (&running)).expect "interruptible"
+  after = apply_all g (&((cs.iter ().map (\c -> Delta { cursor = 1, at = 1, change = c.clone () })).collect () : Vec Delta))
+  assert_eq! \-> state_of (&after.nodes[&running]) \-> "waiting"
+  assert! \-> (interrupted (&after) (&running)).is_err ()

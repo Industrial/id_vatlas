@@ -288,10 +288,13 @@ acc_region acc g ix r slots slot_host card_group chip_place opened =
   has_own = card_group.values ().any (\grp -> *grp == own)
   owns = ([own].into_iter ().filter (\_o -> has_own)).collect () : Vec String
   groups = ((mine.into_iter ()).chain owns).collect () : Vec String
-  cols = groups.iter ().fold (Vec::new ()) (\cs grp -> with_column cs g ix grp card_group opened rpad rhead r)
+  cols = groups.iter ().fold (Vec::new ()) (\cs grp -> with_column cs g ix grp card_group chip_place opened rpad rhead r)
   inner_w = cols_width (&cols)
   chips_x = rpad + inner_w + either (inner_w > 0.0) 24.0 0.0
-  wanted_chips = ((chip_place.iter ().filter (\p -> p.1.0 == *r)).map (\p -> (p.0.clone (), p.1.1.clone ()))).collect () : Vec (String, Option String)
+  -- A chip whose session is in one of this region's columns sits beside it
+  -- there; the rest (a host's repositories, what is elsewhere) on the right.
+  placed = ((cols.iter ().flat_map (\c -> c.2.iter ().map (\b -> b.0.clone ()))).collect () : BTreeSet String)
+  wanted_chips = (((chip_place.iter ()).filter (\p -> p.1.0 == *r && !(placed_card (&p.1.1) (&placed)))).map (\p -> (p.0.clone (), p.1.1.clone ()))).collect () : Vec (String, Option String)
   boxes = (cols.iter ().flat_map (\c -> c.2.clone ())).collect () : Vec (String, Body)
   outside = *r == elsewhere ()
   cw =
@@ -300,7 +303,7 @@ acc_region acc g ix r slots slot_host card_group chip_place opened =
   ch =
     | outside = 48.0
     | _       = chip_h
-  chips = wanted_chips.iter ().fold (Vec::new ()) (\cs p -> with_chip cs g (&boxes) p chips_x cw ch r)
+  chips = wanted_chips.iter ().fold (Vec::new ()) (\cs p -> with_chip cs g (&boxes) p chips_x cw ch rhead r)
   chips_bottom = (chips.iter ().map (\c -> c.1.y + c.1.h)).fold rhead (\a b -> a.max b)
   cols_bottom = (cols.iter ().map (\c -> rhead + c.1)).fold rhead (\a b -> a.max b)
   w = (chips_x + either (chips.is_empty ()) 0.0 cw + rpad).max 220.0
@@ -320,8 +323,12 @@ acc_region acc g ix r slots slot_host card_group chip_place opened =
   out.extend ((boxes.into_iter ()).chain chips)
   out
 
+-- Whether a chip's session is among `placed`.
+placed_card : &Option String -> &BTreeSet String -> bool
+placed_card card placed = card.as_ref ().is_some_and (\c -> placed.contains (c))
+
 -- `a` when `test`, else `b`.
-either : bool -> f64 -> f64 -> f64
+pub either : bool -> f64 -> f64 -> f64
 either yes a b =
   | yes = a
   | _    = b
@@ -339,19 +346,25 @@ cols_width cs = cs.iter ().fold zero (\a c -> a + c.0 + gap)
 
 -- One container as a column at (x, y) in its region: its cards top to
 -- bottom, each subagent right after its spawner.
-with_column : Vec Column -> &Graph -> &Index -> &String -> &BTreeMap String String -> &BTreeSet String -> f64 -> f64 -> &String -> Vec Column
-with_column cs g ix grp card_group opened left y r =
+with_column : Vec Column -> &Graph -> &Index -> &String -> &BTreeMap String String -> &BTreeMap String (String, Option String) -> &BTreeSet String -> f64 -> f64 -> &String -> Vec Column
+with_column cs g ix grp card_group chip_place opened left y r =
   x = left + cols_width (&cs)
   members = ((card_group.iter ().filter (\p -> p.1 == grp)).map (\p -> p.0.clone ())).collect () : Vec String
   tops = ((members.iter ().filter (\c -> !is_sub_in g ix c (&members))).cloned ()).collect () : Vec String
   ordered = (tops.iter ().flat_map (\t -> with_subs g ix t (&members))).collect () : Vec String
   sized = ((ordered.iter ()).map (\c -> (c.clone (), size_of c opened (is_sub_in g ix c (&members))))).collect () : Vec (String, (f64, f64))
   inner = (sized.iter ().map (\s -> s.1.0)).fold card_w (\a b -> a.max b)
-  w = inner + 2.0 * pad
   cards = sized.iter ().fold (Vec::new ()) (\acc s -> with_card acc s x (y + head) grp)
+  -- The chips of these sessions, in a column right of the cards, each at its
+  -- session's height: their edges never cross another card.
+  mine = ((chip_place.iter ().filter (\p -> p.1.1.as_ref ().is_some_and (\c -> members.contains (c)))).map (\p -> (p.0.clone (), p.1.1.clone ()))).collect () : Vec (String, Option String)
+  chip_x = x + pad + inner + 16.0
+  chips = mine.iter ().fold (Vec::new ()) (\cs p -> with_chip cs g (&cards) p chip_x chip_w chip_h (y + head) grp)
+  w = inner + 2.0 * pad + either (chips.is_empty ()) 0.0 (chip_w + 16.0)
+  bottom = ((cards.iter ()).chain (chips.iter ())).map (\c -> c.1.y + c.1.h - y)
   body_h =
     | cards.is_empty () = empty_h + gap
-    | _                 = (cards.iter ().map (\c -> c.1.y + c.1.h - y)).fold zero (\a b -> a.max b) - head + gap
+    | _                 = bottom.fold zero (\a b -> a.max b) - head + gap
   h = head + body_h
   label = container_label g grp
   cont = Body {
@@ -364,7 +377,7 @@ with_column cs g ix grp card_group opened left y r =
     label,
   }
   mut out = cs
-  out.push ((w, h, ([(grp.clone (), cont)].into_iter ().chain cards).collect ()))
+  out.push ((w, h, (([(grp.clone (), cont)].into_iter ().chain cards).chain chips).collect ()))
   out
 
 container_label : &Graph -> &String -> String
@@ -415,10 +428,10 @@ with_card acc s x y grp =
   out
 
 -- A chip beside its card: at the card's height, below the chip above it.
-with_chip : Vec (String, Body) -> &Graph -> &[(String, Body)] -> &(String, Option String) -> f64 -> f64 -> f64 -> &String -> Vec (String, Body)
-with_chip acc g boxes p x w h r =
+with_chip : Vec (String, Body) -> &Graph -> &[(String, Body)] -> &(String, Option String) -> f64 -> f64 -> f64 -> f64 -> &String -> Vec (String, Body)
+with_chip acc g boxes p x w h start r =
   near = (p.1.as_ref ().and_then (\c -> boxes.iter ().find (\b -> b.0 == *c))).map (\b -> b.1.y)
-  below = (acc.last ().map (\c -> c.1.y + c.1.h + 10.0)).unwrap_or rhead
+  below = (acc.last ().map (\c -> c.1.y + c.1.h + 10.0)).unwrap_or start
   y = (near.unwrap_or below).max below
   label = ((g.nodes.get (p.0.as_str ())).map (\n -> n.label.clone ())).unwrap_or_default ()
   b = Body {
@@ -671,7 +684,7 @@ test "five thousand nodes lay out, and only what is on screen is drawn"
     height = 800.0,
   }
   t1 = std::time::Instant::now ()
-  ms = crate::scene::marks (&g) (&v) (&l) (&c) None (&BTreeSet::new ()) 1
+  ms = crate::scene::marks (&g) (&v) (&l) (&c) None (&BTreeSet::new ()) 1 (&crate::chat::Chat::default ())
   drawn = t1.elapsed ()
   seen = (crate::scene::visible (&l) (&c)).len ()
   eprintln! \-> "layout {} bodies in {:?}; {} visible, {} marks in {:?}" \-> l.bodies.len () \-> laid \-> seen \-> ms.len () \-> drawn
@@ -692,3 +705,12 @@ test "a repository and its branch sit in the host they are part of"
   assert_eq! \-> l.bodies["repo:r"].parent \-> Some ("host:d".to_string ())
   assert_eq! \-> l.bodies["branch:b"].parent \-> Some ("host:d".to_string ())
   assert! \-> !l.bodies.contains_key (elsewhere ().as_str ())
+
+test "a session's chips sit right beside it, in its container"
+  t = demo_laid ()
+  l = t.1
+  s2 = &l.bodies["agent:s2"]
+  file = &l.bodies["file:src/credential.vlt"]
+  assert_eq! \-> file.parent \-> s2.parent
+  assert! \-> file.x > s2.x + s2.w && file.x < s2.x + s2.w + 40.0
+  assert! \-> (file.y - s2.y).abs () < s2.h

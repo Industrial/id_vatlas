@@ -101,31 +101,52 @@ out : &[Stmt] -> &str -> Option String
 out stmts p = (stmts.iter ().find (\st -> st.entity && st.p == p)).map (\st -> st.o.clone ())
 
 -- Whether some edge `p` points at `id`.
-pointed : &BTreeSet Stmt -> &str -> &str -> bool
-pointed set p id = set.iter ().any (\st -> st.entity && st.p == p && st.o == id)
+pointed : &BTreeSet (String, String) -> &str -> &str -> bool
+pointed tg p id = tg.contains (&(p.to_string (), id.to_string ()))
+
+-- What entity edges point at, as (predicate, object): `pointed` looks there
+-- instead of scanning every statement.
+pub targets : &BTreeSet Stmt -> BTreeSet (String, String)
+targets set = ((set.iter ().filter (\st -> st.entity)).map (\st -> (st.p.clone (), st.o.clone ()))).collect ()
 
 -- An entity's kind, unless it is a schema entity.
 kind_in : &[Stmt] -> Option String
 kind_in stmts = (lit stmts "sys:kind").filter (\k -> !k.starts_with "sys:")
 
--- Whether Atlas shows an entity now.
-shown : &BTreeSet Stmt -> &BTreeMap String (Vec Stmt) -> &str -> &str -> bool
-shown set by id k =
+-- Whether Atlas shows an entity now: everything of a live session (its
+-- turns, their messages, thinking, tool calls and results, usage, its todo
+-- list), a request while it is waited for, a prompt while it is queued; not
+-- what an ended session left. Commands and URLs are their tool call's.
+shown : &BTreeSet (String, String) -> &BTreeMap String (Vec Stmt) -> &str -> &str -> bool
+shown tg by id k =
   stmts = (by.get (id)).cloned ().unwrap_or_default ()
-  | k == "Session"           = (lit (&stmts) "ended").is_none ()
-  | k == "PermissionRequest" = pointed set "waits_for" id
-  | k == "Turn"              = pointed set "working_on" id
-  | k == "ToolCall"          = ((out (&stmts) "part_of").map (\t -> pointed set "working_on" (&t))).unwrap_or false
-  -- vpilot 0.5's transcript: a running turn's messages, thinking and usage,
-  -- what is queued for a session; tool results, commands and URLs are a tool
-  -- call's (its row shows them).
-  | in_turn_kinds ().contains (&k) = ((out (&stmts) "part_of").map (\t -> pointed set "working_on" (&t))).unwrap_or false
-  | k == "Pending"           = pointed set "queued" id
+  up = out (&stmts) "part_of"
+  | k == "Session"           = live by id
+  | k == "PermissionRequest" = pointed tg "waits_for" id
+  | k == "Pending"           = pointed tg "queued" id
+  | k == "Turn" || k == "Todo" = up.is_some_and (\s -> live by (&s))
+  | in_turn_kinds ().contains (&k) = up.is_some_and (\t -> live_via by (&t))
+  | k == "ToolResult"        = (out (&stmts) "result_of").is_some_and (\c -> call_live by (&c))
   | _                        = !hidden_kinds ().contains (&k)
 
--- Kinds that are part of a turn, shown while it runs.
+-- A session that has not ended.
+live : &BTreeMap String (Vec Stmt) -> &str -> bool
+live by id = (by.get (id)).is_some_and (\ss -> kind_in ss == Some ("Session".to_string ()) && (lit ss "ended").is_none ())
+
+-- A live session, or a turn of one.
+live_via : &BTreeMap String (Vec Stmt) -> &str -> bool
+live_via by id =
+  ss = (by.get (id)).cloned ().unwrap_or_default ()
+  | kind_in (&ss) == Some ("Turn".to_string ()) = (out (&ss) "part_of").is_some_and (\s -> live by (&s))
+  | _ = live by id
+
+-- A tool call of a live session.
+call_live : &BTreeMap String (Vec Stmt) -> &str -> bool
+call_live by id = ((by.get (id)).and_then (\ss -> out ss "part_of")).is_some_and (\t -> live_via by (&t))
+
+-- Kinds that are part of a turn (or of the session itself).
 in_turn_kinds : Vec (&'static str)
-in_turn_kinds = ["Message", "Thinking", "Usage", "Subagent"].to_vec ()
+in_turn_kinds = ["ToolCall", "Message", "Thinking", "Usage", "Subagent"].to_vec ()
 
 -- Kinds Atlas does not draw as nodes of their own.
 hidden_kinds : Vec (&'static str)
@@ -178,8 +199,8 @@ slot_label stmts =
   "agent-{n}"
 
 -- The node an entity makes.
-node_for : &BTreeSet Stmt -> &str -> &str -> &[Stmt] -> i64 -> Node
-node_for set id k stmts at =
+node_for : &BTreeSet (String, String) -> &str -> &str -> &[Stmt] -> i64 -> Node
+node_for tg id k stmts at =
   states =
     | k == "Session" =
       st = session_state stmts
@@ -187,7 +208,7 @@ node_for set id k stmts at =
     | k == "PermissionRequest" = [("state".to_string (), "waiting".to_string ())].to_vec ()
     | k == "Slot" =
       busy =
-        | pointed set "runs_in" id = "busy"
+        | pointed tg "runs_in" id = "busy"
         | _                        = "idle"
       [("state".to_string (), busy.to_string ()), ("slot".to_string (), (lit stmts "number").unwrap_or_default ())].to_vec ()
     | _ = Vec::new ()
@@ -204,7 +225,8 @@ node_for set id k stmts at =
 pub view_of : &BTreeSet Stmt -> i64 -> (BTreeMap String Node, BTreeMap String Edge)
 view_of set at =
   by = subjects set
-  nodes = ((by.iter ().filter_map (\p -> visible_node set (&by) p.0 p.1 at))).collect () : BTreeMap String Node
+  tg = targets set
+  nodes = ((by.iter ().filter_map (\p -> visible_node (&tg) (&by) p.0 p.1 at))).collect () : BTreeMap String Node
   edges = ((set.iter ().filter (\st -> st.entity && st.p != "sys:kind" && nodes.contains_key (st.s.as_str ()) && nodes.contains_key (st.o.as_str ()))).map (\st -> (edge_id st, Edge {
     id = edge_id st,
     from = st.s.clone (),
@@ -215,10 +237,22 @@ view_of set at =
   }))).collect () : BTreeMap String Edge
   (nodes, edges)
 
-visible_node : &BTreeSet Stmt -> &BTreeMap String (Vec Stmt) -> &String -> &Vec Stmt -> i64 -> Option (String, Node)
-visible_node set by id stmts at =
-  | kind_in stmts is Some k && shown set by id (&k) = Some (id.clone (), node_for set id (&k) stmts at)
+visible_node : &BTreeSet (String, String) -> &BTreeMap String (Vec Stmt) -> &String -> &Vec Stmt -> i64 -> Option (String, Node)
+visible_node tg by id stmts at =
+  | kind_in stmts is Some k && shown tg by id (&k) = Some (id.clone (), in_repo by (node_for tg id (&k) stmts at) stmts)
   | _                                              = None
+
+-- A file is labelled by its path in its repository (`src/calc.py`).
+in_repo : &BTreeMap String (Vec Stmt) -> Node -> &Vec Stmt -> Node
+in_repo by n stmts =
+  repo = ((out stmts "part_of").and_then (\r -> (by.get (&r)).cloned ())).and_then (\rs -> lit (&rs) "path")
+  path = lit stmts "path"
+  rel = (repo.zip path).and_then (\p -> ((p.1.strip_prefix (p.0.as_str ())).map (\r -> r.trim_start_matches '/')).map (\r -> r.to_string ()))
+  | rel is Some r && !r.is_empty () = Node {
+    label = crate::vpilot::short (&r),
+    ...n
+  }
+  | _ = n
 
 -- A node as drawn, without the time it became so.
 same_node : &Node -> &Node -> bool
@@ -291,6 +325,8 @@ pub data GraphSource
   pub endpoint   String
   pub token      String
   pub token_file (Option String)
+  -- vpilot's socket, for what is not in the graph (partial text).
+  pub socket     String
   pub store      Scripted
   pub cursor     (Arc (Mutex (Option u64)))
   pub stmts      (Arc (Mutex (BTreeSet Stmt)))
@@ -300,6 +336,7 @@ graph_source endpoint token = GraphSource {
   endpoint,
   token,
   token_file = None,
+  socket = String::new (),
   store = scripted_with $ Vec::new (),
   cursor = Arc::new $ Mutex::new None,
   stmts = Arc::new $ Mutex::new $ BTreeSet::new (),
@@ -330,7 +367,7 @@ stored s set cursor = rust
   }
 
 -- The tokio runtime the RPC client runs on.
-tokio_runtime : &'static TokioRuntime
+pub tokio_runtime : &'static TokioRuntime
 tokio_runtime = rust
   static RT: std::sync::OnceLock<TokioRuntime> = std::sync::OnceLock::new();
   RT.get_or_init(|| TokioRuntime::new_multi_thread().expect("a tokio runtime for the graph client"))
@@ -424,6 +461,42 @@ graph_at s t = rust
       .map(move |()| graph_of_rows(&rows.lock().map(|r| r.clone()).unwrap_or_default(), t))
       .map_err(SourceError::Unreachable)
 
+-- vpilot serves long texts beside the graph, on the graph's own address:
+-- `http://HOST:PORT/blobs/HEX`, to the same bearer.
+pub blob_url : &str -> &str -> String
+blob_url endpoint hex =
+  base = ((endpoint.replacen "ws://" "http://" 1).replacen "wss://" "https://" 1)
+  root = (base.strip_suffix "/rpc/ws").unwrap_or (&base)
+  "{root}/blobs/{hex}"
+
+-- One GET of a blob through id_effect_platform's HttpClient, on the graph
+-- runtime (vpilot listens on loopback: the SSRF policy lets loopback in).
+pub fetched_blob : String -> String -> Effect String SourceError HNil
+fetched_blob url token = rust
+  use id_effect_platform::http::{HttpClient as _, HttpClientConfig, HttpRequest, IpCidr, ReqwestHttpClient};
+  from_async(move || async move {
+      let handle = tokio_runtime().handle();
+      handle
+          .spawn(async move {
+              let loopback = [
+                  IpCidr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 8),
+                  IpCidr::new(std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), 128),
+              ];
+              let config = HttpClientConfig::default().allow_cidrs(loopback.into_iter().flatten());
+              let client = ReqwestHttpClient::from_config(&config);
+              let mut req = HttpRequest::get(url.clone());
+              req.headers.push(("authorization".to_string(), format!("Bearer {token}")));
+              let run = TokioRuntime::from_handle(tokio::runtime::Handle::current());
+              match run.run(client.execute(req)).await {
+                  Exit::Success(r) if r.status == 200 => Ok(String::from_utf8_lossy(&r.body).into_owned()),
+                  Exit::Success(r) => Err(SourceError::Unreachable(format!("{url}: HTTP {}", r.status))),
+                  Exit::Failure(cause) => Err(SourceError::Unreachable(format!("{url}: {cause:?}"))),
+              }
+          })
+          .await
+          .map_err(|e| SourceError::Unreachable(format!("{e}")))?
+  })
+
 instance AtlasSource GraphSource
   name : &Self -> String
   name it = "graph {it.endpoint}"
@@ -431,6 +504,10 @@ instance AtlasSource GraphSource
   subscribe it _query = subscribed (&it.store)
   as_of : &Self -> i64 -> Effect Graph SourceError HNil
   as_of it t = graph_at (it.clone ()) t
+  blob : &Self -> String -> Effect String SourceError HNil
+  blob it hex = fetched_blob (blob_url (&it.endpoint) (&hex)) (token_now it)
+  partials : &Self -> String -> Stream String SourceError HNil
+  partials it id = crate::vpilot::partials_of (it.socket.clone ()) id
 
 instance Driver GraphSource
   drive : &Self -> Effect () Never HNil
@@ -482,6 +559,8 @@ instance crate::commands::AtlasCommands GraphCommands
   answer_permission it id answer = through (target_or (&it.source) (&id)) (move \t -> it.vpilot.answer_permission t answer)
   stop : &Self -> String -> Effect () crate::common::CommandError HNil
   stop it session = through (target_or (&it.source) (&session)) (move \t -> it.vpilot.stop t)
+  interrupt : &Self -> String -> Effect () crate::common::CommandError HNil
+  interrupt it session = through (target_or (&it.source) (&session)) (move \t -> it.vpilot.interrupt t)
   start : &Self -> String -> Effect () crate::common::CommandError HNil
   start it slot = through (target_or (&it.source) (&slot)) (move \t -> it.vpilot.start t)
 
@@ -538,6 +617,8 @@ fleet = [
   st "t0" "sys:kind" "Turn" false,
   st "t0" "part_of" "s1" true,
   st "t0" "outcome" "ended" false,
+  st "t9" "sys:kind" "Turn" false,
+  st "t9" "part_of" "s0" true,
   st "k1" "sys:kind" "sys:Kind" false,
   st "k1" "sys:name" "Host" false,
 ].to_vec ()
@@ -554,15 +635,17 @@ test "vpilot's graph becomes Atlas's live view"
   assert_eq! \-> g.nodes["p1"].label \-> "Bash"
   assert_eq! \-> g.nodes["t1"].label \-> "reply with OK"
   assert! \-> g.nodes.contains_key ("c1")
-  -- Ended sessions, finished turns and schema entities stay out.
+  -- A live session keeps its finished turns (its chat); an ended session
+  -- and its turns, and schema entities, stay out.
   assert! \-> !g.nodes.contains_key ("s0")
-  assert! \-> !g.nodes.contains_key ("t0")
+  assert! \-> g.nodes.contains_key ("t0")
+  assert! \-> !g.nodes.contains_key ("t9")
   assert! \-> !g.nodes.contains_key ("k1")
   assert! \-> g.edges.values ().any (\e -> e.from == "s1" && e.to == "h1" && e.pred == "runs_on")
   assert! \-> g.edges.values ().any (\e -> e.from == "p1" && e.to == "s1" && e.pred == "session")
-  assert! \-> !g.edges.values ().any (\e -> e.to == "t0" || e.from == "t0")
+  assert! \-> !g.edges.values ().any (\e -> e.to == "t9" || e.from == "t9")
 
-test "answers and ended turns leave the live view; untouched nodes stay quiet"
+test "answers leave the live view, ended turns stay in the chat; untouched nodes stay quiet"
   r1 = rows_applied (&BTreeSet::new ()) (&fleet ()) (&[]) 5
   -- The request is answered: waits_for is retracted, `allowed` asserted.
   r2 = rows_applied (&r1.0) (&[st "p1" "allowed" "true" false].to_vec ()) (&[st "s1" "waits_for" "p1" true].to_vec ()) 6
@@ -570,10 +653,10 @@ test "answers and ended turns leave the live view; untouched nodes stay quiet"
   assert! \-> r2.1.iter ().any (\c -> matches!(c, Change::Gone(id) if id == "p1|session|s1"))
   assert! \-> r2.1.iter ().any (\c -> matches!(c, Change::NodeUp(n) if n.id == "s1" && crate::model::state_of(n) == "running"))
   assert! \-> !r2.1.iter ().any (\c -> matches!(c, Change::NodeUp(n) if n.id == "h1"))
-  -- The turn ends: it and its tool call go; the session waits for a prompt.
+  -- The turn ends: it and its tool call stay (the chat); the session waits
+  -- for a prompt.
   r3 = rows_applied (&r2.0) (&[st "t1" "outcome" "ended" false].to_vec ()) (&[st "s1" "working_on" "t1" true].to_vec ()) 7
-  assert! \-> r3.1.iter ().any (\c -> matches!(c, Change::Gone(id) if id == "t1"))
-  assert! \-> r3.1.iter ().any (\c -> matches!(c, Change::Gone(id) if id == "c1"))
+  assert! \-> !r3.1.iter ().any (\c -> matches!(c, Change::Gone(id) if id == "t1" || id == "c1"))
   assert! \-> r3.1.iter ().any (\c -> matches!(c, Change::NodeUp(n) if n.id == "s1" && crate::model::node_prop(n, "waits for") == Some("a prompt".to_string())))
 
 test "a slot is busy while a session runs in it"
@@ -587,14 +670,14 @@ test "a slot is busy while a session runs in it"
   busy = graph_of_rows (&busy_rows) 5
   assert_eq! \-> crate::model::state_of (&busy.nodes["l2"]) \-> "busy"
 
-test "vpilot 0.5's transcript: a running turn's messages show, commands and results stay in their tool call"
+test "vpilot 0.5's transcript: a live session's messages and results show, an ended one's do not, commands stay in their tool call"
   more = [
     st "m1" "sys:kind" "Message" false,
     st "m1" "part_of" "t1" true,
     st "m1" "role" "assistant" false,
     st "m1" "text" "Looking at the tests" false,
     st "m0" "sys:kind" "Message" false,
-    st "m0" "part_of" "t0" true,
+    st "m0" "part_of" "t9" true,
     st "m0" "text" "done before" false,
     st "x1" "sys:kind" "Command" false,
     st "x1" "text" "ls" false,
@@ -624,20 +707,20 @@ test "vpilot 0.5's transcript: a running turn's messages show, commands and resu
   assert! \-> g.nodes.contains_key ("m1")
   assert! \-> !g.nodes.contains_key ("m0")
   assert! \-> !g.nodes.contains_key ("x1")
-  assert! \-> !g.nodes.contains_key ("y1")
+  assert! \-> g.nodes.contains_key ("y1")
   assert_eq! \-> g.nodes["f1"].label \-> "src/main.rs"
   assert_eq! \-> g.nodes["k9"].label \-> "a1b2c3d fix: the thing"
   assert_eq! \-> g.nodes["q1"].label \-> "then run the tests"
   assert! \-> !g.nodes.contains_key ("q0")
   assert_eq! \-> g.nodes["o1"].label \-> "todo 3/5"
   -- In the layout: the message, the queued prompt and the todo are the
-  -- session's content; the file is a chip in its host.
+  -- session's content; the file it edited is a chip beside it.
   v = crate::lens::view_of (&g) crate::lens::Lens::Everything (&BTreeSet::new ())
   l = crate::layout::laid_out (&g) (&v) (&BTreeSet::new ())
   assert_eq! \-> l.owner.get ("m1") \-> Some (&"s1".to_string ())
   assert_eq! \-> l.owner.get ("q1") \-> Some (&"s1".to_string ())
   assert_eq! \-> l.owner.get ("o1") \-> Some (&"s1".to_string ())
-  assert_eq! \-> l.bodies["f1"].parent \-> Some ("h1".to_string ())
+  assert_eq! \-> l.bodies["f1"].parent \-> Some ("group:h1".to_string ())
 
 test "commands find vpilot's session through the graph"
   g = graph_of_rows (&fleet ()) 5
@@ -801,3 +884,7 @@ test "a headless screenshot of a live Graph service"
   assert! \-> crate::shot::colours_in (&shot) 1010 50 1310 400 > 8
   out = std::env::temp_dir ().join "atlas-graph-test.png"
   (crate::shot::write_png (&shot) (&out.to_string_lossy ())).expect "png"
+
+test "a blob is fetched beside the graph, on its address"
+  assert_eq! \-> blob_url "ws://127.0.0.1:7817/rpc/ws" "ab12" \-> "http://127.0.0.1:7817/blobs/ab12"
+  assert_eq! \-> blob_url "wss://h:1/rpc/ws" "ff" \-> "https://h:1/blobs/ff"

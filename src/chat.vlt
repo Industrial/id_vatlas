@@ -1,0 +1,297 @@
+-- An open session's chat, beside the graph: what Atlas fetched or was told
+-- (long texts kept as vpilot's blobs, the text being written now) and how the
+-- person has it (a thought unfolded, the thread scrolled up, the streams it
+-- follows). The thread is drawn by `scene.vlt` from the session's content and
+-- this; everything here is pure and tested.
+
+import std::collections::{BTreeMap, BTreeSet}
+
+import crate::layout::Layout
+import crate::model::{Graph, Kind, Node, kind_name, node_prop, state_of}
+
+@derive Debug Clone PartialEq Default
+pub data Chat
+  -- Long texts by their SHA-256 hex (vpilot's blobs).
+  pub blobs    (BTreeMap String String)
+  -- Blobs asked for (in flight or failed), so each is asked for once.
+  pub asked    (BTreeSet String)
+  -- What each running session's assistant is writing now, by card id.
+  pub partials (BTreeMap String String)
+  -- The cards whose partial text is being followed.
+  pub watching (BTreeSet String)
+  -- Thoughts unfolded.
+  pub unfolded (BTreeSet String)
+  -- How far each thread is scrolled up from its latest line, in world px.
+  pub scroll   (BTreeMap String f64)
+
+-- A text statement: `pred`, else the blob `pred_ref` names ("…" until it is
+-- in); none when the node has neither.
+pub text_of : &Node -> &str -> &Chat -> Option String
+text_of n pred chat =
+  key = "{pred}_ref"
+  direct = (node_prop n pred).filter (\t -> !t.is_empty ())
+  hex = (node_prop n (&key)).filter (\h -> !h.is_empty ())
+  | direct.is_some () = direct
+  | _                 = hex.map (\h -> ((chat.blobs.get (&h)).cloned ()).unwrap_or ("…".to_string ()))
+
+-- The blobs a node names.
+refs_of : &Node -> Vec String
+refs_of n = ((["text_ref", "input_ref", "output_ref"].iter ()).filter_map (\k -> (node_prop n k).filter (\h -> !h.is_empty ()))).collect ()
+
+-- The blobs the open cards need that are neither in nor asked for.
+pub wanted : &Graph -> &Layout -> &BTreeSet String -> &Chat -> Vec String
+wanted g l opened chat =
+  mine = ((l.owner.iter ().filter (\p -> opened.contains (p.1))).filter_map (\p -> g.nodes.get (p.0.as_str ()))).collect () : Vec (&Node)
+  refs = ((mine.iter ()).flat_map (\n -> refs_of n)).collect () : BTreeSet String
+  ((refs.into_iter ()).filter (\h -> !chat.blobs.contains_key (h) && !chat.asked.contains (h))).collect ()
+
+pub asked_for : Chat -> &[String] -> Chat
+asked_for chat hexes =
+  mut out = chat
+  out.asked.extend (hexes.iter ().cloned ())
+  out
+
+pub with_blob : Chat -> String -> String -> Chat
+with_blob chat hex text =
+  mut out = chat
+  out.blobs.insert hex text
+  out
+
+-- A session's partial text ("" clears it).
+pub with_partial : Chat -> String -> String -> Chat
+with_partial chat card text =
+  mut out = chat
+  | text.is_empty () =
+    out.partials.remove (&card)
+  | _ =
+    out.partials.insert card text
+  out
+
+-- vpilot's id for a session card: its `id` (or `session`) property, else the
+-- `agent:ID` of vpilot's own source.
+pub vpilot_id : &Node -> Option String
+vpilot_id n =
+  own = (n.id.strip_prefix "agent:").map (\s -> s.to_string ())
+  ((node_prop n "id").or (node_prop n "session")).or own
+
+-- The open sessions whose partial text is not followed yet: live ones with a
+-- vpilot id.
+pub to_watch : &Graph -> &BTreeSet String -> &Chat -> Vec (String, String)
+to_watch g opened chat =
+  ((opened.iter ().filter (\id -> !chat.watching.contains (*id))).filter_map (\id -> ((g.nodes.get (id.as_str ())).filter (\n -> live_agent n)).and_then (\n -> (vpilot_id n).map (\v -> (id.clone (), v))))).collect ()
+
+live_agent : &Node -> bool
+live_agent n = n.kind == Kind::Agent && state_of n != "stopped" && state_of n != "ended"
+
+pub watched : Chat -> String -> bool -> Chat
+watched chat card on =
+  mut out = chat
+  | on =
+    out.watching.insert card
+  | _ =
+    out.watching.remove (&card)
+    out.partials.remove (&card)
+  out
+
+pub toggled_thought : Chat -> String -> Chat
+toggled_thought chat id =
+  mut out = chat
+  | out.unfolded.contains (&id) =
+    out.unfolded.remove (&id)
+  | _ =
+    out.unfolded.insert id
+  out
+
+-- Scroll a thread up (`by` > 0) or down, never below its latest line.
+pub scrolled : Chat -> String -> f64 -> Chat
+scrolled chat card by =
+  mut out = chat
+  now = ((out.scroll.get (&card)).copied ()).unwrap_or 0.0
+  out.scroll.insert card ((now + by).max 0.0)
+  out
+
+-- Markdown, as the thread draws it: paragraphs, headings, bullets and fenced
+-- code (its language, its lines).
+@derive Debug Clone PartialEq
+pub data Block
+  = Para String
+  | Heading String
+  | Bullet String
+  | Code String String
+
+pub blocks : &str -> Vec Block
+blocks text =
+  start = Parse {
+    out = Vec::new (),
+    para = Vec::new (),
+    code = None,
+  }
+  done = (text.lines ()).fold start (\p line -> block_step p line)
+  ended (flushed done)
+
+-- Markdown read a line at a time: the blocks so far, the paragraph's lines,
+-- an open fence (its language and lines).
+data Parse
+  out  (Vec Block)
+  para (Vec String)
+  code (Option (String, Vec String))
+
+block_step : Parse -> &str -> Parse
+block_step p line =
+  t = line.trim_end ()
+  s = t.trim_start ()
+  fence = s.starts_with "```"
+  | p.code.is_some () && fence = closed p
+  | p.code.is_some ()          = in_code p t
+  | fence                      = opened (flushed p) ((s.trim_start_matches '`').trim ())
+  | s.is_empty ()              = flushed p
+  | s.starts_with "#"          = pushed (flushed p) (Block::Heading (inline ((s.trim_start_matches '#').trim ())))
+  | (s.strip_prefix "- ") is Some item = pushed (flushed p) (Block::Bullet (inline item))
+  | (s.strip_prefix "* ") is Some item = pushed (flushed p) (Block::Bullet (inline item))
+  | _                          = para_line p s
+
+flushed : Parse -> Parse
+flushed p =
+  mut q = p
+  | !q.para.is_empty () =
+    text = q.para.join " "
+    q.out.push (Block::Para (inline (&text)))
+    q.para := Vec::new ()
+  q
+
+pushed : Parse -> Block -> Parse
+pushed p b =
+  mut q = p
+  q.out.push b
+  q
+
+opened : Parse -> &str -> Parse
+opened p lang =
+  mut q = p
+  q.code := Some ((lang.to_string (), Vec::new ()))
+  q
+
+in_code : Parse -> &str -> Parse
+in_code p line =
+  mut q = p
+  | q.code.as_mut () is Some c =
+    c.1.push (line.to_string ())
+  q
+
+closed : Parse -> Parse
+closed p =
+  mut q = p
+  | q.code.take () is Some c =
+    q.out.push (Block::Code c.0 (c.1.join "\n"))
+  q
+
+para_line : Parse -> &str -> Parse
+para_line p s =
+  mut q = p
+  q.para.push (s.to_string ())
+  q
+
+-- The blocks, an unclosed fence kept as code.
+ended : Parse -> Vec Block
+ended p = (closed p).out
+
+-- Inline markup the thread does not draw (bold, code ticks) left out.
+inline : &str -> String
+inline s = (s.replace "**" "").replace "`" ""
+
+-- The context the latest model call held (input, cache read and written),
+-- and the session's cost so far (millionths of a dollar), from its Usage.
+pub meter : &[Node] -> (u64, u64)
+meter content =
+  usage = ((content.iter ()).filter (\n -> kind_name (&n.kind) == "Usage")).collect () : Vec (&Node)
+  ctx = ((usage.last ()).map (\n -> num_of n "input_tokens" + num_of n "cache_read_tokens" + num_of n "cache_write_tokens")).unwrap_or 0
+  cost = (usage.iter ().map (\n -> num_of n "cost_micros")).sum () : u64
+  (ctx, cost)
+
+-- A whole-number property, 0 when absent.
+pub num_of : &Node -> &str -> u64
+num_of n k = ((node_prop n k).and_then (\v -> v.parse ().ok ())).unwrap_or 0
+
+-- "42k ctx · $0.18".
+pub meter_text : (u64, u64) -> String
+meter_text m =
+  k = (m.0 + 500) / 1000
+  dollars = (m.1 as f64) / 1000000.0
+  "{k}k ctx · ${dollars:.2}"
+
+-- The slash commands the composer offers.
+pub commands : Vec (&'static str)
+commands = ["/compact", "/clear", "/context", "/cost", "/model", "/review", "/init", "/memory", "/agents"].to_vec ()
+
+-- What the composer suggests for its text: a `/` command it starts, or for a
+-- last word `@…` the graph's files whose path holds it. Each is (label, the
+-- text it completes to).
+pub suggestions : &Graph -> &str -> Vec (String, String)
+suggestions g text =
+  last = ((text.rsplit ' ').next ()).unwrap_or ""
+  head = (text.strip_suffix last).unwrap_or ""
+  | text.starts_with "/" && !text.contains ' ' =
+    ((commands ().into_iter ().filter (\c -> c.starts_with text && *c != text)).map (\c -> (c.to_string (), "{c} "))).collect ()
+  | last.starts_with "@" =
+    want = (last.strip_prefix "@").unwrap_or ""
+    paths = ((g.nodes.values ().filter (\n -> kind_name (&n.kind) == "File")).filter_map (\n -> node_prop n "path")).collect () : BTreeSet String
+    ((((paths.into_iter ()).filter (\p -> p.contains want)).take 6).map (\p -> (p.clone (), "{head}@{p} "))).collect ()
+  | _ = Vec::new ()
+
+-- A node dropped on the composer: its mention (a file's path, else its
+-- label) after the text.
+pub mentioned : &str -> &Node -> String
+mentioned text n =
+  what = (node_prop n "path").unwrap_or (n.label.clone ())
+  sep =
+    | text.is_empty () || text.ends_with ' ' = ""
+    | _                                     = " "
+  "{text}{sep}@{what} "
+
+@cfg test
+node : &str -> Kind -> Vec (&str, &str) -> Node
+node id kind props = Node {
+  id = id.to_string (),
+  kind,
+  label = id.to_string (),
+  props = (props.iter ().map (\p -> (p.0.to_string (), p.1.to_string ()))).collect (),
+  since = 0,
+}
+
+test "a long text comes from its blob, and shows … until it is in"
+  m = node "m1" (Kind::Other ("Message".to_string ())) ([("role", "assistant"), ("text_ref", "ab")].to_vec ())
+  chat = Chat::default ()
+  assert_eq! \-> text_of (&m) "text" (&chat) \-> Some ("…".to_string ())
+  in_ = with_blob chat ("ab".to_string ()) ("the whole reply".to_string ())
+  assert_eq! \-> text_of (&m) "text" (&in_) \-> Some ("the whole reply".to_string ())
+  assert_eq! \-> text_of (&m) "input" (&in_) \-> None
+
+test "markdown: paragraphs, headings, bullets and fenced code"
+  b = blocks "# Done\n\nI added **mul** to `calc.py`:\n\n```python\ndef mul(a, b):\n    return a * b\n```\n- one\n- two"
+  assert_eq! \-> b \-> [Block::Heading ("Done".to_string ()), Block::Para ("I added mul to calc.py:".to_string ()), Block::Code ("python".to_string ()) ("def mul(a, b):\n    return a * b".to_string ()), Block::Bullet ("one".to_string ()), Block::Bullet ("two".to_string ())].to_vec ()
+
+test "the meter: the latest call's context, the summed cost"
+  u1 = node "u1" (Kind::Other ("Usage".to_string ())) ([("input_tokens", "10"), ("cache_read_tokens", "1000"), ("cost_micros", "20000")].to_vec ())
+  u2 = node "u2" (Kind::Other ("Usage".to_string ())) ([("input_tokens", "200"), ("cache_read_tokens", "41000"), ("cache_write_tokens", "300"), ("cost_micros", "160000")].to_vec ())
+  m = meter (&[u1, u2])
+  assert_eq! \-> m \-> (41500, 180000)
+  assert_eq! \-> meter_text m \-> "42k ctx · $0.18"
+
+test "the composer suggests commands after / and files after @, and mentions what is dropped on it"
+  f = node "f1" (Kind::Other ("File".to_string ())) ([("path", "src/calc.py")].to_vec ())
+  mut g = crate::model::empty ()
+  g.nodes.insert ("f1".to_string ()) (f.clone ())
+  assert! \-> (suggestions (&g) "/co").iter ().any (\s -> s.0 == "/compact")
+  assert_eq! \-> suggestions (&g) "look at @calc" \-> [("src/calc.py".to_string (), ("look at @src/calc.py ".to_string ()))].to_vec ()
+  assert! \-> (suggestions (&g) "hello").is_empty ()
+  assert_eq! \-> mentioned "see" (&f) \-> "see @src/calc.py "
+
+test "thoughts unfold and fold, threads scroll but not past the latest line, partials clear"
+  c0 = Chat::default ()
+  c1 = toggled_thought c0 ("th1".to_string ())
+  assert! \-> c1.unfolded.contains ("th1")
+  assert! \-> !(toggled_thought c1 ("th1".to_string ())).unfolded.contains ("th1")
+  c2 = scrolled (scrolled (Chat::default ()) ("a".to_string ()) 200.0) ("a".to_string ()) (-500.0)
+  assert_eq! \-> c2.scroll["a"] \-> 0.0
+  c3 = with_partial (with_partial (Chat::default ()) ("a".to_string ()) ("Look".to_string ())) ("a".to_string ()) (String::new ())
+  assert! \-> c3.partials.is_empty ()

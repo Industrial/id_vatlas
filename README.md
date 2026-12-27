@@ -40,6 +40,8 @@ Rendered headlessly by `atlas --screenshot`, from the real program.
 |---|---|
 | ![Everything on the demo fleet: three hosts, their slots, sessions and what they touched](docs/screenshots/zoom-everything-fit.png) | ![Session s2 opened in place: its chat, tool calls and the pending git push](docs/screenshots/zoom-open.png) |
 | *Everything*, no filter: hosts, slots, sessions, artifacts (0.3) | A session opened in place: its chat (0.3) |
+| ![A vpilot 0.5.1 session opened: its markdown reply with a python block and Copy, a Bash row, the turn's late reply, the context meter](docs/screenshots/chat-live.png) | ![A vpilot 0.5.1 session waiting on a Bash permission with a prompt queued behind it](docs/screenshots/chat-live-waiting.png) |
+| The chat in the node, from vpilot 0.5.1's graph: markdown, code in JetBrains Mono with Copy, tool rows, the meter (0.4) | A request inline (Allow once · Always allow · Deny) and a queued prompt (0.4) |
 | ![Fleet distance: a session is a dot](docs/screenshots/zoom-fleet.png) | ![Host distance: slots and session pills](docs/screenshots/zoom-hosts.png) |
 | Semantic zoom, *fleet* (12%) | *hosts* (40%) |
 | ![Glance distance: session cards](docs/screenshots/zoom-glance.png) | ![Deep distance: tool output and diffs](docs/screenshots/zoom-deep.png) |
@@ -72,7 +74,7 @@ screenshots: the sources are in [`docs/mockups/`](docs/mockups/) (`.dc.html`).
 |---|---|---|
 | M1 | The whole transcript in the graph: messages, thinking, tool calls with input and output, subagents, todos, usage | id_vpilot 0.5 |
 | M2 | Semantic zoom (five levels) and containment layout: host, slot, session, what it spawned (done, see Screenshots) | id_vatlas 0.3 |
-| M3 | The chat in the node: thread, tool rows, diffs, inline permissions, composer with `/` and `@`, interrupt, queue, streaming | id_vatlas 0.4, id_vpilot 0.6 |
+| M3 | The chat in the node: thread, tool rows, diffs, inline permissions, composer with `/` and `@`, interrupt, queue, streaming (done, see Screenshots and [decision 0001](docs/decisions/0001-chat-rendering.md)) | id_vatlas 0.4, id_vpilot 0.5 |
 | M4 | Getting around: back and forward, breadcrumbs, ⌘K, saved lenses, selection sets, minimap, notifications | id_vatlas 0.5 |
 | M5 | Branching conversations: fork, edit and retry as graph branches | both |
 | M6 | The whole fleet over the mesh: one Atlas sees and steers every host | fleet epic |
