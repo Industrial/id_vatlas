@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1
+
+- The window renders on the CPU by default (#19). Atlas 0.3.0's window froze
+  an amdgpu/radv desktop: Vello's GPU compute timed out the gfx ring, the
+  device was lost, and wgpu crashed inside Blitz's window renderer. Now
+  Blitz's shell and the canvas are one vello_cpu scene shown through a
+  softbuffer surface, and no GPU device is created. `atlas --gpu` keeps the
+  wgpu window, for machines where it is known to work.
+- Screenshots go through the same CPU renderer as the window.
+
 ## 0.3.0
 
 M2 of the "chat inside the graph" design (#10).
