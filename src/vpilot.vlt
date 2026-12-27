@@ -130,6 +130,26 @@ pub deny_line : &str -> &str -> String
 deny_line id reason = rust
   serde_json::json!({"op": "answer", "id": id, "allow": false, "reason": reason}).to_string()
 
+-- A new session with this one's conversation (vpilot's `fork`, Claude Code's
+-- `--resume ID --fork-session`), up to a turn (a graph Turn) when given.
+pub fork_line : &str -> Option String -> String
+fork_line id turn = rust
+  let mut v = serde_json::json!({"op": "fork", "id": id});
+  if let Some(t) = turn {
+      v["turn"] = serde_json::Value::String(t);
+  }
+  v.to_string()
+
+-- A new session from before a turn, its prompt sent again, or `prompt`
+-- instead (an edit).
+pub retry_line : &str -> &str -> Option String -> String
+retry_line id turn prompt = rust
+  let mut v = serde_json::json!({"op": "retry", "id": id, "turn": turn});
+  if let Some(p) = prompt {
+      v["prompt"] = serde_json::Value::String(p);
+  }
+  v.to_string()
+
 pub watch_line : &str -> String
 watch_line id = rust
   serde_json::json!({"op": "watch", "id": id}).to_string()
@@ -401,6 +421,10 @@ instance AtlasCommands VpilotCommands
   interrupt it session = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> interrupt_line (&s))
   start : &Self -> String -> Effect () CommandError HNil
   start it slot = started_in (it.socket.clone ()) slot
+  fork : &Self -> String -> Option String -> Effect () CommandError HNil
+  fork it session turn = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> fork_line (&s) (turn.clone ()))
+  retry : &Self -> String -> String -> Option String -> Effect () CommandError HNil
+  retry it session turn prompt = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> retry_line (&s) (&turn) (prompt.clone ()))
 
 -- What a running session's assistant is writing, from vpilot's `watch` on
 -- its socket: each element the latest partial text, "" once the turn's
@@ -600,6 +624,9 @@ test "watch lines: a partial's text, a reply or a stop clears it, the rest says 
   assert_eq! \-> partial_in "{{\"event\":\"partial\",\"session\":\"v1\",\"text\":\"Done.\",\"message_id\":\"m1\",\"final\":true,\"source\":\"hook\"}}" \-> Some (String::new ())
   assert_eq! \-> always_line "v1" \-> "{{\"allow\":true,\"always\":true,\"id\":\"v1\",\"op\":\"answer\"}}"
   assert_eq! \-> deny_line "v1" "use probe2" \-> "{{\"allow\":false,\"id\":\"v1\",\"op\":\"answer\",\"reason\":\"use probe2\"}}"
+  assert_eq! \-> fork_line "v1" None \-> "{{\"id\":\"v1\",\"op\":\"fork\"}}"
+  assert_eq! \-> fork_line "v1" (Some ("t7".to_string ())) \-> "{{\"id\":\"v1\",\"op\":\"fork\",\"turn\":\"t7\"}}"
+  assert_eq! \-> retry_line "v1" "t7" (Some ("try again".to_string ())) \-> "{{\"id\":\"v1\",\"op\":\"retry\",\"prompt\":\"try again\",\"turn\":\"t7\"}}"
 
 test "a tool call's input says what it works on"
   assert_eq! \-> input_summary "{{\"file_path\":\"/w/calc.py\"}}" \-> "/w/calc.py"

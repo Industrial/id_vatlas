@@ -154,7 +154,7 @@ act w atlas n a = rust
           Exit::Failure(cause) => format!("{label} failed: {cause:?}"),
       };
       let mut next = with_status(atlas.read().clone(), message);
-      if a == crate::actions::Action::SendPrompt {
+      if a == crate::actions::Action::SendPrompt || a == crate::actions::Action::Edit {
           next = with_prompt(next, String::new());
       }
       atlas.set(next);

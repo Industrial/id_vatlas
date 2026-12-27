@@ -159,7 +159,13 @@ owner_of g ix id depth =
 -- with a `spawned` edge to it.
 spawner_of : &Graph -> &Index -> &str -> Option String
 spawner_of g ix id =
-  e = (ins_of ix id).into_iter ().find (\e -> e.pred == "spawned")
+  -- A fork (vpilot 0.7) hangs off the turn or session it forked from.
+  forked = ((outs_of ix id).into_iter ().find (\e -> e.pred == "forked_from" || e.pred == "resumed_from")).map (\e -> Edge {
+    from = e.to.clone (),
+    to = e.from.clone (),
+    ...e.clone ()
+  })
+  e = ((ins_of ix id).into_iter ().find (\e -> e.pred == "spawned")).or forked
   | e is Some e && role_in g (&e.from) == Some Card    = Some e.from
   | e is Some e && role_in g (&e.from) == Some Content = owner_of g ix (&e.from) 4
   | _                                                  = None
@@ -595,6 +601,19 @@ test "a subagent is stacked right under the session that spawned it"
   assert_eq! \-> review.parent \-> s2.parent
   assert! \-> review.y > s2.y
   assert! \-> (review.x - s2.x).abs () < 1e-9
+
+test "a fork hangs under the session whose turn it forked from, both in view"
+  g0 = apply_all empty (&crate::demo::history ())
+  cs = (crate::commands::forked (&g0) "agent:s2" (Some ("turn:s2/1".to_string ())) None 9).expect "forks"
+  ds = (cs.iter ().map (\c -> crate::model::delta 900 9 (c.clone ()))).collect () : Vec Delta
+  g = apply_all g0 (&ds)
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  s2 = &l.bodies["agent:s2"]
+  fork = &l.bodies["agent:s2~f1"]
+  assert_eq! \-> fork.parent \-> s2.parent
+  assert! \-> fork.y > s2.y
+  assert! \-> (fork.x - s2.x).abs () < 1e-9
 
 test "artifacts sit beside what touched them, outside things go elsewhere"
   t = demo_laid ()

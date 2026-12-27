@@ -180,7 +180,6 @@ age ms =
   | s < 3600 = "{s.div_euclid 60}m"
   | _        = "{s.div_euclid 3600}h"
 
-@cfg test
 pub node : &str -> Kind -> i64 -> Node
 node id kind since = Node {
   id = id.to_string (),
@@ -190,7 +189,6 @@ node id kind since = Node {
   since,
 }
 
-@cfg test
 pub edge : &str -> &str -> &str -> &str -> i64 -> Edge
 edge id from to pred since = Edge {
   id = id.to_string (),
