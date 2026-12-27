@@ -227,8 +227,8 @@ laid_out g v opened =
   -- or none: then the card goes elsewhere).
   slot_host = ((slots.iter ()).map (\s -> (s.clone (), host_of_container g (&ix) s))).collect () : BTreeMap String (Option String)
   card_group = ((cards.iter ()).map (\c -> (c.clone (), group_for g (&ix) (&ids) c))).collect () : BTreeMap String String
-  chip_place = ((chips.iter ()).map (\c -> (c.clone (), chip_place g (&ix) (&card_group) (&slot_host) c))).collect () : BTreeMap String (String, Option String)
-  regions = ((hosts.into_iter ()).chain (region_needed (&card_group) (&chip_place))).collect () : Vec String
+  chip_place = ((chips.iter ()).map (\c -> (c.clone (), chip_place g (&ix) (&card_group) (&slot_host) (&hosts) c))).collect () : BTreeMap String (String, Option String)
+  regions = ((hosts.clone ().into_iter ()).chain (region_needed (&card_group) (&chip_place))).collect () : Vec String
   placed = regions.iter ().fold (Vec::new ()) (\acc r -> acc_region acc g (&ix) r (&slots) (&slot_host) (&card_group) (&chip_place) opened)
   shelved = shelf (&placed)
   Layout {
@@ -245,14 +245,26 @@ group_for g ix ids c =
   | _ = host_group (&elsewhere ())
 
 -- Where a chip goes: its region and the card it sits beside.
-chip_place : &Graph -> &Index -> &BTreeMap String String -> &BTreeMap String (Option String) -> &str -> (String, Option String)
-chip_place g ix card_group slot_host c =
+chip_place : &Graph -> &Index -> &BTreeMap String String -> &BTreeMap String (Option String) -> &[String] -> &str -> (String, Option String)
+chip_place g ix card_group slot_host hosts c =
   card = chip_card g ix c 1
   kind = ((g.nodes.get (c)).map (\n -> kind_name (&n.kind))).unwrap_or_default ()
   region = (card.as_ref ().and_then (\k -> card_group.get (k.as_str ()))).and_then (\grp -> region_of_group grp slot_host)
   | outside_kinds ().contains (&kind.as_str ()) = (elsewhere (), card)
   | region is Some r                           = (r, card)
+  | card.is_none () && (host_up ix hosts c 2).is_some () = ((host_up ix hosts c 2).unwrap_or_default (), card)
   | _                                          = (elsewhere (), card)
+
+-- A laid-out host an artifact belongs to, by its own edges (a repository
+-- part_of a host, a branch part_of that repository).
+host_up : &Index -> &[String] -> &str -> u32 -> Option String
+host_up ix hosts c depth =
+  outs = outs_of ix c
+  direct = (outs.iter ().find (\e -> hosts.contains (&e.to))).map (\e -> e.to.clone ())
+  -- Bindings are strict: the depth guards the recursion itself.
+  via = (outs.iter ().filter (\_e -> depth > 0)).find_map (\e -> host_up ix hosts (&e.to) (depth - 1))
+  | direct.is_some () = direct
+  | _                 = via
 
 region_of_group : &String -> &BTreeMap String (Option String) -> Option String
 region_of_group grp slot_host =
@@ -665,3 +677,18 @@ test "five thousand nodes lay out, and only what is on screen is drawn"
   eprintln! \-> "layout {} bodies in {:?}; {} visible, {} marks in {:?}" \-> l.bodies.len () \-> laid \-> seen \-> ms.len () \-> drawn
   assert! \-> seen < l.bodies.len () / 10
   assert! \-> ms.len () < 2000
+
+test "a repository and its branch sit in the host they are part of"
+  cs = [ Change::NodeUp (node "host:d" Kind::Host 1)
+       , Change::NodeUp (node "repo:r" Kind::Repository 1)
+       , Change::EdgeUp (edge "e1" "repo:r" "host:d" "part_of" 1)
+       , Change::NodeUp (node "branch:b" (crate::model::kind_of "Branch") 1)
+       , Change::EdgeUp (edge "e2" "branch:b" "repo:r" "part_of" 1)
+       ].to_vec ()
+  ds = ((cs.into_iter ().enumerate ()).map (\p -> delta ((p.0 as u64) + 1) 1 p.1)).collect () : Vec Delta
+  g = apply_all empty (&ds)
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  assert_eq! \-> l.bodies["repo:r"].parent \-> Some ("host:d".to_string ())
+  assert_eq! \-> l.bodies["branch:b"].parent \-> Some ("host:d".to_string ())
+  assert! \-> !l.bodies.contains_key (elsewhere ().as_str ())
