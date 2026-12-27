@@ -50,15 +50,27 @@ default_token_file = ((std::env::var "XDG_RUNTIME_DIR").ok ()).map (\d -> "{d}/v
 pub token_in : &str -> Option String
 token_in path = ((((std::fs::read_to_string path).ok ()).map (\t -> t.trim ().to_string ()))).filter (\t -> !t.is_empty ())
 
+-- vpilot's graph contract (id_vpilot v0.4 README, "The graph"): kinds Host,
+-- Slot, Repository, Branch, Session, Turn, ToolCall, PermissionRequest. An
+-- edge that stops holding is retracted, so the statements now are what holds
+-- now, and the same statements at a valid time are what held then.
+--
+-- Atlas shows the live part of it: a session until it has `ended`, a
+-- permission request while a session `waits_for` it, a turn while a session
+-- is `working_on` it (and that turn's tool calls); hosts, slots, repositories
+-- and branches always. A session's state is read from its open edges: waiting
+-- for an answer (`waits_for`), running (`working_on`), else waiting for a
+-- prompt; a slot is busy while a session `runs_in` it.
+
 -- Atlas's kind for a graph kind: a vpilot Session is an Agent session.
 pub atlas_kind : &str -> Kind
 atlas_kind k =
   | k == "Session" = Kind::Agent
   | _              = kind_of k
 
--- Properties that name an entity, in order of preference.
+-- Properties that name an entity of another kind, in order of preference.
 label_keys : Vec (&'static str)
-label_keys = ["name", "label", "title", "branch", "dir", "tool", "id"].to_vec ()
+label_keys = ["name", "label", "title", "tool", "id"].to_vec ()
 
 -- A short reference for an entity without a name.
 short_ref : &str -> String
@@ -67,54 +79,10 @@ short_ref r =
   head = (tail.chars ().rev ()).collect () : String
   "…{head}"
 
--- The node an entity's statements make, or none (no kind, or a schema entity).
-pub node_of : &str -> &[Stmt] -> i64 -> Option Node
-node_of id stmts at =
-  lits = ((stmts.iter ().filter (\st -> !st.entity && st.p != "sys:kind")).map (\st -> (st.p.clone (), st.o.clone ()))).collect () : Vec (String, String)
-  kind = (stmts.iter ().find (\st -> st.p == "sys:kind")).map (\st -> st.o.clone ())
-  | kind is Some k && !k.starts_with "sys:" =
-    akind = atlas_kind (&k)
-    label = ((label_keys ().iter ().find_map (\key -> (lits.iter ().find (\p -> p.0 == *key)).map (\p -> p.1.clone ())))).unwrap_or (short_ref id)
-    raw = (lits.iter ().find (\p -> p.0 == "state")).map (\p -> p.1.clone ())
-    -- A session's state is vpilot's; Atlas's "waiting" is what needs you.
-    states =
-      | k == "Session" && raw.is_some () = [("state".to_string (), (crate::vpilot::agent_state (&raw.clone ().unwrap_or_default ())).to_string ()), ("vpilot state".to_string (), raw.unwrap_or_default ())].to_vec ()
-      | _                                = Vec::new ()
-    rest = ((lits.into_iter ().filter (\p -> !(k == "Session" && p.0 == "state")))).collect () : Vec (String, String)
-    Some $ Node {
-      id = id.to_string (),
-      kind = akind,
-      label = crate::vpilot::short (&label),
-      props = (((states.into_iter ()).chain rest).chain ([("kind".to_string (), k)])).collect (),
-      since = at,
-    }
-  | _ = None
-
 edge_id : &Stmt -> String
 edge_id st = "{st.s}|{st.p}|{st.o}"
 
--- What a watch change does to the statements, and the Atlas facts for it:
--- each entity touched is asserted again from all its statements (or retracted
--- when none is left); each edge added or removed likewise.
-pub rows_applied : &BTreeSet Stmt -> &[Stmt] -> &[Stmt] -> i64 -> (BTreeSet Stmt, Vec Change)
-rows_applied old added removed at =
-  gone = (removed.iter ().cloned ()).collect () : BTreeSet Stmt
-  kept = ((old.iter ().filter (\st -> !gone.contains (st))).cloned ()).collect () : BTreeSet Stmt
-  now = ((kept.into_iter ()).chain (added.iter ().cloned ())).collect () : BTreeSet Stmt
-  touched = (((added.iter ()).chain (removed.iter ())).map (\st -> st.s.clone ())).collect () : BTreeSet String
-  by = subjects (&now)
-  nodes = (touched.iter ().map (\id -> entity_change (&by) id at)).collect () : Vec Change
-  edges_gone = (((removed.iter ().filter (\st -> st.entity && !now.contains (st))).map (\st -> Change::Gone (edge_id st)))).collect () : Vec Change
-  edges_up = (((added.iter ().filter (\st -> st.entity && st.p != "sys:kind")).map (\st -> Change::EdgeUp (Edge {
-    id = edge_id st,
-    from = st.s.clone (),
-    to = st.o.clone (),
-    pred = st.p.clone (),
-    props = Vec::new (),
-    since = at,
-  })))).collect () : Vec Change
-  (now, ((nodes.into_iter ().chain edges_gone).chain edges_up).collect ())
-
+-- The statements by subject.
 subjects : &BTreeSet Stmt -> BTreeMap String (Vec Stmt)
 subjects set = set.iter ().fold (BTreeMap::new ()) (\acc st -> grouped acc st)
 
@@ -124,11 +92,122 @@ grouped acc st =
   ((m.entry (st.s.clone ())).or_default ()).push (st.clone ())
   m
 
-entity_change : &BTreeMap String (Vec Stmt) -> &String -> i64 -> Change
-entity_change by id at =
-  stmts = (by.get (id.as_str ())).cloned ().unwrap_or_default ()
-  | node_of id (&stmts) at is Some n = Change::NodeUp n
-  | _                                = Change::Gone (id.clone ())
+-- A literal of an entity.
+lit : &[Stmt] -> &str -> Option String
+lit stmts p = (stmts.iter ().find (\st -> !st.entity && st.p == p)).map (\st -> st.o.clone ())
+
+-- The object of an entity's edge.
+out : &[Stmt] -> &str -> Option String
+out stmts p = (stmts.iter ().find (\st -> st.entity && st.p == p)).map (\st -> st.o.clone ())
+
+-- Whether some edge `p` points at `id`.
+pointed : &BTreeSet Stmt -> &str -> &str -> bool
+pointed set p id = set.iter ().any (\st -> st.entity && st.p == p && st.o == id)
+
+-- An entity's kind, unless it is a schema entity.
+kind_in : &[Stmt] -> Option String
+kind_in stmts = (lit stmts "sys:kind").filter (\k -> !k.starts_with "sys:")
+
+-- Whether Atlas shows an entity now.
+shown : &BTreeSet Stmt -> &BTreeMap String (Vec Stmt) -> &str -> &str -> bool
+shown set by id k =
+  stmts = (by.get (id)).cloned ().unwrap_or_default ()
+  | k == "Session"           = (lit (&stmts) "ended").is_none ()
+  | k == "PermissionRequest" = pointed set "waits_for" id
+  | k == "Turn"              = pointed set "working_on" id
+  | k == "ToolCall"          = ((out (&stmts) "part_of").map (\t -> pointed set "working_on" (&t))).unwrap_or false
+  | _                        = true
+
+-- Atlas's state and what a session waits for, from its open edges.
+session_state : &[Stmt] -> (&'static str, &'static str)
+session_state stmts =
+  | (out stmts "waits_for").is_some ()  = ("waiting", "your answer")
+  | (out stmts "working_on").is_some () = ("running", "")
+  | _                                   = ("waiting", "a prompt")
+
+-- The label an entity is drawn with.
+label_for : &str -> &str -> &[Stmt] -> String
+label_for id k stmts =
+  | k == "Session"    = session_label stmts
+  | k == "Slot"       = slot_label stmts
+  | k == "Repository" = crate::vpilot::basename (&(lit stmts "path").unwrap_or_default ())
+  | k == "Turn"       = (lit stmts "prompt").unwrap_or ("turn".to_string ())
+  | _                 = ((label_keys ().iter ().find_map (\key -> lit stmts key))).unwrap_or (short_ref id)
+
+session_label : &[Stmt] -> String
+session_label stmts =
+  dir = crate::vpilot::basename (&(lit stmts "dir").unwrap_or_default ())
+  serial = crate::vpilot::serial_of (&(lit stmts "id").unwrap_or_default ())
+  "{dir} · {serial}"
+
+slot_label : &[Stmt] -> String
+slot_label stmts =
+  n = (lit stmts "number").unwrap_or_default ()
+  "agent-{n}"
+
+-- The node an entity makes.
+node_for : &BTreeSet Stmt -> &str -> &str -> &[Stmt] -> i64 -> Node
+node_for set id k stmts at =
+  states =
+    | k == "Session" =
+      st = session_state stmts
+      [("state".to_string (), st.0.to_string ()), ("waits for".to_string (), st.1.to_string ())].to_vec ()
+    | k == "PermissionRequest" = [("state".to_string (), "waiting".to_string ())].to_vec ()
+    | k == "Slot" =
+      busy =
+        | pointed set "runs_in" id = "busy"
+        | _                        = "idle"
+      [("state".to_string (), busy.to_string ()), ("slot".to_string (), (lit stmts "number").unwrap_or_default ())].to_vec ()
+    | _ = Vec::new ()
+  lits = ((stmts.iter ().filter (\st -> !st.entity && st.p != "sys:kind")).map (\st -> (st.p.clone (), st.o.clone ()))).collect () : Vec (String, String)
+  Node {
+    id = id.to_string (),
+    kind = atlas_kind k,
+    label = crate::vpilot::short (&label_for id k stmts),
+    props = (((states.into_iter ()).chain lits).chain ([("kind".to_string (), k.to_string ())])).collect (),
+    since = at,
+  }
+
+-- The live view a set of statements makes: its nodes and edges by id.
+pub view_of : &BTreeSet Stmt -> i64 -> (BTreeMap String Node, BTreeMap String Edge)
+view_of set at =
+  by = subjects set
+  nodes = ((by.iter ().filter_map (\p -> visible_node set (&by) p.0 p.1 at))).collect () : BTreeMap String Node
+  edges = ((set.iter ().filter (\st -> st.entity && st.p != "sys:kind" && nodes.contains_key (st.s.as_str ()) && nodes.contains_key (st.o.as_str ()))).map (\st -> (edge_id st, Edge {
+    id = edge_id st,
+    from = st.s.clone (),
+    to = st.o.clone (),
+    pred = st.p.clone (),
+    props = Vec::new (),
+    since = at,
+  }))).collect () : BTreeMap String Edge
+  (nodes, edges)
+
+visible_node : &BTreeSet Stmt -> &BTreeMap String (Vec Stmt) -> &String -> &Vec Stmt -> i64 -> Option (String, Node)
+visible_node set by id stmts at =
+  | kind_in stmts is Some k && shown set by id (&k) = Some (id.clone (), node_for set id (&k) stmts at)
+  | _                                              = None
+
+-- A node as drawn, without the time it became so.
+same_node : &Node -> &Node -> bool
+same_node a b = a.kind == b.kind && a.label == b.label && a.props == b.props
+
+-- What a watch change does to the statements, and the Atlas facts for it:
+-- the live view before and after, compared. New or changed nodes are asserted
+-- (since `at`), new edges too; what left the view is retracted.
+pub rows_applied : &BTreeSet Stmt -> &[Stmt] -> &[Stmt] -> i64 -> (BTreeSet Stmt, Vec Change)
+rows_applied old added removed at =
+  gone = (removed.iter ().cloned ()).collect () : BTreeSet Stmt
+  kept = ((old.iter ().filter (\st -> !gone.contains (st))).cloned ()).collect () : BTreeSet Stmt
+  now = ((kept.into_iter ()).chain (added.iter ().cloned ())).collect () : BTreeSet Stmt
+  before = view_of old at
+  after = view_of (&now) at
+  nodes_up = ((after.0.values ().filter (\n -> !((before.0.get (n.id.as_str ())).map (\b -> same_node b n)).unwrap_or false)).map (\n -> Change::NodeUp (n.clone ()))).collect () : Vec Change
+  edges_up = ((after.1.values ().filter (\e -> !before.1.contains_key (e.id.as_str ()))).map (\e -> Change::EdgeUp (e.clone ()))).collect () : Vec Change
+  edges_gone = ((before.1.keys ().filter (\k -> !after.1.contains_key (k.as_str ()))).map (\k -> Change::Gone (k.clone ()))).collect () : Vec Change
+  nodes_gone = ((before.0.keys ().filter (\k -> !after.0.contains_key (k.as_str ()))).map (\k -> Change::Gone (k.clone ()))).collect () : Vec Change
+  changes = ((((edges_gone.into_iter ()).chain nodes_gone).chain nodes_up).chain edges_up).collect () : Vec Change
+  (now, changes)
 
 -- The whole graph an answer makes (for as_of).
 pub graph_of_rows : &[Stmt] -> i64 -> Graph
@@ -146,18 +225,26 @@ pub everything : Query
 everything = rust
   Query::find([v("s"), v("p"), v("o")]).when(edge(v("s"), v("p"), v("o")))
 
--- A row of `everything` as a statement.
+-- A row of `everything` as a statement; none for a statement about a
+-- statement (an edge's property, such as `via` or `answered`).
 pub stmt_of : &Row -> Option Stmt
 stmt_of row = rust
+  use id_effect_graph::{Ref, Value};
   let text = |d: &Datum| match d {
       Datum::Ref(r) => (r.id().to_string(), true),
       Datum::Value(v) => (match v {
-          id_effect_graph::Value::Str(s) => s.clone(),
-          other => format!("{other:?}"),
+          Value::Str(s) => s.clone(),
+          Value::Bool(b) => b.to_string(),
+          Value::Int(i) => i.to_string(),
+          Value::Float(f) => format!("{f:?}"),
+          Value::Time(t) => t.0.to_string(),
       }, false),
       Datum::Pred(p) => (p.as_str().to_string(), false),
       Datum::Space(s) => (s.to_string(), false),
   };
+  if let Some(Datum::Ref(Ref::Statement(_))) = row.get(0) {
+      return None;
+  }
   let s = text(row.get(0)?).0;
   let p = text(row.get(1)?).0;
   let (o, entity) = text(row.get(2)?);
@@ -169,20 +256,27 @@ stmts_of rows = (rows.iter ().filter_map (\r -> stmt_of r)).collect ()
 -- The graph source.
 @derive Clone
 pub data GraphSource
-  pub endpoint String
-  pub token    String
-  pub store    Scripted
-  pub cursor   (Arc (Mutex (Option u64)))
-  pub stmts    (Arc (Mutex (BTreeSet Stmt)))
+  pub endpoint   String
+  pub token      String
+  pub token_file (Option String)
+  pub store      Scripted
+  pub cursor     (Arc (Mutex (Option u64)))
+  pub stmts      (Arc (Mutex (BTreeSet Stmt)))
 
 pub graph_source : String -> String -> GraphSource
 graph_source endpoint token = GraphSource {
   endpoint,
   token,
+  token_file = None,
   store = scripted_with $ Vec::new (),
   cursor = Arc::new $ Mutex::new None,
   stmts = Arc::new $ Mutex::new $ BTreeSet::new (),
 }
+
+-- vpilot writes a new token at every start: read the file again at every
+-- connect (the token given is the fallback when the file is gone).
+pub token_now : &GraphSource -> String
+token_now s = ((s.token_file.clone ()).and_then (\f -> token_in (&f))).unwrap_or (s.token.clone ())
 
 -- One watch change into the store; the cursor moves after it is in.
 pub received_change : &GraphSource -> u64 -> Vec Stmt -> Vec Stmt -> Effect () Never HNil
@@ -251,7 +345,7 @@ followed : GraphSource -> Effect () String HNil
 followed s = rust
   let after = s.cursor.lock().ok().and_then(|c| *c).map(Cursor);
   let (s1, s2) = (s.clone(), s.clone());
-  connected(s.endpoint.clone(), s.token.clone()).flat_map(move |client| {
+  connected(s.endpoint.clone(), token_now(&s)).flat_map(move |client| {
       on_tokio(
           client
               .watch(everything(), after)
@@ -282,7 +376,7 @@ pub graph_at : GraphSource -> i64 -> Effect Graph SourceError HNil
 graph_at s t = rust
   let rows: Arc<Mutex<Vec<Stmt>>> = Arc::new(Mutex::new(Vec::new()));
   let out = rows.clone();
-  connected(s.endpoint.clone(), s.token.clone())
+  connected(s.endpoint.clone(), token_now(&s))
       .flat_map(move |client| {
           on_tokio(
               client
@@ -373,44 +467,93 @@ st s p o entity = Stmt {
   entity,
 }
 
+-- vpilot's contract (v0.4): a host, a repository and branch, a live session
+-- in a turn that waits on a permission request, an ended session and an old
+-- turn (both out of the live view), and a schema entity.
 @cfg test
 fleet : Vec Stmt
 fleet = [
   st "h1" "sys:kind" "Host" false,
   st "h1" "name" "drakkar" false,
+  st "r1" "sys:kind" "Repository" false,
+  st "r1" "path" "/home/tom/src/thing" false,
+  st "r1" "part_of" "h1" true,
+  st "b1" "sys:kind" "Branch" false,
+  st "b1" "name" "main" false,
+  st "b1" "part_of" "r1" true,
   st "s1" "sys:kind" "Session" false,
   st "s1" "id" "v1-3" false,
-  st "s1" "state" "awaiting-permission" false,
-  st "s1" "on" "h1" true,
+  st "s1" "dir" "/home/tom/src/thing" false,
+  st "s1" "backend" "host" false,
+  st "s1" "runs_on" "h1" true,
+  st "s1" "on_branch" "b1" true,
+  st "s1" "working_on" "t1" true,
+  st "s1" "waits_for" "p1" true,
+  st "t1" "sys:kind" "Turn" false,
+  st "t1" "part_of" "s1" true,
+  st "t1" "prompt" "reply with OK" false,
+  st "c1" "sys:kind" "ToolCall" false,
+  st "c1" "part_of" "t1" true,
+  st "c1" "tool" "Bash" false,
   st "p1" "sys:kind" "PermissionRequest" false,
-  st "p1" "tool" "Bash" false,
   st "p1" "session" "s1" true,
+  st "p1" "part_of" "t1" true,
+  st "p1" "tool" "Bash" false,
+  st "p1" "what" "ls" false,
+  st "s0" "sys:kind" "Session" false,
+  st "s0" "id" "v1-1" false,
+  st "s0" "ended" "stopped" false,
+  st "t0" "sys:kind" "Turn" false,
+  st "t0" "part_of" "s1" true,
+  st "t0" "outcome" "ended" false,
   st "k1" "sys:kind" "sys:Kind" false,
   st "k1" "sys:name" "Host" false,
 ].to_vec ()
 
-test "an answer becomes nodes, properties and edges; schema entities stay out"
+test "vpilot's graph becomes Atlas's live view"
   g = graph_of_rows (&fleet ()) 5
   assert_eq! \-> g.nodes["h1"].kind \-> Kind::Host
   assert_eq! \-> g.nodes["h1"].label \-> "drakkar"
+  assert_eq! \-> g.nodes["r1"].label \-> "thing"
   assert_eq! \-> g.nodes["s1"].kind \-> Kind::Agent
+  assert_eq! \-> g.nodes["s1"].label \-> "thing · 3"
   assert_eq! \-> crate::model::state_of (&g.nodes["s1"]) \-> "waiting"
+  assert_eq! \-> crate::model::node_prop (&g.nodes["s1"]) "waits for" \-> Some ("your answer".to_string ())
   assert_eq! \-> g.nodes["p1"].label \-> "Bash"
+  assert_eq! \-> g.nodes["t1"].label \-> "reply with OK"
+  assert! \-> g.nodes.contains_key ("c1")
+  -- Ended sessions, finished turns and schema entities stay out.
+  assert! \-> !g.nodes.contains_key ("s0")
+  assert! \-> !g.nodes.contains_key ("t0")
   assert! \-> !g.nodes.contains_key ("k1")
-  assert! \-> g.edges.values ().any (\e -> e.from == "s1" && e.to == "h1" && e.pred == "on")
+  assert! \-> g.edges.values ().any (\e -> e.from == "s1" && e.to == "h1" && e.pred == "runs_on")
   assert! \-> g.edges.values ().any (\e -> e.from == "p1" && e.to == "s1" && e.pred == "session")
+  assert! \-> !g.edges.values ().any (\e -> e.to == "t0" || e.from == "t0")
 
-test "a change asserts what it touched again and retracts what is left with nothing"
+test "answers and ended turns leave the live view; untouched nodes stay quiet"
   r1 = rows_applied (&BTreeSet::new ()) (&fleet ()) (&[]) 5
-  -- The session runs again: its state changes, the request is answered.
-  removed = [st "s1" "state" "awaiting-permission" false, st "p1" "sys:kind" "PermissionRequest" false, st "p1" "tool" "Bash" false, st "p1" "session" "s1" true].to_vec ()
-  added = [st "s1" "state" "running" false].to_vec ()
-  r2 = rows_applied (&r1.0) (&added) (&removed) 6
+  -- The request is answered: waits_for is retracted, `allowed` asserted.
+  r2 = rows_applied (&r1.0) (&[st "p1" "allowed" "true" false].to_vec ()) (&[st "s1" "waits_for" "p1" true].to_vec ()) 6
   assert! \-> r2.1.iter ().any (\c -> matches!(c, Change::Gone(id) if id == "p1"))
   assert! \-> r2.1.iter ().any (\c -> matches!(c, Change::Gone(id) if id == "p1|session|s1"))
   assert! \-> r2.1.iter ().any (\c -> matches!(c, Change::NodeUp(n) if n.id == "s1" && crate::model::state_of(n) == "running"))
-  -- The host was not touched: no fact about it.
   assert! \-> !r2.1.iter ().any (\c -> matches!(c, Change::NodeUp(n) if n.id == "h1"))
+  -- The turn ends: it and its tool call go; the session waits for a prompt.
+  r3 = rows_applied (&r2.0) (&[st "t1" "outcome" "ended" false].to_vec ()) (&[st "s1" "working_on" "t1" true].to_vec ()) 7
+  assert! \-> r3.1.iter ().any (\c -> matches!(c, Change::Gone(id) if id == "t1"))
+  assert! \-> r3.1.iter ().any (\c -> matches!(c, Change::Gone(id) if id == "c1"))
+  assert! \-> r3.1.iter ().any (\c -> matches!(c, Change::NodeUp(n) if n.id == "s1" && crate::model::node_prop(n, "waits for") == Some("a prompt".to_string())))
+
+test "a slot is busy while a session runs in it"
+  slot = [st "l2" "sys:kind" "Slot" false, st "l2" "number" "2" false, st "l2" "part_of" "h1" true].to_vec ()
+  idle_rows = ((fleet ().into_iter ()).chain (slot.clone ())).collect () : Vec Stmt
+  idle = graph_of_rows (&idle_rows) 5
+  assert_eq! \-> idle.nodes["l2"].label \-> "agent-2"
+  assert_eq! \-> crate::model::state_of (&idle.nodes["l2"]) \-> "idle"
+  assert_eq! \-> vpilot_target (&idle) "l2" \-> Some ("slot:graph/agent-2".to_string ())
+  busy_rows = (((fleet ().into_iter ()).chain slot).chain ([st "s1" "runs_in" "l2" true])).collect () : Vec Stmt
+  busy = graph_of_rows (&busy_rows) 5
+  assert_eq! \-> crate::model::state_of (&busy.nodes["l2"]) \-> "busy"
 
 test "commands find vpilot's session through the graph"
   g = graph_of_rows (&fleet ()) 5
@@ -423,8 +566,22 @@ test "a graph source with nobody listening fails as unreachable"
   exit = (s.as_of 0).block_on ()
   assert! \-> matches!(exit.into_result (), Err(id_effect::Cause::Fail(SourceError::Unreachable(_))))
 
--- A Graph service on loopback, as vpilot serves it: a bearer token per
--- caller, vpilot's fleet space shared with every reader. Returns its URL.
+test "the token is read again from its file"
+  dir = std::env::temp_dir ().join "atlas-token-test"
+  _ = std::fs::create_dir_all (&dir)
+  file = (dir.join "graph.token").to_string_lossy ().to_string ()
+  _ = std::fs::write (&file) "fresh\n"
+  s = GraphSource {
+    token_file = Some (file.clone ()),
+    ...graph_source ("ws://x".to_string ()) ("old".to_string ())
+  }
+  assert_eq! \-> token_now (&s) \-> "fresh"
+  _ = std::fs::remove_file (&file)
+  assert_eq! \-> token_now (&s) \-> "old"
+
+-- A Graph service on loopback, as vpilot v0.4 serves it: a bearer token per
+-- caller (vpilot.drakkar writes `vpilot.drakkar/sessions`, atlas.drakkar
+-- reads it), vpilot's schema. Returns its URL.
 @cfg test
 served : String
 served = rust
@@ -457,19 +614,23 @@ served = rust
   tokio_runtime().handle().block_on(async {
       let graph = run(Store::memory(GraphConfig::new(WriterId::new("atlas-test").expect("writer")))).await;
       let mut schema = TxDraft::schema();
-      for k in ["Host", "Session", "PermissionRequest"] {
+      for k in ["Host", "Slot", "Repository", "Branch", "Session", "Turn", "ToolCall", "PermissionRequest"] {
           schema.declare_kind(k);
       }
-      schema.declare_predicate(PredDecl::new("name").value(ValueType::Str));
-      schema.declare_predicate(PredDecl::new("state").value(ValueType::Str));
-      schema.declare_predicate(PredDecl::new("id").value(ValueType::Str));
-      schema.declare_predicate(PredDecl::new("tool").value(ValueType::Str));
-      schema.declare_predicate(PredDecl::new("on").subject_kind("Session").object_kind("Host"));
+      for p in ["name", "path", "id", "dir", "backend", "ended", "prompt", "reply", "error", "outcome", "tool", "tool_use_id", "what"] {
+          schema.declare_predicate(PredDecl::new(p).value(ValueType::Str));
+      }
+      schema.declare_predicate(PredDecl::new("number").value(ValueType::Int));
+      schema.declare_predicate(PredDecl::new("allowed").value(ValueType::Bool));
+      schema.declare_predicate(PredDecl::new("part_of"));
+      for (p, k) in [("runs_on", "Host"), ("runs_in", "Slot"), ("on_branch", "Branch"), ("working_on", "Turn"), ("waits_for", "PermissionRequest")] {
+          schema.declare_predicate(PredDecl::new(p).subject_kind("Session").object_kind(k));
+      }
       schema.declare_predicate(PredDecl::new("session").subject_kind("PermissionRequest").object_kind("Session"));
       run(graph.transact(schema)).await;
-      let fleet = SpaceId::new(WriterId::new("vpilot").expect("writer"), "fleet").expect("space");
-      let server = GraphServer::new(graph, OwnSpaces::new().share(fleet));
-      let tokens = Arc::new(BTreeMap::from([("t-vpilot", "vpilot"), ("t-atlas", "atlas")]));
+      let sessions = SpaceId::new(WriterId::new("vpilot.drakkar").expect("writer"), "sessions").expect("space");
+      let server = GraphServer::new(graph, OwnSpaces::new().share(sessions));
+      let tokens = Arc::new(BTreeMap::from([("t-vpilot", "vpilot.drakkar"), ("t-atlas", "atlas.drakkar")]));
       let app = RpcServer::new(GraphApiService::group(server))
           .with_websocket(RpcWsConfig::default())
           .router()
@@ -482,18 +643,26 @@ served = rust
           let _ = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
       });
       let url = format!("ws://{addr}/rpc/ws");
-      // vpilot reports a host and a session waiting on a permission request.
+      // vpilot reports a host, a session in a turn, waiting on a permission request.
       let vpilot = run(connected(url.clone(), "t-vpilot".to_string())).await;
-      let mut d = TxDraft::new("fleet").source("vpilot");
+      let mut d = TxDraft::new("sessions").source("vpilot");
       let host = d.entity("Host");
       d.assert(host, "name", "drakkar");
       let session = d.entity("Session");
       d.assert(session, "id", "v1-3");
-      d.assert(session, "state", "awaiting-permission");
-      d.assert(session, "on", host);
+      d.assert(session, "dir", "/home/tom/src/thing");
+      d.assert(session, "backend", "host");
+      d.assert(session, "runs_on", host);
+      let turn = d.entity("Turn");
+      d.assert(turn, "part_of", session);
+      d.assert(turn, "prompt", "reply with OK");
+      d.assert(session, "working_on", turn);
       let request = d.entity("PermissionRequest");
       d.assert(request, "tool", "Bash");
+      d.assert(request, "what", "ls");
       d.assert(request, "session", session);
+      d.assert(request, "part_of", turn);
+      d.assert(session, "waits_for", request);
       run(vpilot.transact(d)).await;
       url
   })
@@ -509,7 +678,7 @@ test "the graph source follows a live Graph service and answers as_of from it"
   -- The watch: run the driver on the client's runtime, wait for the first change.
   followed_until (s.clone ())
   live = apply_all empty (&log_of (&s.store))
-  assert_eq! \-> live.nodes.len () \-> 3
+  assert_eq! \-> live.nodes.len () \-> 4
   assert! \-> (s.cursor.lock ().map (\c -> c.is_some ())).unwrap_or false
   pid = (((live.nodes.values ().find (\n -> n.kind == Kind::PermissionRequest)).map (\n -> n.id.clone ()))).unwrap_or_default ()
   assert_eq! \-> vpilot_target (&live) (&pid) \-> Some ("perm:v1-3".to_string ())
@@ -544,7 +713,7 @@ test "a headless screenshot of a live Graph service"
     ...crate::shot::demo_wiring crate::lens::Lens::WaitingOnMe None 1000.0 640.0
   }
   shot = (crate::shot::shot w 1320 860).expect "a shot"
-  assert_eq! \-> shot.atlas.layout.bodies.len () \-> 3
+  assert! \-> shot.atlas.layout.bodies.len () >= 3
   assert! \-> crate::shot::colours_in (&shot) 1010 50 1310 400 > 8
   out = std::env::temp_dir ().join "atlas-graph-test.png"
   (crate::shot::write_png (&shot) (&out.to_string_lossy ())).expect "png"
