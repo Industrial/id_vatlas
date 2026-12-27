@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.4.0
+
+M3 of the "chat inside the graph" design (#11), on vpilot 0.6.2.
+
+- An open session shows its whole chat inside its card, drawn by Vello
+  (decision 0001): markdown (paragraphs, headings, bullets, fenced code),
+  code in JetBrains Mono with Copy, folded thinking, tool rows linked to
+  the files they touched, the turn's reply, queued prompts (dashed) and the
+  text being written (vpilot's `watch` partials, the whole message so far).
+- A permission request is answered inline: Allow once, Always allow, Deny.
+  Text typed in the composer before Deny is sent as the reason (vpilot 0.6:
+  Claude is told why and the turn goes on).
+- The composer is the DOM, laid over the card: Enter sends (vpilot queues it
+  while a turn runs), Esc interrupts, `/` suggests commands, `@` suggests
+  graph nodes, and a chip dragged onto it is mentioned.
+- The context and cost meter, the model and effort chip, and the permission
+  mode when it is not the default.
+- Long texts come from vpilot's `/blobs/HEX`; a live session keeps its
+  whole chat, finished turns and its subagents' own work included.
+- Chips sit beside their session, in its container, so edges do not cross
+  cards. `--open` takes vpilot's session id; the header says *open* when
+  the selected session is opened.
+- The window renders on the CPU by default, as in 0.3.1 (`--gpu` for wgpu).
+
+## 0.3.1
+
+- The window renders on the CPU by default (#19). Atlas 0.3.0's window froze
+  an amdgpu/radv desktop: Vello's GPU compute timed out the gfx ring, the
+  device was lost, and wgpu crashed inside Blitz's window renderer. Now
+  Blitz's shell and the canvas are one vello_cpu scene shown through a
+  softbuffer surface, and no GPU device is created. `atlas --gpu` keeps the
+  wgpu window, for machines where it is known to work.
+- Screenshots go through the same CPU renderer as the window.
+
 ## 0.3.0
 
 M2 of the "chat inside the graph" design (#10).
