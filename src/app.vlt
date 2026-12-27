@@ -11,7 +11,7 @@ import dioxus_native::{Config, LogicalSize, WindowAttributes}
 import crate::cli::{Command, Options, parse_args, usage}
 import crate::commands::{CommandsTool, ScriptedCommands}
 import crate::source::{DriverTool, SourceTool, demo_source}
-import crate::state::{atlas, chose_lens, received, select, with_status}
+import crate::state::{Atlas, atlas, chose_lens, received, select, with_status}
 import crate::vpilot::{VpilotCommands, default_socket, now_ms, polled, vpilot_source}
 import crate::source::log_of
 import crate::graph::{GraphCommands, default_endpoint, default_token_file, graph_source, token_in}
@@ -170,6 +170,27 @@ window w = rust
   let context: Box<dyn Fn() -> Box<dyn Any> + Send + Sync> = Box::new(move || Box::new(w.clone()) as Box<dyn Any>);
   dioxus_native::launch_cfg(app, vec![context], vec![Box::new(Config::new().with_window_attributes(attrs))])
 
+-- The sessions `--open` names opened, and the camera at `--zoom`, centred on
+-- the first opened (else the selected) node.
+framed : &Options -> Atlas -> Atlas
+framed o a =
+  opened = o.open.iter ().fold a (\acc id -> crate::state::toggled_open acc (id.clone ()))
+  focus = (o.open.first ().cloned ()).or (opened.selected.clone ())
+  | o.zoom is Some z =
+    cam = crate::view::Camera {
+      zoom = z.clamp 0.05 4.0,
+      ...opened.camera
+    }
+    centred =
+      | focus is Some id = crate::view::centred_on cam (&opened.layout) (&id) (z.clamp 0.05 4.0)
+      | _                = cam
+    Atlas {
+      camera = centred,
+      follow = false,
+      ...opened
+    }
+  | _ = opened
+
 -- Write a screenshot: the demo, or vpilot as it is now.
 screenshot : &Options -> String -> Result () String
 screenshot o path =
@@ -180,7 +201,11 @@ screenshot o path =
     | graph.clone ()? is Some (endpoint, token) = (graph_snapshot o endpoint token cw ch)?
     | vpilot_socket o is Some socket = vpilot_snapshot o socket cw ch
     | _                              = crate::shot::demo_wiring o.lens (o.select.clone ()) cw ch
-  s = (crate::shot::shot w o.width o.height)?
+  framed_w = Wiring {
+    initial = framed o (w.initial.clone ()),
+    ...w
+  }
+  s = (crate::shot::shot framed_w o.width o.height)?
   (crate::shot::write_png (&s) (&path))?
   eprintln! \-> "atlas: wrote {path} ({o.width}x{o.height}, {s.atlas.layout.bodies.len ()} nodes, canvas {s.canvas | ?})"
   Ok ()

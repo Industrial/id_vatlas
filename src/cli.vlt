@@ -12,9 +12,11 @@ usage:
   atlas --help
 
 options:
-  --lens waiting|fleet|ticket|all    the lens to open with (default: waiting)
+  --lens all|waiting|fleet|ticket    the lens to open with (default: all, no filter)
   --select ID                        a node to select (screenshot)
   --size WxH                         the screenshot's size (default 1400x900)
+  --open ID                          open a session in place, its chat (screenshot; repeatable)
+  --zoom Z                           the zoom, 0.05 to 4 (screenshot; on the opened or selected node)
   --graph ENDPOINT                   an id_effect_graph Graph service (default ws://127.0.0.1:7817/rpc/ws)
   --graph-token FILE                 its bearer token (default $XDG_RUNTIME_DIR/vpilot/graph.token)
   --vpilot SOCKET                    vpilot's local API (default $XDG_RUNTIME_DIR/vpilot/api.sock)
@@ -35,6 +37,8 @@ pub data Options
   pub graph      (Option String)
   pub graph_token (Option String)
   pub vpilot     (Option String)
+  pub zoom       (Option f64)
+  pub open       (Vec String)
 
 @derive Debug Clone PartialEq
 pub data Command
@@ -45,13 +49,15 @@ pub defaults : Options
 defaults = Options {
   demo = false,
   screenshot = None,
-  lens = Lens::WaitingOnMe,
+  lens = Lens::Everything,
   select = None,
   width = 1400,
   height = 900,
   graph = None,
   graph_token = None,
   vpilot = None,
+  zoom = None,
+  open = Vec::new (),
 }
 
 pub lens_named : &str -> Result Lens String
@@ -59,7 +65,7 @@ lens_named s =
   | s == "waiting" = Ok Lens::WaitingOnMe
   | s == "fleet"   = Ok Lens::Fleet
   | s == "ticket"  = Ok Lens::ByTicket
-  | s == "all"     = Ok Lens::Everything
+  | s == "all" || s == "everything" = Ok Lens::Everything
   | _              = Err "--lens {s}: one of waiting, fleet, ticket, all"
 
 size_named : &str -> Result (u32, u32) String
@@ -107,6 +113,19 @@ parsed args o =
       parsed rest (Options {
         width = wh.0,
         height = wh.1,
+        ...o
+      })
+    | flag == "--open"       =
+      mut more = o.open.clone ()
+      more.push (v)
+      parsed rest (Options {
+        open = more,
+        ...o
+      })
+    | flag == "--zoom"       =
+      z = (v.parse ()).map_err (\_e -> "--zoom {v}: a number, e.g. 0.3") : Result f64 String
+      parsed rest (Options {
+        zoom = Some (z?),
         ...o
       })
     | flag == "--graph"      = parsed rest (Options {

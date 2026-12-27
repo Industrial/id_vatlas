@@ -23,7 +23,7 @@ import crate::lens::{Lens, lens_name, lens_query, lenses, waiting_count}
 import crate::model::{Delta, Node, age, clock, edges_of, kind_counts, kind_name, state_of}
 import crate::scene::colour_of
 import crate::source::{DriverTool, SourceTool}
-import crate::state::{Atlas, chose_lens, dragged, fit, live, needing, pressed, received, released, rewound, select, selected_node, shown, sized, time_at, timeline_at, toggled_expand, with_prompt, with_status, zoomed}
+import crate::state::{Atlas, toggled_open, zoom_label, chose_lens, dragged, fit, live, needing, pressed, received, released, rewound, select, selected_node, shown, sized, time_at, timeline_at, toggled_expand, with_prompt, with_status, zoomed}
 
 -- The canvas's origin in the window (assets/atlas.css: the left pane's width,
 -- the top bar's height).
@@ -178,6 +178,7 @@ app = rust
   let g = shown(&a).clone();
   let need = needing(&a);
   let lens_now = a.lens;
+  let level = zoom_label(&a);
   let rewound_now = a.as_of.is_some();
   let at = a.as_of.unwrap_or(a.latest);
   let marker = timeline_at(&a);
@@ -201,6 +202,7 @@ app = rust
               span { class: "spacer" }
               span { class: "query", "{lens_query(lens_now)}" }
               div { class: "zoom",
+                  span { class: "level", "{level}" }
                   span { class: "btn", onclick: move |_| { let n = zoomed(current(atlas, &s_zoom_out), 1.0 / 1.25); atlas.set(n); }, "−" }
                   span { class: "btn", onclick: move |_| { let n = zoomed(current(atlas, &s_zoom_in), 1.25); atlas.set(n); }, "+" }
                   span { class: "btn", onclick: move |_| { let n = fit(current(atlas, &s_fit)); atlas.set(n); }, "Fit" }
@@ -312,7 +314,7 @@ inspector w atlas a selected = rust
   let Some(n) = selected else {
       return rsx! {
           div { class: "h", "Inspector" }
-          div { class: "empty", "Click a node to inspect it. Drag to pan; + and − zoom." }
+          div { class: "empty", "Click a node to inspect it, click a session again to open its chat. Drag to pan; + and − zoom." }
       };
   };
   let g = shown(a).clone();
@@ -328,6 +330,9 @@ inspector w atlas a selected = rust
   let actions = if a.as_of.is_some() { Vec::new() } else { actions_for(&n) };
   let expanded = a.expanded.contains(&n.id);
   let id = n.id.clone();
+  let open_id = n.id.clone();
+  let is_session = n.kind == crate::model::Kind::Agent;
+  let is_open = a.opened.contains(&n.id);
   let is_agent = actions.contains(&crate::actions::Action::SendPrompt);
   let prompt = a.prompt.clone();
   rsx! {
@@ -364,6 +369,13 @@ inspector w atlas a selected = rust
                       move |_| act(w.clone(), atlas, n.clone(), act_now)
                   },
                   "{action_label(act_now)}"
+              }
+          }
+          if is_session {
+              span {
+                  class: "btn",
+                  onclick: move |_| { let next = toggled_open(atlas.read().clone(), open_id.clone()); atlas.set(next); },
+                  if is_open { "Close chat" } else { "Open chat" }
               }
           }
           span {

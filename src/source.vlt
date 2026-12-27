@@ -182,9 +182,9 @@ test "the live script plays on the executor's clock"
   run_test $ play $ s.clone ()
   assert_eq! \-> (log_of (&s)).len () \-> demo::history ().len () + demo::live ().len ()
   g = apply_all empty (&log_of (&s))
-  assert! \-> g.nodes.contains_key ("perm:a91e/10")
+  assert! \-> g.nodes.contains_key ("repo:id_vgateway")
 
 test "as_of answers from the log"
   s = demo_source ()
   g = (run_test $ s.as_of (demo::t0 () + 20 * demo::minute () + 30000)).into_result ().map_err (\_e -> ())
-  assert! \-> (g.map (\g -> g.nodes.contains_key ("perm:a91e/9"))).unwrap_or false
+  assert! \-> (g.map (\g -> g.nodes.contains_key ("file:src/proxy.vlt"))).unwrap_or false

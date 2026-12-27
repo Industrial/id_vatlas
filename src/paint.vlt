@@ -9,12 +9,12 @@ import std::sync::Arc
 
 import anyrender::{Glyph, PaintScene}
 import kurbo::{Affine, BezPath, Circle, Point, RoundedRect, Stroke}
-import parley::{Alignment, AlignmentOptions, FontContext, FontStack, Layout, LayoutContext, PositionedLayoutItem, StyleProperty}
+import parley::{Alignment, AlignmentOptions, FontContext, FontStack, FontWeight, Layout, LayoutContext, PositionedLayoutItem, StyleProperty}
 import parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, SourceCache}
 import peniko::{Color, Fill}
 
-import crate::scene::{Mark, Shape}
-import crate::scene::Mark::{Arrow, Figure, Glow, Label, Line}
+import crate::scene::{Align, Mark, Shape}
+import crate::scene::Mark::{Arrow, Curve, Figure, Glow, Label, Line, Rect, Text}
 import crate::scene::Shape::{Diamond, Disc, Pill, Rounded, Square}
 
 -- Inter 4.1 (SIL OFL 1.1, assets/OFL.txt).
@@ -77,6 +77,63 @@ painted scene f m at =
     scene.stroke (&Stroke::new (*w)) at (colour (*stroke)) None (&path)
   | m is Label x y size c text centred =
     label scene f (text.as_str ()) (*x) (*y) (*size) (*c) (*centred) at
+  | m is Rect x y w h radius fill stroke sw dashed =
+    shape = RoundedRect::new (*x) (*y) (*x + *w) (*y + *h) (*radius)
+    -- A box can have both a fill and an outline.
+    filled scene (&shape) (*fill) at
+    outlined scene (&shape) (*stroke) (*sw) (*dashed) at
+  | m is Curve x0 y0 c1x c1y c2x c2y x1 y1 w c dashed =
+    mut p = BezPath::new ()
+    p.move_to (Point::new (*x0) (*y0))
+    p.curve_to (Point::new (*c1x) (*c1y)) (Point::new (*c2x) (*c2y)) (Point::new (*x1) (*y1))
+    scene.stroke (&stroke_of (*w) (*dashed)) at (colour (*c)) None (&p)
+  | m is Text x y size c text weight align =
+    text_mark scene f (text.as_str ()) (*x) (*y) (*size) (*c) (*weight) (*align) at
+
+filled : PaintScene s => &mut s -> &RoundedRect -> u32 -> Affine -> ()
+filled scene shape fill at =
+  | (fill & 0xff) != 0 =
+    scene.fill Fill::NonZero at (colour fill) None shape
+  ()
+
+outlined : PaintScene s => &mut s -> &RoundedRect -> u32 -> f64 -> bool -> Affine -> ()
+outlined scene shape stroke sw dashed at =
+  | (stroke & 0xff) != 0 && sw > 0.0 =
+    scene.stroke (&stroke_of sw dashed) at (colour stroke) None shape
+  ()
+
+-- A stroke, solid or dashed (4 on, 3 off).
+stroke_of : f64 -> bool -> Stroke
+stroke_of w dashed =
+  | dashed = (Stroke::new w).with_dashes 0.0 ([4.0, 3.0])
+  | _      = Stroke::new w
+
+-- Text at (x, y): starting at, centred on or ending at x; vertically centred
+-- on y; at a weight (400 regular, 600 semibold, 700 bold).
+text_mark : PaintScene s => &mut s -> &mut Fonts -> &str -> f64 -> f64 -> f64 -> u32 -> u16 -> Align -> Affine -> ()
+text_mark scene f text x y size c weight align at =
+  l = weighted f text (size as f32) weight
+  w = f64::from (l.width ())
+  h = f64::from (l.height ())
+  ox =
+    | align == Align::Centre = x - w / 2.0
+    | align == Align::End    = x - w
+    | _                      = x
+  origin = at * (Affine::translate ((ox, y - h / 2.0)))
+  brush = colour c
+  (l.lines ()).for_each (\line -> (line.items ()).for_each (\item -> glyphs_of scene (&item) origin brush))
+  ()
+
+pub weighted : &mut Fonts -> &str -> f32 -> u16 -> Layout u32
+weighted f text size weight =
+  mut b = f.layout.ranged_builder (&mut f.fonts) text 1.0 true
+  b.push_default (StyleProperty::FontSize size)
+  b.push_default (StyleProperty::FontStack $ FontStack::Source $ Cow::Borrowed family)
+  b.push_default (StyleProperty::FontWeight $ FontWeight::new (f32::from weight))
+  mut l = b.build text
+  l.break_all_lines None
+  l.align None Alignment::Start (AlignmentOptions::default ())
+  l
 
 -- A shape's outline, centred on (x, y), half-width r.
 pub outline : Shape -> f64 -> f64 -> f64 -> BezPath
