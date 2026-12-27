@@ -8,7 +8,7 @@ usage = """atlas: a graph browser for everything your coding agents do
 usage:
   atlas                              open the window on vpilot (its socket exists) or the demo
   atlas --demo                       open the window on the scripted demo fleet
-  atlas --screenshot FILE [options]  render to a PNG without a window (the demo, or --vpilot)
+  atlas --screenshot FILE [options]  render to a PNG without a window (same source as the window)
   atlas --help
 
 options:
