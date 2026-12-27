@@ -15,12 +15,14 @@ options:
   --lens waiting|fleet|ticket|all    the lens to open with (default: waiting)
   --select ID                        a node to select (screenshot)
   --size WxH                         the screenshot's size (default 1400x900)
-  --graph ENDPOINT                   an id_effect_graph GraphService to subscribe to
+  --graph ENDPOINT                   an id_effect_graph Graph service (default ws://127.0.0.1:7817/rpc/ws)
+  --graph-token FILE                 its bearer token (default $XDG_RUNTIME_DIR/vpilot/graph.token)
   --vpilot SOCKET                    vpilot's local API (default $XDG_RUNTIME_DIR/vpilot/api.sock)
 
-With vpilot, the graph is vpilot's sessions (polled once a second) and the
-actions are vpilot's send, answer, stop and start. --graph (id_effect_graph)
-is not released yet."""
+The window opens on the first source that is there: the Graph service when
+its token file exists (watched live, rewound with the graph's own as_of),
+else vpilot's socket (its sessions polled once a second), else the demo.
+Actions go to vpilot: send, answer, stop and start."""
 
 @derive Debug Clone PartialEq
 pub data Options
@@ -31,6 +33,7 @@ pub data Options
   pub width      u32
   pub height     u32
   pub graph      (Option String)
+  pub graph_token (Option String)
   pub vpilot     (Option String)
 
 @derive Debug Clone PartialEq
@@ -47,6 +50,7 @@ defaults = Options {
   width = 1400,
   height = 900,
   graph = None,
+  graph_token = None,
   vpilot = None,
 }
 
@@ -107,6 +111,10 @@ parsed args o =
       })
     | flag == "--graph"      = parsed rest (Options {
       graph = Some v,
+      ...o
+    })
+    | flag == "--graph-token" = parsed rest (Options {
+      graph_token = Some v,
       ...o
     })
     | flag == "--vpilot"     = parsed rest (Options {

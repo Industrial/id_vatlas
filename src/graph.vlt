@@ -1,0 +1,550 @@
+-- id_effect_graph as Atlas's source: the Graph RPC service (ADR 0022 §5) over
+-- one WebSocket, as vpilot serves it on drakkar
+-- (`ws://127.0.0.1:7817/rpc/ws`, a bearer token in
+-- `$XDG_RUNTIME_DIR/vpilot/graph.token`).
+--
+-- The lens query is Datalog: every statement the caller may read,
+--   find [s, p, o] when edge(s, p, o)
+-- watched with resume (the last change's cursor is kept, so a reconnect gets
+-- only what changed since). Each change's rows become Atlas facts in the
+-- source's own log (the window subscribes to that), and `as_of` asks the
+-- graph itself: the same query at a valid time. The lenses then pick from the
+-- graph as they do for every source.
+--
+-- The RPC client needs tokio (tokio-tungstenite), so its calls run on a
+-- tokio runtime of their own (`on_tokio`): the hatches below are that
+-- bridge, the connect and the Datum → statement conversion. Rows → facts is
+-- pure and tested.
+
+import std::collections::{BTreeMap, BTreeSet}
+import std::sync::{Arc, Mutex}
+import std::time::Duration
+
+import id_effect::{Effect, Exit, HNil, Never, Schedule, Stream, fail, from_async, succeed}
+import id_effect_graph::{AsOf, Cursor, Datum, Query, Row, Timestamp, edge, v}
+import id_effect_graph::remote::{GraphClient, RemoteError}
+import id_effect_rpc::client::ws::{WsClient, WsClientConfig}
+import id_effect_tokio::TokioRuntime
+
+import crate::common::SourceError
+import crate::model::{Change, Delta, Edge, Graph, Kind, Node, apply_all, empty, kind_of}
+import crate::source::{AtlasSource, Driver, Scripted, append, log_of, scripted_with, subscribed}
+
+-- One statement: subject, predicate, object; `entity` when the object is an
+-- entity (an edge in Atlas), not a literal (a property).
+@derive Debug Clone PartialEq Eq PartialOrd Ord
+pub data Stmt
+  pub s      String
+  pub p      String
+  pub o      String
+  pub entity bool
+
+-- The default endpoint and token file (vpilot's).
+pub default_endpoint : String
+default_endpoint = "ws://127.0.0.1:7817/rpc/ws".to_string ()
+
+pub default_token_file : Option String
+default_token_file = ((std::env::var "XDG_RUNTIME_DIR").ok ()).map (\d -> "{d}/vpilot/graph.token")
+
+-- The token in a file, trimmed; none when the file is missing or empty.
+pub token_in : &str -> Option String
+token_in path = ((((std::fs::read_to_string path).ok ()).map (\t -> t.trim ().to_string ()))).filter (\t -> !t.is_empty ())
+
+-- Atlas's kind for a graph kind: a vpilot Session is an Agent session.
+pub atlas_kind : &str -> Kind
+atlas_kind k =
+  | k == "Session" = Kind::Agent
+  | _              = kind_of k
+
+-- Properties that name an entity, in order of preference.
+label_keys : Vec (&'static str)
+label_keys = ["name", "label", "title", "branch", "dir", "tool", "id"].to_vec ()
+
+-- A short reference for an entity without a name.
+short_ref : &str -> String
+short_ref r =
+  tail = (r.chars ().rev ().take 8).collect () : String
+  head = (tail.chars ().rev ()).collect () : String
+  "…{head}"
+
+-- The node an entity's statements make, or none (no kind, or a schema entity).
+pub node_of : &str -> &[Stmt] -> i64 -> Option Node
+node_of id stmts at =
+  lits = ((stmts.iter ().filter (\st -> !st.entity && st.p != "sys:kind")).map (\st -> (st.p.clone (), st.o.clone ()))).collect () : Vec (String, String)
+  kind = (stmts.iter ().find (\st -> st.p == "sys:kind")).map (\st -> st.o.clone ())
+  | kind is Some k && !k.starts_with "sys:" =
+    akind = atlas_kind (&k)
+    label = ((label_keys ().iter ().find_map (\key -> (lits.iter ().find (\p -> p.0 == *key)).map (\p -> p.1.clone ())))).unwrap_or (short_ref id)
+    raw = (lits.iter ().find (\p -> p.0 == "state")).map (\p -> p.1.clone ())
+    -- A session's state is vpilot's; Atlas's "waiting" is what needs you.
+    states =
+      | k == "Session" && raw.is_some () = [("state".to_string (), (crate::vpilot::agent_state (&raw.clone ().unwrap_or_default ())).to_string ()), ("vpilot state".to_string (), raw.unwrap_or_default ())].to_vec ()
+      | _                                = Vec::new ()
+    rest = ((lits.into_iter ().filter (\p -> !(k == "Session" && p.0 == "state")))).collect () : Vec (String, String)
+    Some $ Node {
+      id = id.to_string (),
+      kind = akind,
+      label = crate::vpilot::short (&label),
+      props = (((states.into_iter ()).chain rest).chain ([("kind".to_string (), k)].into_iter ())).collect (),
+      since = at,
+    }
+  | _ = None
+
+edge_id : &Stmt -> String
+edge_id st = "{st.s}|{st.p}|{st.o}"
+
+-- What a watch change does to the statements, and the Atlas facts for it:
+-- each entity touched is asserted again from all its statements (or retracted
+-- when none is left); each edge added or removed likewise.
+pub rows_applied : &BTreeSet Stmt -> &[Stmt] -> &[Stmt] -> i64 -> (BTreeSet Stmt, Vec Change)
+rows_applied old added removed at =
+  gone = (removed.iter ().cloned ()).collect () : BTreeSet Stmt
+  kept = ((old.iter ().filter (\st -> !gone.contains (st))).cloned ()).collect () : BTreeSet Stmt
+  now = ((kept.into_iter ()).chain (added.iter ().cloned ())).collect () : BTreeSet Stmt
+  touched = (((added.iter ()).chain (removed.iter ())).map (\st -> st.s.clone ())).collect () : BTreeSet String
+  by = subjects (&now)
+  nodes = (touched.iter ().map (\id -> entity_change (&by) id at)).collect () : Vec Change
+  edges_gone = (((removed.iter ().filter (\st -> st.entity && !now.contains (st))).map (\st -> Change::Gone (edge_id st)))).collect () : Vec Change
+  edges_up = (((added.iter ().filter (\st -> st.entity && st.p != "sys:kind")).map (\st -> Change::EdgeUp (Edge {
+    id = edge_id st,
+    from = st.s.clone (),
+    to = st.o.clone (),
+    pred = st.p.clone (),
+    props = Vec::new (),
+    since = at,
+  })))).collect () : Vec Change
+  (now, ((nodes.into_iter ().chain edges_gone).chain edges_up).collect ())
+
+subjects : &BTreeSet Stmt -> BTreeMap String (Vec Stmt)
+subjects set = set.iter ().fold (BTreeMap::new ()) (\acc st -> grouped acc st)
+
+grouped : BTreeMap String (Vec Stmt) -> &Stmt -> BTreeMap String (Vec Stmt)
+grouped acc st =
+  mut m = acc
+  ((m.entry (st.s.clone ())).or_default ()).push (st.clone ())
+  m
+
+entity_change : &BTreeMap String (Vec Stmt) -> &String -> i64 -> Change
+entity_change by id at =
+  stmts = (by.get (id.as_str ())).cloned ().unwrap_or_default ()
+  | node_of id (&stmts) at is Some n = Change::NodeUp n
+  | _                                = Change::Gone (id.clone ())
+
+-- The whole graph an answer makes (for as_of).
+pub graph_of_rows : &[Stmt] -> i64 -> Graph
+graph_of_rows rows at =
+  r = rows_applied (&BTreeSet::new ()) rows (&[]) at
+  ds = ((r.1.into_iter ().zip (1..u64::MAX)).map (\p -> Delta {
+    cursor = p.1,
+    at,
+    change = p.0,
+  })).collect () : Vec Delta
+  apply_all empty (&ds)
+
+-- The lens query: every statement the caller reads.
+pub everything : Query
+everything = rust
+  Query::find([v("s"), v("p"), v("o")]).when(edge(v("s"), v("p"), v("o")))
+
+-- A row of `everything` as a statement.
+pub stmt_of : &Row -> Option Stmt
+stmt_of row = rust
+  let text = |d: &Datum| match d {
+      Datum::Ref(r) => (r.id().to_string(), true),
+      Datum::Value(v) => (match v {
+          id_effect_graph::Value::Str(s) => s.clone(),
+          other => format!("{other:?}"),
+      }, false),
+      Datum::Pred(p) => (p.as_str().to_string(), false),
+      Datum::Space(s) => (s.to_string(), false),
+  };
+  let s = text(row.get(0)?).0;
+  let p = text(row.get(1)?).0;
+  let (o, entity) = text(row.get(2)?);
+  Some(Stmt { s, p, o, entity })
+
+stmts_of : &[Row] -> Vec Stmt
+stmts_of rows = (rows.iter ().filter_map (\r -> stmt_of r)).collect ()
+
+-- The graph source.
+@derive Clone
+pub data GraphSource
+  pub endpoint String
+  pub token    String
+  pub store    Scripted
+  pub cursor   (Arc (Mutex (Option u64)))
+  pub stmts    (Arc (Mutex (BTreeSet Stmt)))
+
+pub graph_source : String -> String -> GraphSource
+graph_source endpoint token = GraphSource {
+  endpoint,
+  token,
+  store = scripted_with $ Vec::new (),
+  cursor = Arc::new $ Mutex::new None,
+  stmts = Arc::new $ Mutex::new $ BTreeSet::new (),
+}
+
+-- One watch change into the store; the cursor moves after it is in.
+pub received_change : &GraphSource -> u64 -> Vec Stmt -> Vec Stmt -> Effect () Never HNil
+received_change s cursor added removed =
+  at = crate::vpilot::now_ms ()
+  old = (s.stmts.lock ().map (\g -> g.clone ())).unwrap_or_default ()
+  r = rows_applied (&old) (&added) (&removed) at
+  stored s r.0 cursor
+  | r.1.is_empty () = succeed (())
+  | _               = append (&s.store) at r.1
+
+stored : &GraphSource -> BTreeSet Stmt -> u64 -> ()
+stored s set cursor = rust
+  if let Ok(mut g) = s.stmts.lock() {
+      *g = set;
+  }
+  if let Ok(mut c) = s.cursor.lock() {
+      *c = Some(cursor);
+  }
+
+-- The tokio runtime the RPC client runs on.
+tokio_runtime : &'static TokioRuntime
+tokio_runtime = rust
+  static RT: std::sync::OnceLock<TokioRuntime> = std::sync::OnceLock::new();
+  RT.get_or_init(|| TokioRuntime::new_multi_thread().expect("a tokio runtime for the graph client"))
+
+-- A client connected to `endpoint` with the bearer `token` (on tokio).
+connected : String -> String -> Effect (GraphClient WsClient) String HNil
+connected endpoint token = rust
+  from_async(move || async move {
+      use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+      let handle = tokio_runtime().handle();
+      handle
+          .spawn(async move {
+              let mut request = endpoint.as_str().into_client_request().map_err(|e| format!("{endpoint}: {e}"))?;
+              let bearer = format!("Bearer {token}").parse().map_err(|e| format!("token: {e}"))?;
+              request.headers_mut().insert("authorization", bearer);
+              WsClient::connect_with(request, &WsClientConfig::default())
+                  .await
+                  .map(GraphClient::new)
+                  .map_err(|e| format!("{endpoint}: {e}"))
+          })
+          .await
+          .map_err(|e| format!("{e}"))?
+  })
+
+-- Run an effect on the client's tokio runtime.
+on_tokio : Effect () String HNil -> Effect () String HNil
+on_tokio eff = rust
+  from_async(move || async move {
+      let handle = tokio_runtime().handle();
+      handle
+          .spawn(async move {
+              match TokioRuntime::from_handle(tokio::runtime::Handle::current()).run(eff).await {
+                  Exit::Success(()) => Ok(()),
+                  Exit::Failure(cause) => Err(format!("{cause:?}")),
+              }
+          })
+          .await
+          .map_err(|e| format!("{e}"))?
+  })
+
+-- Follow the watch until it fails (or ends, which is a failure too: the
+-- caller reconnects).
+followed : GraphSource -> Effect () String HNil
+followed s = rust
+  let after = s.cursor.lock().ok().and_then(|c| *c).map(Cursor);
+  let (s1, s2) = (s.clone(), s.clone());
+  connected(s.endpoint.clone(), s.token.clone()).flat_map(move |client| {
+      on_tokio(
+          client
+              .watch(everything(), after)
+              .map_err(|e: RemoteError| format!("watch: {e:?}"))
+              .flat_map(move |changes| {
+                  changes
+                      .map_err(|e: RemoteError| format!("watch: {e:?}"))
+                      .run_for_each_effect(move |c| {
+                          received_change(&s1, c.cursor.0, stmts_of(&c.added), stmts_of(&c.removed)).map_err(|n: Never| match n {})
+                      })
+              })
+              .flat_map(move |()| {
+                  let _ = &s2;
+                  fail::<(), String, HNil>("the watch ended".to_string())
+              }),
+      )
+  })
+
+-- Follow for as long as the window is open: reconnect two seconds after any
+-- failure, resuming from the last cursor.
+pub following : GraphSource -> Effect () Never HNil
+following s = rust
+  Effect::retry(move || followed(s.clone()), Schedule::spaced(Duration::from_secs(2)))
+      .catch(|_| succeed::<(), Never, HNil>(()))
+
+-- The graph at valid time `t`, from the graph itself.
+pub graph_at : GraphSource -> i64 -> Effect Graph SourceError HNil
+graph_at s t = rust
+  let rows: Arc<Mutex<Vec<Stmt>>> = Arc::new(Mutex::new(Vec::new()));
+  let out = rows.clone();
+  connected(s.endpoint.clone(), s.token.clone())
+      .flat_map(move |client| {
+          on_tokio(
+              client
+                  .query(everything().as_of(AsOf::valid_at(Timestamp(t))))
+                  .map_err(|e: RemoteError| format!("query: {e:?}"))
+                  .map(move |answer| {
+                      if let Ok(mut r) = out.lock() {
+                          *r = answer.iter().filter_map(stmt_of).collect();
+                      }
+                  }),
+          )
+      })
+      .map(move |()| graph_of_rows(&rows.lock().map(|r| r.clone()).unwrap_or_default(), t))
+      .map_err(SourceError::Unreachable)
+
+instance AtlasSource GraphSource
+  name : &Self -> String
+  name it = "graph {it.endpoint}"
+  subscribe : &Self -> String -> Stream (Vec Delta) SourceError HNil
+  subscribe it _query = subscribed (&it.store)
+  as_of : &Self -> i64 -> Effect Graph SourceError HNil
+  as_of it t = graph_at (it.clone ()) t
+
+instance Driver GraphSource
+  drive : &Self -> Effect () Never HNil
+  drive it = following $ it.clone ()
+
+-- Commands for graph nodes go to vpilot (its socket): a graph Session's
+-- vpilot id is its `id` (or `session`) property; a permission request's is
+-- its session's, through the edge that joins them; a slot's number is its
+-- `slot` (or `number`) property.
+pub vpilot_target : &Graph -> &str -> Option String
+vpilot_target g id =
+  n = g.nodes.get (id)
+  prop = \node key -> prop_of node key
+  | n is Some node && node.kind == Kind::Agent = ((prop node "id").or (prop node "session")).map (\sid -> crate::vpilot::agent_id (&sid))
+  | n is Some node && node.kind == Kind::PermissionRequest =
+    other = (g.edges.values ().filter (\e -> e.from == id || e.to == id)).find_map (\e -> session_end g e id)
+    ((other.and_then (\a -> (prop a "id").or (prop a "session")))).map (\sid -> crate::vpilot::perm_id (&sid))
+  | n is Some node && node.kind == Kind::Slot = ((prop node "slot").or (prop node "number")).map (\k -> "slot:graph/agent-{k}")
+  | _ = None
+
+prop_of : &Node -> &str -> Option String
+prop_of n key = (n.props.iter ().find (\p -> p.0 == key)).map (\p -> p.1.clone ())
+
+session_end : &'a Graph -> &Edge -> &str -> Option (&'a Node)
+session_end g e id =
+  other =
+    | e.from == id = e.to.as_str ()
+    | _            = e.from.as_str ()
+  (g.nodes.get (other)).filter (\n -> n.kind == Kind::Agent)
+
+-- vpilot's commands, addressed through the graph.
+@derive Clone
+pub data GraphCommands
+  pub source GraphSource
+  pub vpilot crate::vpilot::VpilotCommands
+
+graph_now : &GraphSource -> Graph
+graph_now s = apply_all empty (&log_of (&s.store))
+
+target_or : &GraphSource -> &str -> Result String crate::common::CommandError
+target_or s id = (vpilot_target (&graph_now s) id).ok_or (crate::common::CommandError::Refused "{id}: no vpilot session for it in the graph")
+
+instance crate::commands::AtlasCommands GraphCommands
+  name : &Self -> String
+  name it = "vpilot {it.vpilot.socket}"
+  send_prompt : &Self -> String -> String -> Effect () crate::common::CommandError HNil
+  send_prompt it session text = through (target_or (&it.source) (&session)) (move \t -> it.vpilot.send_prompt t (text.clone ()))
+  answer_permission : &Self -> String -> crate::commands::Answer -> Effect () crate::common::CommandError HNil
+  answer_permission it id answer = through (target_or (&it.source) (&id)) (move \t -> it.vpilot.answer_permission t answer)
+  stop : &Self -> String -> Effect () crate::common::CommandError HNil
+  stop it session = through (target_or (&it.source) (&session)) (move \t -> it.vpilot.stop t)
+  start : &Self -> String -> Effect () crate::common::CommandError HNil
+  start it slot = through (target_or (&it.source) (&slot)) (move \t -> it.vpilot.start t)
+
+through : Result String crate::common::CommandError -> (String -> Effect () crate::common::CommandError HNil) -> Effect () crate::common::CommandError HNil
+through target go =
+  | target is Ok t  = go t
+  | target is Err e = fail e
+
+@cfg test
+st : &str -> &str -> &str -> bool -> Stmt
+st s p o entity = Stmt {
+  s = s.to_string (),
+  p = p.to_string (),
+  o = o.to_string (),
+  entity,
+}
+
+@cfg test
+fleet : Vec Stmt
+fleet = [
+  st "h1" "sys:kind" "Host" false,
+  st "h1" "name" "drakkar" false,
+  st "s1" "sys:kind" "Session" false,
+  st "s1" "id" "v1-3" false,
+  st "s1" "state" "awaiting-permission" false,
+  st "s1" "on" "h1" true,
+  st "p1" "sys:kind" "PermissionRequest" false,
+  st "p1" "tool" "Bash" false,
+  st "p1" "session" "s1" true,
+  st "k1" "sys:kind" "sys:Kind" false,
+  st "k1" "sys:name" "Host" false,
+].to_vec ()
+
+test "an answer becomes nodes, properties and edges; schema entities stay out"
+  g = graph_of_rows (&fleet ()) 5
+  assert_eq! \-> g.nodes["h1"].kind \-> Kind::Host
+  assert_eq! \-> g.nodes["h1"].label \-> "drakkar"
+  assert_eq! \-> g.nodes["s1"].kind \-> Kind::Agent
+  assert_eq! \-> crate::model::state_of (&g.nodes["s1"]) \-> "waiting"
+  assert_eq! \-> g.nodes["p1"].label \-> "Bash"
+  assert! \-> !g.nodes.contains_key ("k1")
+  assert! \-> g.edges.values ().any (\e -> e.from == "s1" && e.to == "h1" && e.pred == "on")
+  assert! \-> g.edges.values ().any (\e -> e.from == "p1" && e.to == "s1" && e.pred == "session")
+
+test "a change asserts what it touched again and retracts what is left with nothing"
+  r1 = rows_applied (&BTreeSet::new ()) (&fleet ()) (&[]) 5
+  -- The session runs again: its state changes, the request is answered.
+  removed = [st "s1" "state" "awaiting-permission" false, st "p1" "sys:kind" "PermissionRequest" false, st "p1" "tool" "Bash" false, st "p1" "session" "s1" true].to_vec ()
+  added = [st "s1" "state" "running" false].to_vec ()
+  r2 = rows_applied (&r1.0) (&added) (&removed) 6
+  assert! \-> r2.1.iter ().any (\c -> matches!(c, Change::Gone(id) if id == "p1"))
+  assert! \-> r2.1.iter ().any (\c -> matches!(c, Change::Gone(id) if id == "p1|session|s1"))
+  assert! \-> r2.1.iter ().any (\c -> matches!(c, Change::NodeUp(n) if n.id == "s1" && crate::model::state_of(n) == "running"))
+  -- The host was not touched: no fact about it.
+  assert! \-> !r2.1.iter ().any (\c -> matches!(c, Change::NodeUp(n) if n.id == "h1"))
+
+test "commands find vpilot's session through the graph"
+  g = graph_of_rows (&fleet ()) 5
+  assert_eq! \-> vpilot_target (&g) "s1" \-> Some ("agent:v1-3".to_string ())
+  assert_eq! \-> vpilot_target (&g) "p1" \-> Some ("perm:v1-3".to_string ())
+  assert_eq! \-> vpilot_target (&g) "h1" \-> None
+
+test "a graph source with nobody listening fails as unreachable"
+  s = graph_source ("ws://127.0.0.1:9/rpc/ws".to_string ()) ("t".to_string ())
+  exit = (s.as_of 0).block_on ()
+  assert! \-> matches!(exit.into_result (), Err(id_effect::Cause::Fail(SourceError::Unreachable(_))))
+
+-- A Graph service on loopback, as vpilot serves it: a bearer token per
+-- caller, vpilot's fleet space shared with every reader. Returns its URL.
+@cfg test
+served : String
+served = rust
+  use axum::extract::{Request, State};
+  use axum::middleware::{Next, from_fn_with_state};
+  use id_effect_authz::{BasicPrincipal, CurrentPrincipal};
+  use id_effect_axum::RequestCaps;
+  use id_effect_graph::remote::{GraphApiService, GraphServer, OwnSpaces};
+  use id_effect_graph::{Graph as Store, GraphConfig, PredDecl, SpaceId, TxDraft, ValueType, WriterId};
+  use id_effect_rpc::RpcServer;
+  use id_effect_rpc::transport::ws::RpcWsConfig;
+  async fn authenticate(State(tokens): State<Arc<BTreeMap<&'static str, &'static str>>>, mut request: Request, next: Next) -> axum::response::Response {
+      let id = request.headers().get("authorization").and_then(|h| h.to_str().ok())
+          .and_then(|h| h.strip_prefix("Bearer ")).and_then(|t| tokens.get(t).copied());
+      if let Some(id) = id {
+          let principal = CurrentPrincipal::new(BasicPrincipal::new(id));
+          let mut caps = request.extensions_mut().remove::<RequestCaps>().unwrap_or_default();
+          caps.insert(principal.clone());
+          request.extensions_mut().insert(caps);
+          request.extensions_mut().insert(principal);
+      }
+      next.run(request).await
+  }
+  async fn run<A: Send + 'static, E: std::fmt::Debug + Send + 'static>(eff: Effect<A, E>) -> A {
+      match TokioRuntime::current().expect("tokio").run(eff).await {
+          Exit::Success(a) => a,
+          Exit::Failure(cause) => panic!("failed: {cause:?}"),
+      }
+  }
+  tokio_runtime().handle().block_on(async {
+      let graph = run(Store::memory(GraphConfig::new(WriterId::new("atlas-test").expect("writer")))).await;
+      let mut schema = TxDraft::schema();
+      for k in ["Host", "Session", "PermissionRequest"] {
+          schema.declare_kind(k);
+      }
+      schema.declare_predicate(PredDecl::new("name").value(ValueType::Str));
+      schema.declare_predicate(PredDecl::new("state").value(ValueType::Str));
+      schema.declare_predicate(PredDecl::new("id").value(ValueType::Str));
+      schema.declare_predicate(PredDecl::new("tool").value(ValueType::Str));
+      schema.declare_predicate(PredDecl::new("on").subject_kind("Session").object_kind("Host"));
+      schema.declare_predicate(PredDecl::new("session").subject_kind("PermissionRequest").object_kind("Session"));
+      run(graph.transact(schema)).await;
+      let fleet = SpaceId::new(WriterId::new("vpilot").expect("writer"), "fleet").expect("space");
+      let server = GraphServer::new(graph, OwnSpaces::new().share(fleet));
+      let tokens = Arc::new(BTreeMap::from([("t-vpilot", "vpilot"), ("t-atlas", "atlas")]));
+      let app = RpcServer::new(GraphApiService::group(server))
+          .with_websocket(RpcWsConfig::default())
+          .router()
+          .with_state(id_effect::DynEnv::new())
+          .into_axum()
+          .layer(from_fn_with_state(tokens, authenticate));
+      let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+      let addr = listener.local_addr().expect("addr");
+      tokio::spawn(async move {
+          let _ = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
+      });
+      let url = format!("ws://{addr}/rpc/ws");
+      // vpilot reports a host and a session waiting on a permission request.
+      let vpilot = run(connected(url.clone(), "t-vpilot".to_string())).await;
+      let mut d = TxDraft::new("fleet").source("vpilot");
+      let host = d.entity("Host");
+      d.assert(host, "name", "drakkar");
+      let session = d.entity("Session");
+      d.assert(session, "id", "v1-3");
+      d.assert(session, "state", "awaiting-permission");
+      d.assert(session, "on", host);
+      let request = d.entity("PermissionRequest");
+      d.assert(request, "tool", "Bash");
+      d.assert(request, "session", session);
+      run(vpilot.transact(d)).await;
+      url
+  })
+
+test "the graph source follows a live Graph service and answers as_of from it"
+  url = served ()
+  s = graph_source url ("t-atlas".to_string ())
+  -- as_of: the graph itself, now.
+  g = ((s.as_of (i64::MAX)).block_on ()).into_result ().expect "as_of"
+  assert! \-> g.nodes.values ().any (\n -> n.kind == Kind::Host && n.label == "drakkar")
+  assert! \-> g.nodes.values ().any (\n -> n.kind == Kind::Agent && crate::model::state_of n == "waiting")
+  assert! \-> g.nodes.values ().any (\n -> n.kind == Kind::PermissionRequest && n.label == "Bash")
+  -- The watch: run the driver on the client's runtime, wait for the first change.
+  followed_until (s.clone ())
+  live = apply_all empty (&log_of (&s.store))
+  assert_eq! \-> live.nodes.len () \-> 3
+  assert! \-> (s.cursor.lock ().map (\c -> c.is_some ())).unwrap_or false
+  pid = (((live.nodes.values ().find (\n -> n.kind == Kind::PermissionRequest)).map (\n -> n.id.clone ()))).unwrap_or_default ()
+  assert_eq! \-> vpilot_target (&live) (&pid) \-> Some ("perm:v1-3".to_string ())
+
+-- Start the driver and wait (at most ten seconds) for its first facts.
+@cfg test
+followed_until : GraphSource -> ()
+followed_until s = rust
+  let driver = s.clone();
+  tokio_runtime().handle().spawn(async move {
+      let _ = TokioRuntime::from_handle(tokio::runtime::Handle::current()).run(following(driver)).await;
+  });
+  for _ in 0..100 {
+      if !log_of(&s.store).is_empty() {
+          return;
+      }
+      std::thread::sleep(Duration::from_millis(100));
+  }
+  panic!("no facts from the watch in 10 s")
+
+test "a headless screenshot of a live Graph service"
+  s = graph_source (served ()) ("t-atlas".to_string ())
+  g = ((graph_at (s.clone ()) i64::MAX).block_on ()).into_result ().expect "as_of"
+  log = ((g.nodes.values ().map (\n -> Change::NodeUp (n.clone ()))).chain (g.edges.values ().map (\e -> Change::EdgeUp (e.clone ())))).collect () : Vec Change
+  src = scripted_with $ Vec::new ()
+  id_effect::testing::run_test $ append (&src) (crate::demo::now ()) log
+  base = crate::state::atlas (crate::demo::now () - 60000) (crate::demo::now ()) 1000.0 640.0
+  pid = ((g.nodes.values ().find (\n -> n.kind == Kind::PermissionRequest)).map (\n -> n.id.clone ())).unwrap_or_default ()
+  a = crate::state::select (crate::state::received base (log_of (&src))) pid
+  w = crate::ui::Wiring {
+    initial = a,
+    ...crate::shot::demo_wiring crate::lens::Lens::WaitingOnMe None 1000.0 640.0
+  }
+  shot = (crate::shot::shot w 1320 860).expect "a shot"
+  assert_eq! \-> shot.atlas.layout.bodies.len () \-> 3
+  assert! \-> crate::shot::colours_in (&shot) 1010 50 1310 400 > 8
+  out = std::env::temp_dir ().join "atlas-graph-test.png"
+  (crate::shot::write_png (&shot) (&out.to_string_lossy ())).expect "png"

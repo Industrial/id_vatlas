@@ -43,6 +43,7 @@ voltaic!(demo);
 voltaic!(source);
 voltaic!(commands);
 voltaic!(vpilot);
+voltaic!(graph);
 voltaic!(scene);
 voltaic!(paint);
 voltaic!(state);

@@ -167,7 +167,7 @@ waits_for s =
 basename : &str -> String
 basename p = ((((p.trim_end_matches '/').rsplit '/').next ()).unwrap_or p).to_string ()
 
-short : &str -> String
+pub short : &str -> String
 short s =
   head = ((s.chars ()).take 29).collect () : String
   | s.chars ().count () > 30 = "{head}…"

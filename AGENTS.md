@@ -27,6 +27,7 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/source.vlt` | `AtlasSource` and the scripted source (log, subscribers, live script) |
 | `src/commands.vlt` | `AtlasCommands` and the scripted vpilot |
 | `src/vpilot.vlt` | vpilot's local API as source (polled `list` → facts) and as commands |
+| `src/graph.vlt` | id_effect_graph's Graph service as source (watch with resume, as_of), commands through vpilot |
 | `src/demo.vlt` | The demo fleet's history and live script |
 | `src/ui.vlt` | The Dioxus components (`rsx!`) and the wiring to the effects |
 | `src/canvas.vlt` | The Blitz custom paint source: our Vello renderer into a wgpu texture |
@@ -65,6 +66,8 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
   - `src/app.vlt`: `dioxus_native::launch_cfg`.
   - `src/vpilot.vlt`: the Unix socket call, JSON parsing and request lines
     (serde_json), the wall clock for the time a poll saw something.
+  - `src/graph.vlt`: the RPC client on its own tokio runtime (tokio-tungstenite
+    needs one), connect with a bearer, Datum → statement, the loopback test server.
 - No hand-rolled threads, loops or retries: use id_effect's streams, queues
   and effects.
 - Never attach `onwheel` or read element coordinates: Blitz 0.2 leaves wheel
@@ -90,11 +93,17 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
   source polls `list` once a second (`Schedule::spaced`) and appends what
   changed to its own log, which answers `subscribe` and `as_of`; the commands
   are `send`, `answer`, `stop` and `start`. The default when
-  `$XDG_RUNTIME_DIR/vpilot/api.sock` exists, or with `--vpilot SOCKET`.
+  `$XDG_RUNTIME_DIR/vpilot/api.sock` exists, or with `--vpilot SOCKET`;
+- graph (`src/graph.vlt`): id_effect_graph's Graph service over WebSocket
+  (vpilot v0.4 serves it on `ws://127.0.0.1:7817/rpc/ws`, bearer in
+  `$XDG_RUNTIME_DIR/vpilot/graph.token`). One Datalog query (every statement
+  the caller reads), watched with resume from the last cursor, reconnecting
+  every 2 s (`Effect::retry` + `Schedule::spaced`); `as_of` is the same query
+  at a valid time. The default when the token file exists. Commands go to
+  vpilot's socket, addressed through the graph's sessions.
 
-The id_effect_graph source (Industrial/id_effect, ADR 0022) follows when its
-RPC is released; `--graph` refuses until then. Tests never touch a real
-socket other than a path nobody listens on.
+Tests never touch a real socket other than a path nobody listens on; the graph
+tests serve their own Graph service on loopback.
 
 ## Releases
 
