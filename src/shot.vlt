@@ -1,0 +1,145 @@
+-- A screenshot without a window: the same Dioxus app, built into a Blitz
+-- document and laid out at a fixed size, painted by vello_cpu (Blitz's
+-- painter for the shell, ours for the canvas, clipped to the canvas element's
+-- box: the same composition the window does through the custom paint hook),
+-- and written as a PNG. Text is in Atlas Sans for the shell as well, so the
+-- picture is the same on a machine with no fonts (a Nix build).
+
+import std::sync::{Arc, Mutex}
+
+import anyrender::{ImageRenderer, PaintScene}
+import anyrender_vello_cpu::VelloCpuImageRenderer
+import blitz_dom::DocumentConfig
+import blitz_traits::shell::{ColorScheme, Viewport}
+import dioxus::prelude::VirtualDom
+import dioxus_native::{DioxusDocument, DioxusNativeWindowRenderer}
+import kurbo::{Affine, Rect}
+
+import crate::paint::{font_context, fonts, paint}
+import crate::scene::canvas_bg
+import crate::state::{Atlas, marks_of, sized}
+import crate::ui::{Shared, Wiring, app}
+
+-- What a screenshot produced: its pixels (RGBA8), its size, and where the
+-- canvas was in it.
+@derive Debug Clone PartialEq
+pub data Shot
+  pub width  u32
+  pub height u32
+  pub pixels (Vec u8)
+  pub canvas (f64, f64, f64, f64)
+  pub atlas  Atlas
+
+-- Render the app for `wiring` at width × height.
+pub shot : Wiring -> u32 -> u32 -> Result Shot String
+shot wiring width height = rust
+  let mut vdom = VirtualDom::new(app);
+  vdom.insert_any_root_context(Box::new(wiring.clone()));
+  vdom.insert_any_root_context(Box::new(DioxusNativeWindowRenderer::new()));
+  let mut doc = DioxusDocument::new(
+      vdom,
+      DocumentConfig {
+          viewport: Some(Viewport::new(width, height, 1.0, ColorScheme::Dark)),
+          font_ctx: Some(font_context()),
+          ..Default::default()
+      },
+  );
+  doc.initial_build();
+  doc.resolve(0.0);
+  let canvas = canvas_box(&doc).ok_or_else(|| "the document has no #atlas-canvas".to_string())?;
+  let atlas = sized(wiring.initial.clone(), canvas.2, canvas.3);
+  let marks = marks_of(&atlas);
+  let mut f = fonts();
+  let mut renderer = VelloCpuImageRenderer::new(width, height);
+  let mut pixels = Vec::new();
+  renderer.render_to_vec(
+      |scene| {
+          blitz_paint::paint_scene(scene, &doc, 1.0, width, height);
+          let at = Affine::translate((canvas.0, canvas.1));
+          scene.push_clip_layer(at, &Rect::new(0.0, 0.0, canvas.2, canvas.3));
+          paint(scene, &mut f, &marks, canvas.2, canvas.3, at, canvas_bg());
+          scene.pop_layer();
+      },
+      &mut pixels,
+  );
+  Ok(Shot { width, height, pixels, canvas, atlas })
+
+-- The canvas element's box in the document: x, y, width, height.
+canvas_box : &DioxusDocument -> Option (f64, f64, f64, f64)
+canvas_box doc = rust
+  // Dioxus keeps template nodes in the same slab, outside the tree: the one
+  // that was laid out is the one in the document.
+  let (_, node) = doc.tree().iter().find(|(_, n)| {
+      n.final_layout.size.width > 0.0
+          && n.attrs()
+          .map(|attrs| attrs.iter().any(|a| &*a.name.local == "id" && a.value == "atlas-canvas-box"))
+          .unwrap_or(false)
+  })?;
+  let p = node.absolute_position(0.0, 0.0);
+  let size = node.final_layout.size;
+  Some((f64::from(p.x), f64::from(p.y), f64::from(size.width), f64::from(size.height)))
+
+-- A shot as a PNG file.
+pub write_png : &Shot -> &str -> Result () String
+write_png s path = rust
+  let file = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
+  let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), s.width, s.height);
+  encoder.set_color(png::ColorType::Rgba);
+  encoder.set_depth(png::BitDepth::Eight);
+  let mut writer = encoder.write_header().map_err(|e| format!("{path}: {e}"))?;
+  writer.write_image_data(&s.pixels).map_err(|e| format!("{path}: {e}"))
+
+-- The colour of a pixel, 0xRRGGBBAA.
+pub pixel : &Shot -> u32 -> u32 -> u32
+pixel s x y =
+  i = ((y * s.width + x) * 4) as usize
+  (u32::from (s.pixels[i]) << 24) + (u32::from (s.pixels[i + 1]) << 16) + (u32::from (s.pixels[i + 2]) << 8) + u32::from (s.pixels[i + 3])
+
+-- How many distinct colours a region has: a blank or failed render has one or two.
+pub colours_in : &Shot -> u32 -> u32 -> u32 -> u32 -> usize
+colours_in s x0 y0 x1 y1 =
+  set = (((y0..y1).flat_map (\y -> (x0..x1).map (move \x -> (x, y)))).map (\p -> pixel s p.0 p.1)).collect () : std::collections::BTreeSet u32
+  set.len ()
+
+-- A wiring for the demo at one instant, for screenshots and tests: the demo
+-- history applied, a lens, a selected node.
+pub demo_wiring : crate::lens::Lens -> Option String -> f64 -> f64 -> Wiring
+demo_wiring lens selected width height =
+  src = crate::source::demo_source ()
+  base = crate::state::atlas (crate::demo::t0 ()) (crate::demo::now ()) width height
+  a0 = crate::state::received (crate::state::chose_lens base lens) (crate::demo::history ())
+  a1 =
+    | selected is Some id = crate::state::select a0 id
+    | _                   = a0
+  Wiring {
+    source = crate::source::SourceTool $ Arc::new $ src.clone (),
+    commands = crate::commands::CommandsTool $ Arc::new $ crate::commands::ScriptedCommands {
+      source = src,
+    },
+    driver = None,
+    initial = crate::state::with_status a1 ("demo, as of 21:08".to_string ()),
+    shared = Arc::new $ Mutex::new $ Shared::default (),
+    live = false,
+  }
+
+test "a headless screenshot renders the shell and the graph"
+  s = (shot (demo_wiring crate::lens::Lens::WaitingOnMe (Some ("perm:7c5d/14".to_string ())) 1000.0 640.0) 1320 860).expect "a shot"
+  assert_eq! \-> s.pixels.len () \-> 1320 * 860 * 4
+  -- The canvas sits where the shell's CSS puts it.
+  assert_eq! \-> (s.canvas.0, s.canvas.1) \-> (crate::ui::canvas_left (), crate::ui::canvas_top ())
+  assert! \-> s.canvas.2 > 500.0 && s.canvas.3 > 500.0
+  -- The panes are painted, not blank: the left pane has its background and text.
+  assert! \-> colours_in (&s) 0 50 200 400 > 8
+  -- The inspector shows the selected node: many colours on the right.
+  assert! \-> colours_in (&s) 1010 50 1310 400 > 8
+  -- Every node is drawn where the layout put it: the pixel at its centre is
+  -- not the canvas background.
+  a = &s.atlas
+  bg = crate::scene::canvas_bg ()
+  centres = (a.layout.bodies.values ().map (\b -> crate::view::to_screen (&a.camera) b.x b.y)).collect () : Vec (f64, f64)
+  assert! \-> centres.len () >= 8
+  painted = (centres.iter ().filter (\c -> pixel (&s) ((c.0 + s.canvas.0) as u32) ((c.1 + s.canvas.1) as u32) != bg)).count ()
+  assert_eq! \-> painted \-> centres.len ()
+  -- A PNG of it, under the target directory.
+  out = std::env::temp_dir ().join "atlas-shot-test.png"
+  (write_png (&s) (&out.to_string_lossy ())).expect "png"

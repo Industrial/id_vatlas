@@ -1,0 +1,155 @@
+-- The canvas widget: a Blitz custom paint source. Blitz calls `render` when it
+-- paints a frame with the canvas's size; we paint the marks of the shared
+-- state into a vello scene, render that into a wgpu texture with our own
+-- vello renderer, and hand Blitz the texture to composite into the window.
+
+import std::sync::{Arc, Mutex}
+
+import anyrender_vello::{CustomPaintCtx, CustomPaintSource, DeviceHandle, TextureHandle, VelloScenePainter}
+import anyrender_vello::wgpu
+import kurbo::Affine
+import vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene}
+
+import crate::paint::{Fonts, colour, fonts, paint}
+import crate::scene::canvas_bg
+import crate::state::{marks_of, sized}
+import crate::ui::Shared
+
+-- The GPU half, present between resume and suspend.
+pub data Gpu
+  pub device   wgpu::Device
+  pub queue    wgpu::Queue
+  pub renderer Renderer
+  pub target   (Option (wgpu::Texture, TextureHandle, u32, u32))
+
+pub data GraphCanvas
+  pub shared (Arc (Mutex Shared))
+  pub fonts  Fonts
+  pub gpu    (Option Gpu)
+  -- ATLAS_CAPTURE=FILE: write the first frame with the graph drawn on the GPU as a PNG
+  -- (a check that the window path paints; compositors may refuse screen capture).
+  pub capture (Option String)
+
+instance CustomPaintSource GraphCanvas
+    resume : &mut Self -> &DeviceHandle -> ()
+    resume it handle = rust
+      let renderer = Renderer::new(
+          &handle.device,
+          RendererOptions {
+              use_cpu: false,
+              antialiasing_support: AaSupport::area_only(),
+              num_init_threads: None,
+              pipeline_cache: None,
+          },
+      );
+      self.gpu = renderer.ok().map(|renderer| Gpu {
+          device: handle.device.clone(),
+          queue: handle.queue.clone(),
+          renderer,
+          target: None,
+      })
+
+    suspend : &mut Self -> ()
+    suspend it = rust
+      self.gpu = None
+
+    render : &mut Self -> CustomPaintCtx<'_> -> u32 -> u32 -> f64 -> Option TextureHandle
+    render it ctx width height scale = rust
+      let mut ctx = ctx;
+      if width == 0 || height == 0 {
+          return None;
+      }
+      let lw = f64::from(width) / scale;
+      let lh = f64::from(height) / scale;
+      let atlas = match self.shared.lock() {
+          Ok(mut s) => {
+              s.size = (lw, lh);
+              s.atlas.clone()
+          }
+          Err(_) => None,
+      };
+      let marks = atlas.map(|a| marks_of(&sized(a, lw, lh))).unwrap_or_default();
+      let mut scene = Scene::new();
+      {
+          let mut painter = VelloScenePainter::new(&mut scene);
+          paint(&mut painter, &mut self.fonts, &marks, lw, lh, Affine::scale(scale), canvas_bg());
+      }
+      let gpu = self.gpu.as_mut()?;
+      let fresh = !matches!(&gpu.target, Some((_, _, w, h)) if *w == width && *h == height);
+      if fresh {
+          if let Some((_, old, _, _)) = gpu.target.take() {
+              ctx.unregister_texture(old);
+          }
+          let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+              label: Some("atlas canvas"),
+              size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+              mip_level_count: 1,
+              sample_count: 1,
+              dimension: wgpu::TextureDimension::D2,
+              format: wgpu::TextureFormat::Rgba8Unorm,
+              usage: wgpu::TextureUsages::STORAGE_BINDING
+                  | wgpu::TextureUsages::TEXTURE_BINDING
+                  | wgpu::TextureUsages::COPY_SRC,
+              view_formats: &[],
+          });
+          let handle = ctx.register_texture(texture.clone());
+          gpu.target = Some((texture, handle, width, height));
+      }
+      let (texture, handle, _, _) = gpu.target.as_ref()?;
+      let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+      let params = RenderParams {
+          base_color: colour(canvas_bg()),
+          width,
+          height,
+          antialiasing_method: AaConfig::Area,
+      };
+      gpu.renderer.render_to_texture(&gpu.device, &gpu.queue, &scene, &view, &params).ok()?;
+      if let Some(path) = self.capture.take_if(|_| marks.len() > 10) {
+          let written = captured(&gpu.device, &gpu.queue, texture, width, height, &path);
+          eprintln!("atlas: capture {path}: {written:?}");
+      }
+      Some(handle.clone())
+
+pub GraphCanvas::new : Arc (Mutex Shared) -> GraphCanvas
+GraphCanvas::new shared = GraphCanvas {
+  shared,
+  fonts = fonts (),
+  gpu = None,
+  capture = (std::env::var "ATLAS_CAPTURE").ok (),
+}
+
+-- Copy a rendered texture back from the GPU and write it as a PNG.
+captured : &wgpu::Device -> &wgpu::Queue -> &wgpu::Texture -> u32 -> u32 -> &str -> Result () String
+captured device queue texture width height path = rust
+  let row = (width * 4).div_ceil(256) * 256;
+  let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+      label: Some("atlas capture"),
+      size: u64::from(row * height),
+      usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+      mapped_at_creation: false,
+  });
+  let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+  encoder.copy_texture_to_buffer(
+      texture.as_image_copy(),
+      wgpu::TexelCopyBufferInfo {
+          buffer: &buffer,
+          layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(height) },
+      },
+      wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+  );
+  queue.submit([encoder.finish()]);
+  let slice = buffer.slice(..);
+  slice.map_async(wgpu::MapMode::Read, |_| ());
+  device.poll(wgpu::PollType::Wait).map_err(|e| e.to_string())?;
+  let data = slice.get_mapped_range();
+  let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+  for y in 0..height as usize {
+      let start = y * row as usize;
+      pixels.extend_from_slice(&data[start..start + (width * 4) as usize]);
+  }
+  let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+  let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+  encoder.set_color(png::ColorType::Rgba);
+  encoder.set_depth(png::BitDepth::Eight);
+  let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+  writer.write_image_data(&pixels).map_err(|e| e.to_string())
