@@ -45,7 +45,7 @@ pub data Layout
 
 -- Kinds that are a session's content.
 content_kinds : Vec (&'static str)
-content_kinds = ["Turn", "ToolCall", "PermissionRequest", "Message", "Thinking", "Todo", "Usage"].to_vec ()
+content_kinds = ["Turn", "ToolCall", "PermissionRequest", "Message", "Thinking", "Todo", "Usage", "Subagent", "Pending", "ToolResult"].to_vec ()
 
 -- Kinds that live outside every host.
 outside_kinds : Vec (&'static str)

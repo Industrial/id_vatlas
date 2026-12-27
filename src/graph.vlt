@@ -116,7 +116,20 @@ shown set by id k =
   | k == "PermissionRequest" = pointed set "waits_for" id
   | k == "Turn"              = pointed set "working_on" id
   | k == "ToolCall"          = ((out (&stmts) "part_of").map (\t -> pointed set "working_on" (&t))).unwrap_or false
-  | _                        = true
+  -- vpilot 0.5's transcript: a running turn's messages, thinking and usage,
+  -- what is queued for a session; tool results, commands and URLs are a tool
+  -- call's (its row shows them).
+  | in_turn_kinds ().contains (&k) = ((out (&stmts) "part_of").map (\t -> pointed set "working_on" (&t))).unwrap_or false
+  | k == "Pending"           = pointed set "queued" id
+  | _                        = !hidden_kinds ().contains (&k)
+
+-- Kinds that are part of a turn, shown while it runs.
+in_turn_kinds : Vec (&'static str)
+in_turn_kinds = ["Message", "Thinking", "Usage", "Subagent"].to_vec ()
+
+-- Kinds Atlas does not draw as nodes of their own.
+hidden_kinds : Vec (&'static str)
+hidden_kinds = ["ToolResult", "Command", "URL"].to_vec ()
 
 -- Atlas's state and what a session waits for, from its open edges.
 session_state : &[Stmt] -> (&'static str, &'static str)
@@ -132,7 +145,26 @@ label_for id k stmts =
   | k == "Slot"       = slot_label stmts
   | k == "Repository" = crate::vpilot::basename (&(lit stmts "path").unwrap_or_default ())
   | k == "Turn"       = (lit stmts "prompt").unwrap_or ("turn".to_string ())
+  | k == "File"       = (lit stmts "path").unwrap_or (short_ref id)
+  | k == "Commit"     = commit_label stmts
+  | k == "PullRequest" = ((lit stmts "number").map (\n -> "PR #{n}")).unwrap_or (short_ref id)
+  | k == "Todo"       = todo_label stmts
+  | k == "Message" || k == "Pending" = crate::vpilot::short (&(lit stmts "text").unwrap_or ("…".to_string ()))
   | _                 = ((label_keys ().iter ().find_map (\key -> lit stmts key))).unwrap_or (short_ref id)
+
+-- "a1b2c3d fix: …": a commit's short sha and subject.
+commit_label : &[Stmt] -> String
+commit_label stmts =
+  sha = (((lit stmts "sha").unwrap_or_default ()).chars ().take 7).collect () : String
+  subject = (lit stmts "subject").unwrap_or_default ()
+  "{sha} {subject}"
+
+-- "todo 3/5".
+todo_label : &[Stmt] -> String
+todo_label stmts =
+  done = (lit stmts "done").unwrap_or_default ()
+  total = (lit stmts "total").unwrap_or_default ()
+  "todo {done}/{total}"
 
 session_label : &[Stmt] -> String
 session_label stmts =
@@ -554,6 +586,58 @@ test "a slot is busy while a session runs in it"
   busy_rows = (((fleet ().into_iter ()).chain slot).chain ([st "s1" "runs_in" "l2" true])).collect () : Vec Stmt
   busy = graph_of_rows (&busy_rows) 5
   assert_eq! \-> crate::model::state_of (&busy.nodes["l2"]) \-> "busy"
+
+test "vpilot 0.5's transcript: a running turn's messages show, commands and results stay in their tool call"
+  more = [
+    st "m1" "sys:kind" "Message" false,
+    st "m1" "part_of" "t1" true,
+    st "m1" "role" "assistant" false,
+    st "m1" "text" "Looking at the tests" false,
+    st "m0" "sys:kind" "Message" false,
+    st "m0" "part_of" "t0" true,
+    st "m0" "text" "done before" false,
+    st "x1" "sys:kind" "Command" false,
+    st "x1" "text" "ls" false,
+    st "c1" "ran" "x1" true,
+    st "y1" "sys:kind" "ToolResult" false,
+    st "y1" "result_of" "c1" true,
+    st "f1" "sys:kind" "File" false,
+    st "f1" "path" "src/main.rs" false,
+    st "f1" "part_of" "r1" true,
+    st "c1" "edited" "f1" true,
+    st "k9" "sys:kind" "Commit" false,
+    st "k9" "sha" "a1b2c3d4e5f6" false,
+    st "k9" "subject" "fix: the thing" false,
+    st "q1" "sys:kind" "Pending" false,
+    st "q1" "part_of" "s1" true,
+    st "q1" "text" "then run the tests" false,
+    st "s1" "queued" "q1" true,
+    st "q0" "sys:kind" "Pending" false,
+    st "q0" "status" "sent" false,
+    st "o1" "sys:kind" "Todo" false,
+    st "o1" "part_of" "s1" true,
+    st "o1" "done" "3" false,
+    st "o1" "total" "5" false,
+  ].to_vec ()
+  rows = ((fleet ().into_iter ()).chain more).collect () : Vec Stmt
+  g = graph_of_rows (&rows) 5
+  assert! \-> g.nodes.contains_key ("m1")
+  assert! \-> !g.nodes.contains_key ("m0")
+  assert! \-> !g.nodes.contains_key ("x1")
+  assert! \-> !g.nodes.contains_key ("y1")
+  assert_eq! \-> g.nodes["f1"].label \-> "src/main.rs"
+  assert_eq! \-> g.nodes["k9"].label \-> "a1b2c3d fix: the thing"
+  assert_eq! \-> g.nodes["q1"].label \-> "then run the tests"
+  assert! \-> !g.nodes.contains_key ("q0")
+  assert_eq! \-> g.nodes["o1"].label \-> "todo 3/5"
+  -- In the layout: the message, the queued prompt and the todo are the
+  -- session's content; the file is a chip in its host.
+  v = crate::lens::view_of (&g) crate::lens::Lens::Everything (&BTreeSet::new ())
+  l = crate::layout::laid_out (&g) (&v) (&BTreeSet::new ())
+  assert_eq! \-> l.owner.get ("m1") \-> Some (&"s1".to_string ())
+  assert_eq! \-> l.owner.get ("q1") \-> Some (&"s1".to_string ())
+  assert_eq! \-> l.owner.get ("o1") \-> Some (&"s1".to_string ())
+  assert_eq! \-> l.bodies["f1"].parent \-> Some ("h1".to_string ())
 
 test "commands find vpilot's session through the graph"
   g = graph_of_rows (&fleet ()) 5
