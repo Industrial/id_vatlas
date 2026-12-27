@@ -7,6 +7,8 @@
   the default when `$XDG_RUNTIME_DIR/vpilot/graph.token` exists, else
   vpilot's socket, else the demo. `--graph ENDPOINT`, `--graph-token FILE`.
   Actions on graph nodes go to vpilot through the session they belong to.
+- Releases are GitHub-only while id_effect_graph is a git dependency (until
+  id_effect 0.14 is on crates.io): no .crate, no crates.io publish.
 
 ## 0.1.0
 

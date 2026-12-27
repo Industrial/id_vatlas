@@ -31,20 +31,24 @@ through Blitz's custom paint hook. Written in
 
 Atlas talks to two capabilities:
 
-| Capability | Today | Next |
-|---|---|---|
-| `AtlasSource`: subscribe to a lens, the graph `as_of` an instant | [id_vpilot](https://github.com/Industrial/id_vpilot)'s sessions (its local API, `list` polled once a second): host, sessions, worktrees, slots, waiting permission requests; or the scripted demo fleet (`--demo`) | id_effect_graph's GraphService (ADR 0022), once released (`--graph`) |
-| `AtlasCommands`: send a prompt, answer a permission, stop, start | vpilot's `send`, `answer`, `stop`, `start`; or the scripted vpilot of the demo | |
+| Capability | Implementations, in the order Atlas picks them |
+|---|---|
+| `AtlasSource`: subscribe to a lens, the graph `as_of` an instant | id_effect_graph's Graph service as [id_vpilot](https://github.com/Industrial/id_vpilot) v0.4 serves it (`ws://127.0.0.1:7817/rpc/ws`, when `$XDG_RUNTIME_DIR/vpilot/graph.token` exists; watched live with resume, rewound by the graph's own `as_of`; `--graph ENDPOINT`, `--graph-token FILE`); vpilot's local API (`list` polled once a second); the scripted demo fleet (`--demo`) |
+| `AtlasCommands`: send a prompt, answer a permission, stop, start | vpilot's `send`, `answer`, `stop`, `start` (graph nodes are addressed through their vpilot session); or the scripted vpilot of the demo |
 
 ## Run
 
 ```sh
-nix run github:Industrial/id_vatlas            # vpilot's sessions (when vpilot runs), else the demo
+nix run github:Industrial/id_vatlas            # vpilot's graph, else its sessions, else the demo
 nix run github:Industrial/id_vatlas -- --demo  # the demo fleet
 atlas --screenshot now.png --vpilot $XDG_RUNTIME_DIR/vpilot/api.sock
 atlas --screenshot atlas.png --lens fleet      # a PNG, no window, no GPU
 atlas --help
 ```
+
+Atlas depends on id_effect_graph as a git dependency until id_effect 0.14 is
+on crates.io, so releases from v0.2.0 are GitHub-only (the binary, an SBOM);
+`cargo install id_vatlas` stays at 0.1.0 until then.
 
 On NixOS the GPU driver comes from `/run/opengl-driver`; the package's
 wrapper adds the libraries winit and wgpu load (Wayland, xkbcommon, Vulkan,

@@ -35,7 +35,13 @@ in
       root = ../.;
       fileset = lib.fileset.unions [../Cargo.toml ../Cargo.lock ../build.rs ../src ../assets];
     };
-    cargoLock.lockFile = ../Cargo.lock;
+    cargoLock = {
+      lockFile = ../Cargo.lock;
+      # id_effect_graph and its siblings are git dependencies (until id_effect
+      # 0.14 is on crates.io), pinned by revision in Cargo.lock: fetched with
+      # builtins.fetchGit, so a bump needs no hash.
+      allowBuiltinFetchGit = true;
+    };
     # python3: stylo (Blitz's CSS engine) generates code with it at build time.
     nativeBuildInputs = [makeWrapper python3];
     # The tests are the Voltaic `test` blocks: the pure core, the scripted

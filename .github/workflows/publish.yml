@@ -13,6 +13,8 @@ name: Publish
 #              no stored secret) once it is configured for the crate; the first
 #              publish (v0.1.0) uses CARGO_REGISTRY_TOKEN, because Trusted
 #              Publishing is configured on an existing crate.
+#              While a dependency is a git one (id_effect_graph, until id_effect
+#              0.14) there is no .crate and no publish: the release is GitHub-only.
 #
 # Tags are not signed (owner, 2026-12-22): equilibrium tags its own release commits.
 # workflow_dispatch with dry_run runs everything but the upload to crates.io.
@@ -106,14 +108,18 @@ jobs:
       - name: .crate and SBOM
         run: |
           nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#python3 nixpkgs#cargo-cyclonedx --command bash -c '
-            cargo package --locked
-            cp target/package/id_vatlas-*.crate dist/
+            # No .crate while a dependency is a git one: crates.io refuses those.
+            if ! grep -q 'git = "' Cargo.toml; then
+              cargo package --locked
+              cp target/package/id_vatlas-*.crate dist/
+            fi
             cargo cyclonedx --format json --override-filename id_vatlas.cdx
             cp id_vatlas.cdx.json "dist/id_vatlas-$TAG.cdx.json"
           '
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-path: |
+          subject-path: dist/*
+|
             dist/atlas-*
             dist/id_vatlas-*.crate
       - uses: actions/attest-sbom@v2
@@ -149,6 +155,9 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: |
           nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#python3 --command bash -c '
+            if grep -q 'git = "' Cargo.toml; then
+              echo "git dependencies: crates.io refuses them, this release is GitHub-only"; exit 0
+            fi
             version=$(sed -n "s/^version = \"\(.*\)\"/\1/p" Cargo.toml | head -1)
             if [ -z "$DRY_RUN" ] && curl -fsS -A "id_vatlas-publish (github.com/Industrial/id_vatlas)" "https://crates.io/api/v1/crates/id_vatlas/$version" >/dev/null 2>&1; then
               echo "id_vatlas $version is already on crates.io"; exit 0

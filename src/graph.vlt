@@ -85,7 +85,7 @@ node_of id stmts at =
       id = id.to_string (),
       kind = akind,
       label = crate::vpilot::short (&label),
-      props = (((states.into_iter ()).chain rest).chain ([("kind".to_string (), k)].into_iter ())).collect (),
+      props = (((states.into_iter ()).chain rest).chain ([("kind".to_string (), k)])).collect (),
       since = at,
     }
   | _ = None
