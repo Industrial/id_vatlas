@@ -20,7 +20,7 @@ import id_effect::{Effect, HNil, fail}
 import crate::actions::Action
 import crate::actions::session_of
 import crate::common::CommandError
-import crate::model::{Change, Edge, Graph, Kind, Node, as_of, node_prop}
+import crate::model::{Change, Edge, Graph, Kind, Node, as_of, edge, node, node_prop}
 import crate::source::{Scripted, append, latest_of, log_of}
 
 @derive Debug Clone Copy PartialEq Eq
@@ -40,6 +40,12 @@ pub class AtlasCommands
   -- Esc: the session's running turn ends.
   interrupt : &Self -> String -> Effect () CommandError HNil
   start : &Self -> String -> Effect () CommandError HNil
+  -- A new session with a session's conversation, up to a turn when given.
+  fork : &Self -> String -> Option String -> Effect () CommandError HNil
+  -- A new session from before a turn, that turn's prompt sent again.
+  retry : &Self -> String -> String -> Effect () CommandError HNil
+  -- A new session from before a turn, another prompt sent instead.
+  edit : &Self -> String -> String -> String -> Effect () CommandError HNil
 
 pub newtype CommandsTool = CommandsTool (pub Arc (dyn AtlasCommands + Send + Sync))
 
@@ -55,7 +61,22 @@ perform c n a text =
   | a == Action::Deny && !text.trim ().is_empty () = c.0.deny_because (n.id.clone ()) (text.trim ().to_string ())
   | a == Action::Deny  = c.0.answer_permission (n.id.clone ()) Refuse
   | a == Action::Start = c.0.start (n.id.clone ())
+  | a == Action::Fork && n.kind == Kind::Agent = c.0.fork (n.id.clone ()) None
+  | a == Action::Edit && text.trim ().is_empty () = fail $ CommandError::Refused $ "type the new prompt, then Edit and resend".to_string ()
+  | is_branch a = branched c n a text
   | _                  = to_session c (session_of n) a text (n.id.clone ())
+
+-- A fork, retry or edit at a turn (its `session` the session it is part of).
+is_branch : Action -> bool
+is_branch a = a == Action::Fork || a == Action::Retry || a == Action::Edit
+
+branched : CommandsTool -> &Node -> Action -> String -> Effect () CommandError HNil
+branched c n a text =
+  session = node_prop n "session"
+  | session is Some s && a == Action::Fork  = c.0.fork s (Some (n.id.clone ()))
+  | session is Some s && a == Action::Retry = c.0.retry s (n.id.clone ())
+  | session is Some s                       = c.0.edit s (n.id.clone ()) (text.trim ().to_string ())
+  | _ = fail $ CommandError::Refused "{n.id}: no session to branch"
 
 to_session : CommandsTool -> Option String -> Action -> String -> String -> Effect () CommandError HNil
 to_session c session a text id =
@@ -125,6 +146,51 @@ stopped g session =
     Ok out
   | _                                                        = Err "{session}: no such session"
 
+-- The facts a fork produces: a new session beside the old one (in the same
+-- slot or on the same host), `forked_from` the turn (or session) it came
+-- from; a retry or an edit also starts the new session's first turn, which
+-- `retries` or `edits` the old one.
+pub forked : &Graph -> &str -> Option String -> Option (String, Option String) -> i64 -> Result (Vec Change) String
+forked g session turn again at =
+  | g.nodes.get (session) is Some s && s.kind == Kind::Agent =
+    n = ((g.nodes.keys ()).filter (\k -> k.starts_with (&format! \-> "{session}~f"))).count () + 1
+    id = "{session}~f{n}"
+    from = (turn.clone ()).unwrap_or (session.to_string ())
+    running = again.is_some ()
+    st =
+      | running = "running"
+      | _       = "waiting"
+    mut fork = node (&id) Kind::Agent at
+    fork.label := "{s.label} · fork {n}"
+    fork.props := [("state".to_string (), st.to_string ()), ("forked from".to_string (), from.clone ())].to_vec ()
+    mut out = [Change::NodeUp fork].to_vec ()
+    homes = ((g.edges.values ()).filter (\e -> e.from == session && (e.pred == "runs_in" || e.pred == "runs_on"))).cloned ().collect () : Vec Edge
+    homes.iter ().for_each (\e -> out.push (Change::EdgeUp $ edge (&format! \-> "{}:{}" \-> id \-> e.pred) (&id) (&e.to) (&e.pred) at))
+    out.push (Change::EdgeUp $ edge (&format! \-> "{id}:forked_from") (&id) (&from) "forked_from" at)
+    | again is Some (old, prompt) =
+      text = ((prompt.clone ()).or ((g.nodes.get (old.as_str ())).and_then (\t -> node_prop t "prompt"))).unwrap_or_default ()
+      how =
+        | prompt.is_some () = "edits"
+        | _                 = "retries"
+      tid = "{id}/1"
+      mut t = node (&tid) (Kind::Other ("Turn".to_string ())) at
+      t.label := "turn 1".to_string ()
+      t.props := [("prompt".to_string (), text)].to_vec ()
+      out.push (Change::NodeUp t)
+      out.push (Change::EdgeUp $ edge (&format! \-> "{tid}:part_of") (&tid) (&id) "part_of" at)
+      out.push (Change::EdgeUp $ edge (&format! \-> "{tid}:{how}") (&tid) (&old) how at)
+      Ok out
+    | _ = Ok out
+  | _ = Err "{session}: no such session"
+
+-- The session's turn before `turn` (vpilot 0.7: a retry or an edit keeps
+-- the conversation up to it); none when `turn` is the first.
+pub turn_before : &Graph -> &str -> &str -> Option String
+turn_before g session turn =
+  at = ((g.nodes.get (turn)).map (\t -> t.since)).unwrap_or (i64::MAX)
+  mine = ((g.edges.values ().filter (\e -> e.to == session && e.pred == "part_of")).filter_map (\e -> g.nodes.get (e.from.as_str ()))).filter (\t -> crate::model::kind_name (&t.kind) == "Turn" && t.since < at && t.id != turn)
+  (mine.max_by_key (\t -> (t.since, t.id.clone ()))).map (\t -> t.id.clone ())
+
 -- The facts a start produces: a new session in the slot, the slot busy.
 pub started : &Graph -> &str -> u64 -> i64 -> Result (Vec Change) String
 started g slot serial at =
@@ -174,6 +240,18 @@ deny_because (it ScriptedCommands) id _why = applied (&it.source) (move \g -> an
 stop (it ScriptedCommands) session = applied (&it.source) (move \g -> stopped (&g) (&session))
 
 interrupt (it ScriptedCommands) session = applied (&it.source) (move \g -> interrupted (&g) (&session))
+
+fork (it ScriptedCommands) session turn =
+  at = latest_of (&it.source) + 1000
+  applied (&it.source) (move \g -> forked (&g) (&session) (turn.clone ()) None at)
+
+retry (it ScriptedCommands) session turn =
+  at = latest_of (&it.source) + 1000
+  applied (&it.source) (move \g -> forked (&g) (&session) (turn_before (&g) (&session) (&turn)) (Some ((turn.clone (), None))) at)
+
+edit (it ScriptedCommands) session turn text =
+  at = latest_of (&it.source) + 1000
+  applied (&it.source) (move \g -> forked (&g) (&session) (turn_before (&g) (&session) (&turn)) (Some ((turn.clone (), Some (text.clone ())))) at)
 
 start (it ScriptedCommands) slot =
   at = latest_of (&it.source) + 1000
@@ -251,3 +329,41 @@ test "an interrupt sends a running session back to waiting; an idle one refuses 
   after = apply_all g (&((cs.iter ().map (\c -> Delta { cursor = 1, at = 1, change = c.clone () })).collect () : Vec Delta))
   assert_eq! \-> state_of (&after.nodes[&running]) \-> "waiting"
   assert! \-> (interrupted (&after) (&running)).is_err ()
+
+test "a fork is a new session beside the old one, forked from the turn; a retry and an edit start its first turn"
+  g = demo_graph ()
+  cs = (forked (&g) "agent:s2" (Some ("turn:s2/1".to_string ())) None 9).expect "forks"
+  after = with_changes (&g) (&cs)
+  f = (after.nodes.get ("agent:s2~f1")).expect "the fork"
+  assert_eq! \-> state_of f \-> "waiting"
+  assert! \-> after.edges.values ().any (\e -> e.from == "agent:s2~f1" && e.pred == "forked_from" && e.to == "turn:s2/1")
+  assert! \-> after.edges.values ().any (\e -> e.from == "agent:s2~f1" && e.pred == "runs_in")
+  again = (forked (&after) "agent:s2" None (Some (("turn:s2/1".to_string (), None))) 10).expect "retries"
+  later = with_changes (&after) (&again)
+  t = (later.nodes.get ("agent:s2~f2/1")).expect "the retried turn"
+  assert! \-> node_prop t "prompt" == ((g.nodes.get ("turn:s2/1")).and_then (\o -> node_prop o "prompt"))
+  assert! \-> later.edges.values ().any (\e -> e.from == "agent:s2~f2/1" && e.pred == "retries")
+  edit = (forked (&later) "agent:s2" None (Some (("turn:s2/1".to_string (), Some ("refuse with 401".to_string ())))) 11).expect "edits"
+  assert! \-> edit.iter ().any (\c -> up_pred c == Some ("edits".to_string ()))
+  assert! \-> (forked (&g) "nobody" None None 9).is_err ()
+
+test "an edit with no new prompt is refused before it reaches vpilot"
+  src = demo_source ()
+  c = CommandsTool $ Arc::new $ ScriptedCommands {
+    source = src.clone (),
+  }
+  mut t = node "turn:s2/1" (Kind::Other ("Turn".to_string ())) 1
+  t.props := [("session".to_string (), "agent:s2".to_string ())].to_vec ()
+  assert! \-> (run_test $ perform c (&t) Action::Edit ("  ".to_string ())).into_result ().is_err ()
+
+@cfg test
+with_changes : &Graph -> &[Change] -> Graph
+with_changes g cs =
+  ds = (cs.iter ().map (\c -> crate::model::delta 1 9 (c.clone ()))).collect () : Vec Delta
+  apply_all (g.clone ()) (&ds)
+
+@cfg test
+up_pred : &Change -> Option String
+up_pred c =
+  | c is Change::EdgeUp e = Some e.pred.clone ()
+  | _                     = None

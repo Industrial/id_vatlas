@@ -398,7 +398,15 @@ content_of : &Graph -> &Layout -> &String -> Vec Node
 content_of g l id =
   mut ns = ((l.owner.iter ().filter (\p -> p.1 == id)).filter_map (\p -> (g.nodes.get (p.0.as_str ())).cloned ())).collect () : Vec Node
   ns.sort_by (\a b -> (a.since, &a.id).cmp (&(b.since, &b.id)))
-  ns
+  (ns.iter ().map (\n -> with_turn g n)).collect ()
+
+-- A prompt (a user message) with its turn, for the branch row under it.
+with_turn : &Graph -> &Node -> Node
+with_turn g n =
+  turn = (g.edges.values ().find (\e -> e.from == n.id && e.pred == "part_of")).map (\e -> e.to.clone ())
+  user = kind_name (&n.kind) == "Message" && node_prop n "role" == Some ("user".to_string ())
+  | user && turn is Some t = crate::commands::with_prop n "turn" (&t)
+  | _                      = n.clone ()
 
 pending_of : &[Node] -> Option Node
 pending_of content = ((content.iter ().rev ()).find (\n -> n.kind == Kind::PermissionRequest)).cloned ()
@@ -712,7 +720,7 @@ late_reply out m said x y w z =
 -- A turn with its own prompt, thought and reply.
 turn_item : &mut Vec Mark -> &Node -> f64 -> f64 -> f64 -> f64 -> f64
 turn_item out m x y w z =
-  y1 = ((node_prop m "prompt").map (\p -> bubble out (&p) x y w z)).unwrap_or y
+  y1 = ((node_prop m "prompt").map (\p -> branched_prompt out (&p) (m.id.clone ()) x y w z)).unwrap_or y
   y2 = ((node_prop m "thought").map (\t -> said out (&"✓ Thought for {t}") x y1 w z muted 11.0 400)).unwrap_or y1
   r = (node_prop m "reply").or (node_prop m "error")
   (r.map (\t -> reply out (&t) x y2 w z)).unwrap_or y2
@@ -722,6 +730,7 @@ message out m chat x y w z =
   text = (crate::chat::text_of m "text" chat).unwrap_or_default ()
   user = node_prop m "role" == Some ("user".to_string ())
   | text.is_empty () = y
+  | user && (node_prop m "turn") is Some t = branched_prompt out (&text) t x y w z
   | user             = bubble out (&text) x y w z
   | _                = reply out (&text) x y w z
 
@@ -828,6 +837,31 @@ bubble out text x y w z =
   out.push (Rect bx y bw bh (12.0 * z) user_bg 0x00000000 0.0 false)
   (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (bx + 11.0 * z) (y + 8.0 * z + size * 0.72 + (p.0 as f64) * size * 1.45) size ink p.1.clone () 400 Align::Start))
   y + bh + 8.0 * z
+
+-- A prompt's bubble with its branch row under it.
+branched_prompt : &mut Vec Mark -> &String -> String -> f64 -> f64 -> f64 -> f64 -> f64
+branched_prompt out text turn x y w z =
+  below = bubble out text x y w z
+  branch_row out turn below x w z
+
+-- Under a prompt: fork the session here, retry the turn, or edit the prompt
+-- (the composer's text) and resend: each a new session hanging off this turn.
+branch_row : &mut Vec Mark -> String -> f64 -> f64 -> f64 -> f64 -> f64
+branch_row out turn y x w z =
+  size = 10.5 * z
+  right = x + w
+  x3 = hot_link out right y size "edit" (&"edit:{turn}")
+  x2 = hot_link out x3 y size "↻ retry" (&"retry:{turn}")
+  _x1 = hot_link out x2 y size "fork" (&"fork:{turn}")
+  y + size * 1.6
+
+-- A small text link ending at `right`; returns where the next one ends.
+hot_link : &mut Vec Mark -> f64 -> f64 -> f64 -> &str -> &str -> f64
+hot_link out right y size text action =
+  w = (text.chars ().count () as f64) * size * 0.6 + 6.0
+  out.push (Text right (y + size * 0.8) size muted text.to_string () 400 Align::End)
+  out.push (Hot (right - w) (y - 2.0) w (size * 1.4) action.to_string ())
+  right - w - 8.0
 
 -- Text (or a note), wrapped, at a weight.
 said : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> Rgba -> f64 -> u16 -> f64
@@ -956,7 +990,10 @@ edge_marks : &mut Vec Mark -> &Graph -> &View -> &Layout -> &Camera -> &BTreeSet
 edge_marks out g v l c seen opened now =
   -- Culled: an edge is drawn when one of its boxes is on screen.
   drawn = (((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && !nesting (&e.pred))).filter_map (\e -> ends_of l opened (&e.from) (&e.to) (&e.pred) e.since)).filter (\d -> seen.contains (&d.0) || seen.contains (&d.1))).collect () : BTreeSet (String, String, String, i64)
-  drawn.iter ().for_each (\d -> curve_marks out l c (&d.0) (&d.1) (&d.2) d.3 now)
+  -- A retry or an edit says more than the fork under it: one curve per pair.
+  redone = ((drawn.iter ().filter (\d -> d.2 == "retries" || d.2 == "edits")).map (\d -> (d.0.clone (), d.1.clone ()))).collect () : BTreeSet (String, String)
+  kept = (drawn.iter ().filter (\d -> !(d.2 == "forked_from" && redone.contains (&(d.0.clone (), d.1.clone ()))))).cloned ().collect () : Vec (String, String, String, i64)
+  kept.iter ().for_each (\d -> curve_marks out l c (&d.0) (&d.1) (&d.2) d.3 now)
   ()
 
 nesting : &str -> bool
@@ -982,6 +1019,7 @@ edge_colour : &str -> Rgba
 edge_colour p =
   | p == "waits_for"                                          = wait
   | p == "spawned"                                            = run
+  | p == "forked_from" || p == "resumed_from" || p == "retries" || p == "edits" = 0x5ec4d8ff
   | p == "edited" || p == "wrote" || p == "read" || p == "touched" = 0x8a7fd0ff
   | p == "opened" || p == "fixes" || p == "in" || p == "for"  = 0xb392f0ff
   | _                                                         = 0x5a7385ff
@@ -1009,7 +1047,7 @@ curve_marks out l c from to pred since now =
       | horizontal              = (x0 - bend, y0, x1 + bend, y1)
       | _                       = (x0, (y0 + y1) / 2.0, x1, (y0 + y1) / 2.0)
     col = edge_colour (pred)
-    out.push (Curve x0 y0 ctrl.0 ctrl.1 ctrl.2 ctrl.3 x1 y1 1.4 col (pred == "spawned"))
+    out.push (Curve x0 y0 ctrl.0 ctrl.1 ctrl.2 ctrl.3 x1 y1 1.4 col (pred == "spawned" || branchy (pred)))
     ux =
       | horizontal && rightward = 1.0
       | horizontal              = -1.0
@@ -1029,6 +1067,10 @@ curve_marks out l c from to pred since now =
       out.push (Rect (mx - tw / 2.0) (my - size * 0.7) tw (size * 1.4) 2.0 canvas_bg 0x00000000 0.0 false)
       out.push (Text mx my size (label_colour (pred)) text 400 Align::Centre)
   ()
+
+-- A branch of a conversation: a fork, a resume, a retry, an edit.
+branchy : &str -> bool
+branchy p = p == "forked_from" || p == "resumed_from" || p == "retries" || p == "edits"
 
 label_colour : &str -> Rgba
 label_colour p =

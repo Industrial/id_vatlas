@@ -27,7 +27,7 @@ options:
 The window opens on the first source that is there: the Graph service when
 its token file exists (watched live, rewound with the graph's own as_of),
 else vpilot's socket (its sessions polled once a second), else the demo.
-Actions go to vpilot: send, answer, stop and start."""
+Actions go to vpilot: send, answer, stop, start, fork, retry and edit."""
 
 @derive Debug Clone PartialEq
 pub data Options

@@ -106,10 +106,14 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
 - vpilot (`src/vpilot.vlt`): Industrial/id_vpilot's local API, v0.3. The
   source polls `list` once a second (`Schedule::spaced`) and appends what
   changed to its own log, which answers `subscribe` and `as_of`; the commands
-  are `send`, `answer`, `stop` and `start`. The default when
+  are `send`, `answer`, `stop`, `start`, and (vpilot 0.7) `fork`, `retry` and
+  `edit`, a turn named by its `prompt_uuid` (branches: the new session is
+  `forked_from` a turn, its first turn `retries` or `edits` one; it sits
+  beside the session it came from).
+  The default when
   `$XDG_RUNTIME_DIR/vpilot/api.sock` exists, or with `--vpilot SOCKET`;
 - graph (`src/graph.vlt`): id_effect_graph's Graph service over WebSocket
-  (vpilot v0.4+ serves it on `ws://127.0.0.1:7817/rpc/ws`; the mapping follows v0.6.2, bearer in
+  (vpilot v0.4+ serves it on `ws://127.0.0.1:7817/rpc/ws`; the mapping follows v0.7.0, bearer in
   `$XDG_RUNTIME_DIR/vpilot/graph.token`). One Datalog query (every statement
   the caller reads), watched with resume from the last cursor, reconnecting
   every 2 s (`Effect::retry` + `Schedule::spaced`); `as_of` is the same query

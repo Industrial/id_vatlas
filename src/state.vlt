@@ -10,7 +10,7 @@ import crate::layout::{Layout, laid_out}
 import crate::lens::{Lens, View, view_with, waiting_count}
 import crate::query::Saved
 import crate::nav::{Place, minimap_jump, visited}
-import crate::model::{Delta, Graph, Node, apply_all, empty}
+import crate::model::{Delta, Graph, Node, apply_all, empty, kind_name}
 import crate::actions::Action
 import crate::chat::{Chat, mentioned, scrolled, toggled_thought, wanted}
 import crate::scene::{Mark, detail_at, detail_name, marks}
@@ -201,9 +201,19 @@ hot_command a h =
     | parts.0 == "always" = Some Action::AllowAlways
     | parts.0 == "deny"   = Some Action::Deny
     | parts.0 == "send"   = Some Action::SendPrompt
+    | parts.0 == "fork"   = Some Action::Fork
+    | parts.0 == "retry"  = Some Action::Retry
+    | parts.0 == "edit"   = Some Action::Edit
     | _                   = None
-  node = ((shown a).nodes.get (parts.1)).cloned ()
+  node = (((shown a).nodes.get (parts.1)).cloned ()).map (\n -> with_session a n)
   node.zip action
+
+-- A turn's commands go to the session whose card holds it.
+with_session : &Atlas -> Node -> Node
+with_session a n =
+  owner = (a.layout.owner.get (n.id.as_str ())).cloned ()
+  | kind_name (&n.kind) == "Turn" && owner is Some s = crate::commands::with_prop (&n) "session" (&s)
+  | _ = n
 
 -- The open chat whose composer is on screen, and its box (canvas pixels).
 pub composer_box : &Atlas -> Option (String, f64, f64, f64, f64)
@@ -532,3 +542,11 @@ test "a chip dragged onto the composer is mentioned in the prompt, and the camer
   up = released moving (t.1 + 10.0) (t.2 + 10.0)
   assert! \-> up.prompt.contains ("@src/credential.vlt")
   assert_eq! \-> up.grabbed \-> None
+
+test "a prompt's fork, retry and edit go to the session whose card holds the turn"
+  a = toggled_open (demo ()) ("agent:s2".to_string ())
+  c = (hot_command (&a) "fork:turn:s2/1").expect "a fork"
+  assert_eq! \-> c.1 \-> Action::Fork
+  assert_eq! \-> crate::model::node_prop (&c.0) "session" \-> Some ("agent:s2".to_string ())
+  assert_eq! \-> ((hot_command (&a) "retry:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Retry)
+  assert_eq! \-> ((hot_command (&a) "edit:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Edit)
