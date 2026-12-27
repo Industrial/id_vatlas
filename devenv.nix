@@ -31,7 +31,13 @@
       cargo fmt --check
       cargo clippy --locked --all-targets -- -D warnings
       cargo test --locked
-      cargo package --locked --allow-dirty --quiet
+      # crates.io takes no git dependencies: while id_effect_graph is one (until
+      # id_effect 0.14), there is no .crate to check, and releases are GitHub-only.
+      if grep -q 'git = "' Cargo.toml; then
+        echo "check: git dependencies, cargo package skipped (GitHub-only releases)"
+      else
+        cargo package --locked --allow-dirty --quiet
+      fi
     '';
     check-nix.exec = ''
       set -euo pipefail

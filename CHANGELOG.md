@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- The graph source: id_effect_graph's Graph service (as vpilot v0.4 serves
+  it), watched live with resume and rewound with the graph's own `as_of`;
+  the default when `$XDG_RUNTIME_DIR/vpilot/graph.token` exists, else
+  vpilot's socket, else the demo. `--graph ENDPOINT`, `--graph-token FILE`.
+  Actions on graph nodes go to vpilot through the session they belong to.
+- Releases are GitHub-only while id_effect_graph is a git dependency (until
+  id_effect 0.14 is on crates.io): no .crate, no crates.io publish.
+
 ## 0.1.0
 
 The first release: roadmap v0.1 "See", v0.2 "Rewind" and v0.3 "Steer", on

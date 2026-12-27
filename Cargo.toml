@@ -46,8 +46,23 @@ kurbo = "0.12"
 peniko = "0.5"
 png = "0.17"
 serde_json = "1"
+# The graph source (src/graph.vlt): id_effect_graph's RPC client over WebSocket, on a tokio
+# runtime of its own. A git dependency until id_effect 0.14 is on crates.io; the patch at the
+# end makes every id_effect in the build this revision (types must unify).
+id_effect_graph = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = ["rpc"] }
+id_effect_rpc = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", default-features = false, features = ["ws"] }
+id_effect_tokio = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio-tungstenite = { version = "=0.29.0", default-features = false, features = ["handshake"] }
 
 # Voltaic as a library: build.rs compiles src/*.vlt to Rust. Pinned exactly.
+# The graph source test serves a Graph service on loopback.
+[dev-dependencies]
+axum = "0.8.9"
+id_effect_axum = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
+id_effect_authz = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = ["axum"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+
 [build-dependencies]
 voltaic-driver = "=3.1.0"
 voltaic-diag = "=3.1.0"
@@ -59,3 +74,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "atlas"
 path = "src/main.rs"
+
+[patch.crates-io]
+id_effect = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }

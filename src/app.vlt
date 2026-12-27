@@ -14,6 +14,7 @@ import crate::source::{DriverTool, SourceTool, demo_source}
 import crate::state::{atlas, chose_lens, received, select, with_status}
 import crate::vpilot::{VpilotCommands, default_socket, now_ms, polled, vpilot_source}
 import crate::source::log_of
+import crate::graph::{GraphCommands, default_endpoint, default_token_file, graph_source, token_in}
 import crate::ui::{Shared, Wiring, app}
 
 -- vpilot's socket when Atlas should use it: `--vpilot`, or (for the window,
@@ -26,10 +27,26 @@ vpilot_socket o =
   | o.screenshot.is_some () = None
   | _                       = (default_socket ()).filter (\p -> (std::path::Path::new p).exists ())
 
--- The wiring for the options: vpilot, or the scripted demo.
+-- The Graph service when Atlas should use it: `--graph` (its token must be
+-- there), or (for the window, without `--demo`) the default endpoint when the
+-- token file exists. Endpoint and token.
+pub graph_endpoint : &Options -> Result (Option (String, String)) String
+graph_endpoint o =
+  file = (o.graph_token.clone ()).or (default_token_file ())
+  token = (file.clone ()).and_then (\f -> token_in (&f))
+  | o.demo = Ok None
+  | o.graph.is_some () && token.is_none () = Err "--graph: no token in {file.unwrap_or_default ()} (--graph-token FILE)"
+  | o.graph.is_some () = Ok $ Some ((o.graph.clone ()).unwrap_or_default (), token.unwrap_or_default ())
+  | o.screenshot.is_some () || o.vpilot.is_some () = Ok None
+  | token.is_some () = Ok $ Some (default_endpoint (), token.unwrap_or_default ())
+  | _ = Ok None
+
+-- The wiring for the options: the graph, vpilot, or the scripted demo.
 pub wiring_for : &Options -> Result Wiring String
 wiring_for o =
-  | o.graph.is_some () = Err "--graph: id_effect_graph's GraphService is not released yet (ADR 0022, id_effect 0.14); run without it for the scripted demo".to_string ()
+  graph = graph_endpoint o
+  | graph is Err why = Err why
+  | graph is Ok (Some (endpoint, token)) = Ok $ graph_wiring o endpoint token
   | vpilot_socket o is Some socket = Ok $ vpilot_wiring o socket
   | _                  =
     src = demo_source ()
@@ -44,6 +61,60 @@ wiring_for o =
       shared = Arc::new $ Mutex::new $ Shared::default (),
       live = true,
     }
+
+-- The graph source, vpilot's commands (through the graph's sessions).
+graph_wiring : &Options -> String -> String -> Wiring
+graph_wiring o endpoint token =
+  src = graph_source (endpoint.clone ()) token
+  now = now_ms ()
+  socket = ((o.vpilot.clone ()).or (default_socket ())).unwrap_or_default ()
+  initial = with_status (chose_lens (atlas (now - 60000) now 860.0 700.0) o.lens) "graph {endpoint}"
+  Wiring {
+    source = SourceTool $ Arc::new $ src.clone (),
+    commands = CommandsTool $ Arc::new $ GraphCommands {
+      source = src.clone (),
+      vpilot = VpilotCommands {
+        socket,
+      },
+    },
+    driver = Some $ DriverTool $ Arc::new src,
+    initial,
+    shared = Arc::new $ Mutex::new $ Shared::default (),
+    live = true,
+  }
+
+-- The graph as it is now, for a screenshot: its as_of now, as facts.
+graph_snapshot : &Options -> String -> String -> f64 -> f64 -> Result Wiring String
+graph_snapshot o endpoint token width height =
+  src = graph_source (endpoint.clone ()) token
+  g = (((crate::graph::graph_at (src.clone ()) i64::MAX).block_on ()).into_result ()).map_err (\e -> "{endpoint}: {e:?}")
+  now = now_ms ()
+  base = chose_lens (atlas (now - 60000) now width height) o.lens
+  a0 = received base (facts_of (&g?) now)
+  a1 =
+    | o.select.clone () is Some id = select a0 id
+    | _                            = a0
+  Ok $ Wiring {
+    source = SourceTool $ Arc::new $ src.clone (),
+    commands = CommandsTool $ Arc::new $ ScriptedCommands {
+      source = crate::source::scripted_with $ Vec::new (),
+    },
+    driver = None,
+    initial = with_status a1 "graph {endpoint}, as of now",
+    shared = Arc::new $ Mutex::new $ Shared::default (),
+    live = false,
+  }
+
+-- A graph as one batch of facts.
+facts_of : &crate::model::Graph -> i64 -> Vec crate::model::Delta
+facts_of g at =
+  nodes = (g.nodes.values ().map (\n -> crate::model::Change::NodeUp (n.clone ()))).collect () : Vec crate::model::Change
+  edges = (g.edges.values ().map (\e -> crate::model::Change::EdgeUp (e.clone ()))).collect () : Vec crate::model::Change
+  (((nodes.into_iter ().chain edges).zip (1..u64::MAX)).map (\p -> crate::model::Delta {
+    cursor = p.1,
+    at,
+    change = p.0,
+  })).collect ()
 
 -- vpilot's source, commands and poller. The timeline starts a minute back.
 vpilot_wiring : &Options -> String -> Wiring
@@ -98,7 +169,9 @@ screenshot : &Options -> String -> Result () String
 screenshot o path =
   cw = f64::from (o.width) - 530.0
   ch = f64::from (o.height) - 134.0
+  graph = graph_endpoint o
   w =
+    | graph.clone ()? is Some (endpoint, token) = (graph_snapshot o endpoint token cw ch)?
     | vpilot_socket o is Some socket = vpilot_snapshot o socket cw ch
     | _                              = crate::shot::demo_wiring o.lens (o.select.clone ()) cw ch
   s = (crate::shot::shot w o.width o.height)?
