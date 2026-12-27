@@ -33,13 +33,15 @@ Atlas talks to two capabilities:
 
 | Capability | Today | Next |
 |---|---|---|
-| `AtlasSource`: subscribe to a lens, the graph `as_of` an instant | scripted demo fleet with a live script | id_effect_graph's GraphService (ADR 0022), once released (`--graph`) |
-| `AtlasCommands`: send a prompt, answer a permission, stop, start | scripted vpilot, which writes its effects back into the source | [id_vpilot](https://github.com/Industrial/id_vpilot)'s local API, once documented (`--vpilot`) |
+| `AtlasSource`: subscribe to a lens, the graph `as_of` an instant | [id_vpilot](https://github.com/Industrial/id_vpilot)'s sessions (its local API, `list` polled once a second): host, sessions, worktrees, slots, waiting permission requests; or the scripted demo fleet (`--demo`) | id_effect_graph's GraphService (ADR 0022), once released (`--graph`) |
+| `AtlasCommands`: send a prompt, answer a permission, stop, start | vpilot's `send`, `answer`, `stop`, `start`; or the scripted vpilot of the demo | |
 
 ## Run
 
 ```sh
-nix run github:Industrial/id_vatlas            # the demo window
+nix run github:Industrial/id_vatlas            # vpilot's sessions (when vpilot runs), else the demo
+nix run github:Industrial/id_vatlas -- --demo  # the demo fleet
+atlas --screenshot now.png --vpilot $XDG_RUNTIME_DIR/vpilot/api.sock
 atlas --screenshot atlas.png --lens fleet      # a PNG, no window, no GPU
 atlas --help
 ```
