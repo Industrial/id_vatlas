@@ -6,11 +6,11 @@
 
 import std::collections::BTreeSet
 
-import crate::layout::{Layout, settled, synced}
+import crate::layout::{Layout, laid_out}
 import crate::lens::{Lens, View, view_of, waiting_count}
 import crate::model::{Delta, Graph, Node, apply_all, empty}
-import crate::scene::{Mark, marks}
-import crate::view::{Camera, camera, fitted, hit_test, panned, resized, zoomed_at}
+import crate::scene::{Mark, detail_at, detail_name, marks}
+import crate::view::{Camera, camera, centred_on, fitted, hit_test, panned, resized, zoomed_at}
 
 @derive Debug Clone PartialEq
 pub data Atlas
@@ -21,6 +21,8 @@ pub data Atlas
   pub as_of    (Option i64)
   pub lens     Lens
   pub expanded (BTreeSet String)
+  -- The sessions opened in place (their chat shows from glance zoom on).
+  pub opened   (BTreeSet String)
   pub selected (Option String)
   pub layout   Layout
   pub camera   Camera
@@ -35,17 +37,14 @@ pub data Atlas
   pub press    (Option (f64, f64))
   pub drag     (Option (f64, f64))
 
--- Steps the layout may take per change.
-steps : u32
-steps = 400
-
 pub atlas : i64 -> i64 -> f64 -> f64 -> Atlas
 atlas start latest width height = Atlas {
   graph = empty (),
   past = None,
   as_of = None,
-  lens = Lens::WaitingOnMe,
+  lens = Lens::Everything,
   expanded = BTreeSet::new (),
+  opened = BTreeSet::new (),
   selected = None,
   layout = Layout::default (),
   camera = camera width height,
@@ -68,13 +67,13 @@ shown a =
 pub view : &Atlas -> View
 view a = view_of (shown a) a.lens (&a.expanded)
 
--- The layout brought up to date with what is shown, settled, and the camera
--- refitted while it follows.
+-- The layout brought up to date with what is shown, and the camera refitted
+-- while it follows.
 pub relaid : Atlas -> Atlas
 relaid a =
   v = view (&a)
   g = (shown (&a)).clone ()
-  l = settled (synced a.layout (&g) (&v)) (&g) (&v) steps
+  l = laid_out (&g) (&v) (&a.opened)
   cam =
     | a.follow = fitted a.camera (&l)
     | _        = a.camera
@@ -112,10 +111,15 @@ chose_lens a l = relaid $ Atlas {
 }
 
 -- A click on the canvas: select what is under it (or nothing).
+-- A click selects what is under it; a click on the selected session opens
+-- it in place (or closes it).
 pub clicked : Atlas -> f64 -> f64 -> Atlas
 clicked a x y =
   hit = hit_test (shown (&a)) (&a.layout) (&a.camera) x y
-  Atlas {
+  again = hit.is_some () && hit == a.selected
+  card = (hit.as_ref ().and_then (\id -> a.layout.bodies.get (id.as_str ()))).is_some_and (\b -> b.role == crate::layout::Role::Card)
+  | again && card && hit is Some id = toggled_open a id
+  | _ = Atlas {
     selected = hit,
     ...a
   }
@@ -244,7 +248,32 @@ with_status a text = Atlas {
 
 -- What the canvas draws.
 pub marks_of : &Atlas -> Vec Mark
-marks_of a = marks (shown a) (&view a) (&a.layout) (&a.camera) (a.selected.clone ()) (a.as_of.unwrap_or a.latest)
+marks_of a = marks (shown a) (&view a) (&a.layout) (&a.camera) (a.selected.clone ()) (&a.opened) (a.as_of.unwrap_or a.latest)
+
+-- The zoom as the header shows it: "100% · glance".
+pub zoom_label : &Atlas -> String
+zoom_label a = "{(a.camera.zoom * 100.0).round ()}% · {detail_name (detail_at a.camera.zoom)}"
+
+-- Open a session in place (its chat), and fly the camera to it; or close it.
+pub toggled_open : Atlas -> String -> Atlas
+toggled_open a id =
+  mut op = a.opened.clone ()
+  | op.contains (&id) =
+    op.remove (&id)
+  | _                 =
+    op.insert (id.clone ())
+  opening = op.contains (&id)
+  next = relaid $ Atlas {
+    opened = op,
+    follow = false,
+    ...a
+  }
+  | opening = Atlas {
+    camera = centred_on next.camera (&next.layout) (&id) (next.camera.zoom.max 1.0),
+    selected = Some id,
+    ...next
+  }
+  | _       = next
 
 pub needing : &Atlas -> usize
 needing a = waiting_count (shown a)
@@ -253,24 +282,31 @@ needing a = waiting_count (shown a)
 demo : Atlas
 demo = received (atlas (crate::demo::t0 ()) (crate::demo::now ()) 900.0 600.0) (crate::demo::history ())
 
-test "the history arrives: the graph, a settled layout, a fitted camera"
+test "the history arrives: the graph, its layout, a fitted camera, everything shown"
   a = demo ()
   assert_eq! \-> a.graph.nodes.len () \-> (apply_all (empty ()) (&crate::demo::history ())).nodes.len ()
-  assert_eq! \-> a.layout.bodies.len () \-> (view (&a)).nodes.len ()
-  assert! \-> crate::layout::is_cold (&a.layout)
-  assert_eq! \-> needing (&a) \-> 3
+  assert_eq! \-> a.lens \-> Lens::Everything
+  assert! \-> a.layout.bodies.contains_key ("host:mimir")
+  assert! \-> a.layout.bodies.contains_key ("file:src/credential.vlt")
+  assert_eq! \-> needing (&a) \-> 2
 
-test "a lens changes what is laid out"
+test "a lens narrows what is laid out, and keeps its hosts"
   a = chose_lens (demo ()) Lens::Fleet
   assert! \-> a.layout.bodies.contains_key ("host:drakkar")
-  assert! \-> !a.layout.bodies.contains_key ("perm:7c5d/14")
+  assert! \-> a.layout.bodies.contains_key ("agent:s2")
+  assert! \-> !a.layout.bodies.contains_key ("file:src/credential.vlt")
+
+@cfg test
+centre_of : &Atlas -> &str -> (f64, f64)
+centre_of a id =
+  b = a.layout.bodies[id].clone ()
+  crate::view::to_screen (&a.camera) (b.x + b.w / 2.0) (b.y + b.h / 2.0)
 
 test "clicking a node selects it, clicking nothing clears the selection"
   a = demo ()
-  b = a.layout.bodies["perm:7c5d/14"]
-  p = crate::view::to_screen (&a.camera) b.x b.y
+  p = centre_of (&a) "agent:s2"
   hit = clicked (a.clone ()) p.0 p.1
-  assert_eq! \-> hit.selected \-> Some ("perm:7c5d/14".to_string ())
+  assert_eq! \-> hit.selected \-> Some ("agent:s2".to_string ())
   miss = clicked hit (-50.0) (-50.0)
   assert_eq! \-> miss.selected \-> None
 
@@ -283,24 +319,36 @@ test "a drag pans and stops the camera following"
 
 test "expanding a node pulls its neighbours into the layout, and back"
   a = chose_lens (demo ()) Lens::Fleet
-  assert! \-> !a.layout.bodies.contains_key ("wt:id-vagent")
-  e = toggled_expand a ("agent:7c5d".to_string ())
-  assert! \-> e.layout.bodies.contains_key ("wt:id-vagent")
-  c = toggled_expand e ("agent:7c5d".to_string ())
-  assert! \-> !c.layout.bodies.contains_key ("wt:id-vagent")
+  assert! \-> !a.layout.bodies.contains_key ("branch:agent/s2-gw-expiry")
+  e = toggled_expand a ("agent:s2".to_string ())
+  assert! \-> e.layout.bodies.contains_key ("branch:agent/s2-gw-expiry")
+  c = toggled_expand e ("agent:s2".to_string ())
+  assert! \-> !c.layout.bodies.contains_key ("branch:agent/s2-gw-expiry")
+
+test "opening a session grows its card into its chat and flies the camera to it"
+  a = demo ()
+  before = a.layout.bodies["agent:s2"].clone ()
+  o = toggled_open a ("agent:s2".to_string ())
+  after = o.layout.bodies["agent:s2"].clone ()
+  assert! \-> after.h > before.h * 3.0
+  assert! \-> o.camera.zoom >= 1.0
+  assert_eq! \-> o.selected \-> Some ("agent:s2".to_string ())
+  assert! \-> (zoom_label (&o)).ends_with "glance"
+  closed = toggled_open o ("agent:s2".to_string ())
+  assert_eq! \-> closed.layout.bodies["agent:s2"].h \-> before.h
 
 test "rewinding shows the past and holds it while live facts arrive"
   a = demo ()
-  t = crate::demo::t0 () + 20 * crate::demo::minute () + 30000
+  t = crate::demo::at 17 0
   past = crate::model::as_of (&crate::demo::history ()) t
   r = rewound a t past
-  assert! \-> (shown (&r)).nodes.contains_key ("perm:a91e/9")
+  assert! \-> (shown (&r)).nodes.contains_key ("perm:s2/1")
   more = crate::demo::numbered ([(crate::demo::now () + 1, crate::demo::n "task:x" crate::model::Kind::Task "x" (&[]) 0)].to_vec ()) 999
   r2 = received r more
   assert! \-> !(shown (&r2)).nodes.contains_key ("task:x")
   assert! \-> r2.graph.nodes.contains_key ("task:x")
   back = live r2
-  assert! \-> (shown (&back)).nodes.contains_key ("task:x") || !(view (&back)).nodes.contains ("task:x")
+  assert! \-> (shown (&back)).nodes.contains_key ("task:x")
   assert_eq! \-> back.as_of \-> None
 
 test "the timeline maps fractions to times and back"
@@ -311,13 +359,12 @@ test "the timeline maps fractions to times and back"
   assert! \-> (timeline_at (&r) - 0.5).abs () < 0.001
 
 test "a selected node that disappears is deselected"
-  a = select (demo ()) ("perm:7c5d/14".to_string ())
-  gone = crate::demo::numbered ([(crate::demo::now () + 1, crate::model::Change::Gone ("perm:7c5d/14".to_string ()))].to_vec ()) 999
+  a = select (demo ()) ("pr:2".to_string ())
+  gone = crate::demo::numbered ([(crate::demo::now () + 1, crate::model::Change::Gone ("pr:2".to_string ()))].to_vec ()) 999
   assert_eq! \-> (received a gone).selected \-> None
 
 test "a press and release in one place is a click"
   a = demo ()
-  b = a.layout.bodies["perm:7c5d/14"]
-  p = crate::view::to_screen (&a.camera) b.x b.y
+  p = centre_of (&a) "agent:s2"
   up = released (pressed a p.0 p.1) (p.0 + 1.0) p.1
-  assert_eq! \-> up.selected \-> Some ("perm:7c5d/14".to_string ())
+  assert_eq! \-> up.selected \-> Some ("agent:s2".to_string ())

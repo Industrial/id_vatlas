@@ -20,14 +20,14 @@ pub data Lens
 
 -- The lenses, in the order the left pane lists them.
 pub lenses : Vec Lens
-lenses = [WaitingOnMe, Fleet, ByTicket, Everything].to_vec ()
+lenses = [Everything, WaitingOnMe, Fleet, ByTicket].to_vec ()
 
 pub lens_name : Lens -> &'static str
 lens_name l =
   | l is WaitingOnMe = "Waiting on me"
   | l is Fleet       = "Fleet"
   | l is ByTicket    = "By ticket"
-  | l is Everything  = "Everything"
+  | l is Everything  = "Everything (no filter)"
 
 -- The lens's query, as the store would be asked it (the status line shows it).
 pub lens_query : Lens -> &'static str

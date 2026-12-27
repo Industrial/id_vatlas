@@ -172,27 +172,27 @@ demo_graph = apply_all empty (&crate::demo::history ())
 
 test "allowing a request retracts it and the session runs again"
   g = demo_graph ()
-  cs = (answered (&g) "perm:7c5d/14" AllowOnce).expect "answerable"
+  cs = (answered (&g) "perm:s2/2" AllowOnce).expect "answerable"
   numbered = crate::demo::numbered (((cs.into_iter ()).map (\c -> (1, c))).collect ()) 900
   g2 = apply_all g (&numbered)
-  assert! \-> !g2.nodes.contains_key ("perm:7c5d/14")
-  assert! \-> !g2.edges.contains_key ("waits:7c5d/14")
-  assert_eq! \-> state_of (&g2.nodes["agent:7c5d"]) \-> "running"
+  assert! \-> !g2.nodes.contains_key ("perm:s2/2")
+  assert! \-> !g2.edges.contains_key ("agent:s2|waits_for|perm:s2/2")
+  assert_eq! \-> state_of (&g2.nodes["agent:s2"]) \-> "running"
 
 test "answering what is not a permission request is refused"
-  assert! \-> (answered (&demo_graph ()) "agent:7c5d" Refuse).is_err ()
+  assert! \-> (answered (&demo_graph ()) "agent:s2" Refuse).is_err ()
   assert! \-> (answered (&demo_graph ()) "perm:none" AllowOnce).is_err ()
 
 test "a prompt counts a turn and records the prompt"
-  cs = (prompted (&demo_graph ()) "agent:33f0" "rebase on main").expect "a session"
+  cs = (prompted (&demo_graph ()) "agent:s1" "rebase on main").expect "a session"
   | &cs[0] is Change::NodeUp n =
-    assert_eq! \-> node_prop (&n) "turns" \-> Some ("5".to_string ())
+    assert_eq! \-> node_prop (&n) "turns" \-> Some ("7".to_string ())
     assert_eq! \-> node_prop (&n) "last prompt" \-> Some ("rebase on main".to_string ())
     assert_eq! \-> state_of (&n) \-> "running"
   | _                         = panic! \-> "not a node"
 
 test "stopping a session idles its slot"
-  cs = (stopped (&demo_graph ()) "agent:a91e").expect "a session"
+  cs = (stopped (&demo_graph ()) "agent:s1").expect "a session"
   assert_eq! \-> cs.len () \-> 2
   | &cs[1] is Change::NodeUp slot =
     assert_eq! \-> slot.id \-> "slot:drakkar/agent-1"
@@ -200,7 +200,7 @@ test "stopping a session idles its slot"
   | _                            = panic! \-> "not a slot"
 
 test "only an idle slot starts a session"
-  assert! \-> (started (&demo_graph ()) "slot:muninn/agent-3" 1 5).is_ok ()
+  assert! \-> (started (&demo_graph ()) "slot:muninn/agent-2" 1 5).is_ok ()
   assert! \-> (started (&demo_graph ()) "slot:drakkar/agent-1" 1 5).is_err ()
 
 test "scripted vpilot: a command's result arrives as facts in the source"
@@ -209,10 +209,10 @@ test "scripted vpilot: a command's result arrives as facts in the source"
     source = s.clone (),
   }
   g = demo_graph ()
-  p = g.nodes["perm:7c5d/14"].clone ()
+  p = g.nodes["perm:s2/2"].clone ()
   assert! \-> (run_test $ perform (c.clone ()) (&p) Action::Allow (String::new ())).into_result ().is_ok ()
   after = as_of (&log_of (&s)) i64::MAX
-  assert! \-> !after.nodes.contains_key ("perm:7c5d/14")
+  assert! \-> !after.nodes.contains_key ("perm:s2/2")
   assert! \-> (run_test $ perform c (&p) Action::Allow (String::new ())).into_result ().is_err ()
 
 test "an empty prompt is refused before it reaches vpilot"
@@ -220,5 +220,5 @@ test "an empty prompt is refused before it reaches vpilot"
   c = CommandsTool $ Arc::new $ ScriptedCommands {
     source = s.clone (),
   }
-  a = demo_graph ().nodes["agent:33f0"].clone ()
+  a = demo_graph ().nodes["agent:s1"].clone ()
   assert! \-> (run_test $ perform c (&a) Action::SendPrompt ("  ".to_string ())).into_result ().is_err ()

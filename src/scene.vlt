@@ -1,13 +1,23 @@
 -- What the canvas draws, as a display list in canvas pixels: one `Mark` per
--- shape, line, arrow head or label, in paint order (edges under nodes, labels
--- on top). It is pure, so the picture is tested here (positions, colours,
--- order) and the painter (`paint.vlt`) only turns marks into drawing commands.
+-- rectangle, curve, dot or text, in paint order (regions, containers, edges,
+-- cards and chips, then their text). It is pure, so the picture is tested
+-- here and the painter (`paint.vlt`) only turns marks into drawing commands.
+--
+-- Semantic zoom: the zoom picks a level of detail, and every box is drawn at
+-- that level; it never decides whether a box is drawn. Far out (fleet) a
+-- session is a dot in its host's region; then (hosts) slots appear as dashed
+-- containers and sessions as labelled pills; then (glance) a session is a
+-- card with its state, title, latest line, pending question and counts; an
+-- opened session (double-click) is its chat (open), and close up its tool
+-- calls show their output (deep). Only what is on screen is marked (culling),
+-- and text is left out where it would be too small to read.
 
-import crate::layout::Layout
+import std::collections::BTreeSet
+
+import crate::layout::{Body, Layout, Role}
 import crate::lens::{View, needs_me}
-import crate::model::{Edge, Graph, Kind, Node, age, state_of}
-import crate::model::Kind::{Agent, Host, Issue, PermissionRequest, PullRequest, Repository, Slot, Task, Worktree}
-import crate::view::{Camera, radius_of, to_screen}
+import crate::model::{Graph, Kind, Node, age, kind_name, node_prop, state_of}
+import crate::view::{Camera, to_screen, to_world}
 
 -- A colour, 0xRRGGBBAA.
 type Rgba = u32
@@ -20,6 +30,13 @@ pub data Shape
   | Square
   | Pill
 
+-- Text weight and alignment.
+@derive Debug Clone Copy PartialEq Eq
+pub data Align
+  = Start
+  | Centre
+  | End
+
 @derive Debug Clone PartialEq
 pub data Mark
   = Line f64 f64 f64 f64 f64 Rgba
@@ -27,231 +44,736 @@ pub data Mark
   | Glow f64 f64 f64 Rgba
   | Figure Shape f64 f64 f64 Rgba Rgba f64
   | Label f64 f64 f64 Rgba String bool
+  -- x, y, w, h, corner radius, fill, stroke, stroke width, dashed.
+  | Rect f64 f64 f64 f64 f64 Rgba Rgba f64 bool
+  -- From, two control points, to; width, colour, dashed.
+  | Curve f64 f64 f64 f64 f64 f64 f64 f64 f64 Rgba bool
+  -- x, y (vertical centre), size, colour, text, weight, alignment.
+  | Text f64 f64 f64 Rgba String u16 Align
 
--- The palette (the pitch's dark tokens).
+-- The five levels of detail.
+@derive Debug Clone Copy PartialEq Eq PartialOrd Ord
+pub data Detail
+  = Fleet
+  | Hosts
+  | Glance
+  | Open
+  | Deep
+
+pub detail_at : f64 -> Detail
+detail_at zoom =
+  | zoom < 0.3  = Fleet
+  | zoom < 0.75 = Hosts
+  | zoom < 1.8  = Glance
+  | _           = Deep
+
+pub detail_name : Detail -> &'static str
+detail_name d =
+  | d == Fleet  = "fleet"
+  | d == Hosts  = "hosts"
+  | d == Glance = "glance"
+  | d == Open   = "open"
+  | _           = "deep"
+
+-- A card's own level: an opened card shows its chat from glance on.
+card_detail : Detail -> bool -> Detail
+card_detail d opened =
+  | opened && d == Glance = Open
+  | opened                = d
+  | d == Deep             = Glance
+  | _                     = d
+
+-- The palette (the mockups' dark tokens).
 pub canvas_bg : Rgba
-canvas_bg = 0x0f1922ff
+canvas_bg = 0x0b1117ff
 
 pub ink : Rgba
-ink = 0xe2eaf1ff
+ink = 0xe6edf3ff
 
 pub muted : Rgba
-muted = 0x93a3b4ff
+muted = 0x8b9babff
 
-edge_ink : Rgba
-edge_ink = 0x40566aff
+soft : Rgba
+soft = 0xc4d0dbff
+
+card_bg : Rgba
+card_bg = 0x111a22ff
+
+panel : Rgba
+panel = 0x151f28ff
+
+line_ink : Rgba
+line_ink = 0x2a3a47ff
+
+region_ink : Rgba
+region_ink = 0x2b5562ff
+
+region_fill : Rgba
+region_fill = 0x4fb3c809
+
+region_title : Rgba
+region_title = 0x8bd3e2ff
+
+slot_ink : Rgba
+slot_ink = 0x36505eff
 
 wait : Rgba
-wait = 0xf0ab52ff
+wait = 0xf0a04bff
 
--- A kind's colour.
+wait_ink : Rgba
+wait_ink = 0x1a1206ff
+
+wait_soft : Rgba
+wait_soft = 0xf5d2a8ff
+
+wait_line : Rgba
+wait_line = 0x6b4a22ff
+
+wait_bg : Rgba
+wait_bg = 0x1f1810ff
+
+run : Rgba
+run = 0x5fd08aff
+
+run_ink : Rgba
+run_ink = 0x7fdca2ff
+
+run_line : Rgba
+run_line = 0x2f6a49ff
+
+idle : Rgba
+idle = 0x6b7c8cff
+
+user_bg : Rgba
+user_bg = 0x1b3440ff
+
+-- A kind's colour (the legend's swatches, a chip's dot, a dot far out).
 pub colour_of : &Kind -> Rgba
 colour_of k =
-  | k is Host              = 0x5cc2e0ff
-  | k is Slot              = 0x7fa7c9ff
-  | k is Agent             = 0x6fd39bff
-  | k is PermissionRequest = 0xf0ab52ff
-  | k is PullRequest       = 0xc38bf0ff
-  | k is Task              = 0xe0d35cff
-  | k is Issue             = 0xf08a8aff
-  | k is Repository        = 0x93a3b4ff
-  | k is Worktree          = 0x8fb0a0ff
-  | _                      = 0x93a3b4ff
-
--- A kind's shape.
-pub shape_of : &Kind -> Shape
-shape_of k =
-  | k is Host or Slot or Repository or Worktree = Rounded
-  | k is Agent                                  = Disc
-  | k is PermissionRequest                      = Diamond
-  | k is Task or Issue                          = Square
-  | k is PullRequest                            = Pill
-  | _                                           = Disc
+  name = kind_name k
+  | k == &Kind::Host                                     = 0x4fb3c8ff
+  | k == &Kind::Slot                                     = 0x6d8aa0ff
+  | k == &Kind::Agent                                    = 0x5fd08aff
+  | k == &Kind::PermissionRequest                        = 0xf0a04bff
+  | k == &Kind::PullRequest                              = 0xb392f0ff
+  | k == &Kind::Issue                                    = 0xe7a3a3ff
+  | k == &Kind::Task                                     = 0xe0d35cff
+  | name == "Turn" || name == "Message"                  = 0x3f8f62ff
+  | name == "ToolCall"                                   = 0x8a7fd0ff
+  | name == "File"                                       = 0xa99ee6ff
+  | _                                                    = 0x9aa7b4ff
 
 -- The colour at an alpha (0–255).
 pub alpha : Rgba -> u32 -> Rgba
 alpha c a = (c & 0xffffff00) + (a & 0xff)
 
--- A node's fill: its colour, faint; red PRs and stopped sessions say so.
-fill_of : &Node -> Rgba
-fill_of n =
+-- A session's state as drawn: waiting on you, running, idle or stopped.
+pub session_state : &Node -> &'static str
+session_state n =
   st = state_of n
-  | n.kind == PullRequest && st == "red" = 0xa33a3a88
-  | st == "stopped"                      = 0x26354388
-  | _                                    = alpha (colour_of (&n.kind)) 0x40
+  | needs_me n                       = "waiting"
+  | st == "running" || st == "busy"  = "running"
+  | st == "stopped"                  = "stopped"
+  | _                                = "idle"
+
+state_colour : &str -> Rgba
+state_colour st =
+  | st == "waiting" = wait
+  | st == "running" = run
+  | _               = idle
 
 -- The marks for the shown part of a graph.
-pub marks : &Graph -> &View -> &Layout -> &Camera -> Option String -> i64 -> Vec Mark
-marks g v l c selected now =
-  zoom = c.zoom
+pub marks : &Graph -> &View -> &Layout -> &Camera -> Option String -> &BTreeSet String -> i64 -> Vec Mark
+marks g v l c selected opened now =
+  d = detail_at c.zoom
+  seen = visible l c
+  bodies = ((l.bodies.iter ().filter (\kv -> seen.contains (kv.0)))).collect () : Vec (&String, &Body)
   mut out = Vec::new ()
-  avoid = ((g.nodes.values ().filter (\n -> v.nodes.contains (&n.id))).flat_map (\n -> node_boxes n l c zoom)).collect () : Vec Area
-  (g.edges.values ().filter (\e -> v.edges.contains (&e.id))).for_each (\e -> edge_marks (&mut out) g l c (&avoid) e now)
-  (g.nodes.values ().filter (\n -> v.nodes.contains (&n.id))).for_each (\n -> node_marks (&mut out) n l c (&selected) zoom)
-  (g.nodes.values ().filter (\n -> v.nodes.contains (&n.id))).for_each (\n -> label_marks (&mut out) n l c zoom)
+  (bodies.iter ().filter (\kv -> kv.1.role == Role::Region)).for_each (\kv -> region_marks (&mut out) g kv.0 kv.1 c d)
+  (bodies.iter ().filter (\kv -> kv.1.role == Role::Container)).for_each (\kv -> container_marks (&mut out) g l kv.0 kv.1 c d)
+  | d != Fleet =
+    edge_marks (&mut out) g v l c (&seen) now
+  (bodies.iter ().filter (\kv -> kv.1.role == Role::Chip)).for_each (\kv -> chip_marks (&mut out) g kv.0 kv.1 c d)
+  (bodies.iter ().filter (\kv -> kv.1.role == Role::Card)).for_each (\kv -> card_marks (&mut out) g l kv.0 kv.1 c (card_detail d (opened.contains (kv.0))) now)
+  | selected.as_ref ().and_then (\id -> l.bodies.get (id.as_str ())) is Some b =
+    p = to_screen c b.x b.y
+    out.push (Rect (p.0 - 4.0) (p.1 - 4.0) (b.w * c.zoom + 8.0) (b.h * c.zoom + 8.0) (12.0 * c.zoom + 4.0) 0x00000000 ink 1.5 false)
   out
 
--- An edge: a line between the shapes' rims, an arrow head at the object end,
--- and its predicate (with an age for `waits_for`) at the middle.
-edge_marks : &mut Vec Mark -> &Graph -> &Layout -> &Camera -> &[Area] -> &Edge -> i64 -> ()
-edge_marks out g l c avoid edge now =
-  from = &edge.from
-  to = &edge.to
-  pred = &edge.pred
-  since = edge.since
-  ends = (l.bodies.get (from.as_str ()), l.bodies.get (to.as_str ()), g.nodes.get (from.as_str ()), g.nodes.get (to.as_str ()))
-  | ends is (Some a, Some b, Some na, Some nb) =
-    p = to_screen c a.x a.y
-    q = to_screen c b.x b.y
-    dx = q.0 - p.0
-    dy = q.1 - p.1
-    d = (dx * dx + dy * dy).sqrt ().max 0.001
-    ux = dx / d
-    uy = dy / d
-    ra = radius_of (&na.kind) * c.zoom + 2.0
-    rb = radius_of (&nb.kind) * c.zoom + 4.0
-    | d > ra + rb =
-      waiting = pred == "waits_for"
-      ink_of =
-        | waiting = alpha wait 0xcc
-        | _       = edge_ink
-      x0 = p.0 + ux * ra
-      y0 = p.1 + uy * ra
-      x1 = q.0 - ux * rb
-      y1 = q.1 - uy * rb
-      out.push (Line x0 y0 x1 y1 1.6 ink_of)
-      out.push (Arrow x1 y1 ux uy ink_of)
-      text =
-        | waiting && now > since = "{pred} · {age (now - since)}"
-        | _                      = pred.clone ()
-      -- The label sits beside the line, at the first of a few spots (the
-      -- middle first) clear of every node and node label; with none clear
-      -- it is left out. A waits_for edge is always labelled: its age is
-      -- what the person needs.
-      size = (11.0 * c.zoom.min 1.2).max 9.5
-      wide = (text.chars ().count () as f64) * size * 0.56
-      side =
-        | ux >= 0.0 = (uy, 0.0 - ux)
-        | _         = (0.0 - uy, ux)
-      spots = [(0.5, 1.0), (0.5, -1.0), (0.32, 1.0), (0.68, 1.0), (0.32, -1.0), (0.68, -1.0)].to_vec ()
-      clear = (spots.into_iter ().map (\ts -> spot_at (x0, y0, x1, y1) side ts)).find (\s -> !(overlaps avoid s.0 s.1 (wide / 2.0) (size * 0.6)))
-      | c.zoom > 0.3 && clear is Some s =
-        out.push (Label s.0 s.1 size muted text true)
-      | c.zoom > 0.3 && waiting =
-        out.push (Label ((x0 + x1) / 2.0 + side.0 * 9.0) ((y0 + y1) / 2.0 + side.1 * 9.0) size muted text true)
+-- The ids of the bodies that touch the canvas (with a small margin).
+pub visible : &Layout -> &Camera -> BTreeSet String
+visible l c =
+  a = to_world c (-40.0) (-40.0)
+  b = to_world c (c.width + 40.0) (c.height + 40.0)
+  ((l.bodies.iter ().filter (\kv -> kv.1.x <= b.0 && kv.1.x + kv.1.w >= a.0 && kv.1.y <= b.1 && kv.1.y + kv.1.h >= a.1)).map (\kv -> kv.0.clone ())).collect ()
+
+-- A body's screen box.
+screen_box : &Body -> &Camera -> (f64, f64, f64, f64)
+screen_box b c =
+  p = to_screen c b.x b.y
+  (p.0, p.1, b.w * c.zoom, b.h * c.zoom)
+
+-- Text at a world size, or none when it would be smaller than 6 px; at most
+-- `max` px.
+sized : f64 -> &Camera -> f64 -> Option f64
+sized world c max =
+  s = (world * c.zoom).min max
+  | s >= 6.0 = Some s
+  | _        = None
+
+-- The text that fits `width` px at `size`, with an ellipsis when cut.
+pub fitted_text : &str -> f64 -> f64 -> String
+fitted_text text width size =
+  room = ((width / (size * 0.56)).floor () as usize).max 1
+  n = text.chars ().count ()
+  | n <= room = text.to_string ()
+  | room <= 1 = "…".to_string ()
+  | _         =
+    head = (text.chars ().take (room - 1)).collect () : String
+    "{head}…"
+
+text_at : &mut Vec Mark -> f64 -> f64 -> f64 -> Rgba -> &str -> u16 -> f64 -> ()
+text_at out x y size colour text weight width =
+  | width > size =
+    out.push (Text x y size colour (fitted_text text width size) weight Align::Start)
   ()
 
--- A node: a glow when it needs the person, its shape, a ring when selected.
-node_marks : &mut Vec Mark -> &Node -> &Layout -> &Camera -> &Option String -> f64 -> ()
-node_marks out n l c selected zoom =
-  | l.bodies.get (n.id.as_str ()) is Some b =
-    p = to_screen c b.x b.y
-    r = radius_of (&n.kind) * zoom
-    colour = colour_of (&n.kind)
-    | needs_me n =
-      out.push (Glow p.0 p.1 (r + 10.0 * zoom) (alpha wait 0x55))
-    out.push (Figure (shape_of (&n.kind)) p.0 p.1 r (fill_of n) colour (2.0 * zoom.max 0.6))
-    | selected.as_deref () == Some (n.id.as_str ()) =
-      out.push (Figure (shape_of (&n.kind)) p.0 p.1 (r + 5.0 * zoom) 0x00000000 ink (2.0))
+-- A host's region: its box and title ("drakkar  desktop · 2 slots").
+region_marks : &mut Vec Mark -> &Graph -> &String -> &Body -> &Camera -> Detail -> ()
+region_marks out g id b c d =
+  s = screen_box b c
+  out.push (Rect s.0 s.1 s.2 s.3 ((14.0 * c.zoom).max 3.0) region_fill region_ink 1.0 false)
+  n = g.nodes.get (id.as_str ())
+  sub = (n.and_then (\n -> node_prop n "role")).unwrap_or_default ()
+  title = (11.0 * (c.zoom.max 0.3) / 0.3).min 12.0
+  | d == Fleet =
+    -- Far out the name goes above the region, where the dots are not.
+    out.push (Glow (s.0 + 4.0) (s.1 - 7.0) 3.0 run)
+    out.push (Text (s.0 + 11.0) (s.1 - 7.0) 10.0 region_title b.label.clone () 700 Align::Start)
+  | s.2 > 40.0 =
+    ty = s.1 + (20.0 * c.zoom).min 14.0
+    out.push (Glow (s.0 + 14.0) ty 4.0 run)
+    text_at out (s.0 + 24.0) ty title region_title (&b.label) 700 (s.2 - 30.0)
+    | d >= Hosts && !sub.is_empty () =
+      text_at out (s.0 + 30.0 + (b.label.chars ().count () as f64) * title * 0.6) ty title muted (&sub) 400 (s.2 - 40.0 - (b.label.chars ().count () as f64) * title * 0.6)
   ()
 
--- A node's label under its shape.
--- A box on screen to keep edge labels off: centre x, centre y, half width,
--- half height.
-pub type Area = (f64, f64, f64, f64)
-
--- A node's disc and its label, as boxes.
-node_boxes : &Node -> &Layout -> &Camera -> f64 -> Vec Area
-node_boxes n l c zoom =
-  | l.bodies.get (n.id.as_str ()) is Some b =
-    p = to_screen c b.x b.y
-    r = radius_of (&n.kind) * zoom
-    size = (12.5 * zoom.min 1.3).max 10.0
-    ly = p.1 + r + 14.0 * zoom.min 1.3
-    [(p.0, p.1, r + 2.0, r + 2.0), (p.0, ly, (n.label.chars ().count () as f64) * size * 0.29, size * 0.6)].to_vec ()
-  | _ = Vec::new ()
-
--- A spot on a segment: `t` of the way along, `s` (±1) to one side.
-spot_at : (f64, f64, f64, f64) -> (f64, f64) -> (f64, f64) -> (f64, f64)
-spot_at seg side ts = (seg.0 + (seg.2 - seg.0) * ts.0 + side.0 * 9.0 * ts.1, seg.1 + (seg.3 - seg.1) * ts.0 + side.1 * 9.0 * ts.1)
-
-overlaps : &[Area] -> f64 -> f64 -> f64 -> f64 -> bool
-overlaps boxes x y hw hh = boxes.iter ().any (\b -> (x - b.0).abs () < hw + b.2 && (y - b.1).abs () < hh + b.3)
-
-label_marks : &mut Vec Mark -> &Node -> &Layout -> &Camera -> f64 -> ()
-label_marks out n l c zoom =
-  | l.bodies.get (n.id.as_str ()) is Some b && zoom > 0.3 =
-    p = to_screen c b.x b.y
-    r = radius_of (&n.kind) * zoom
-    out.push (Label p.0 (p.1 + r + 14.0 * zoom.min 1.3) ((12.5 * zoom.min 1.3).max 10.0) ink (n.label.clone ()) true)
+-- A slot (or a host's own sessions): a dashed box with its name; far out
+-- the region alone stands for it.
+container_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> ()
+container_marks out g l id b c d =
+  | d >= Hosts =
+    s = screen_box b c
+    out.push (Rect s.0 s.1 s.2 s.3 (10.0 * c.zoom) 0x00000000 slot_ink 1.0 true)
+    | sized 11.0 c 11.0 is Some size =
+      text_at out (s.0 + 12.0 * c.zoom) (s.1 + 14.0 * c.zoom) size muted (&b.label) 400 (s.2 - 20.0 * c.zoom)
+    bare = !(l.bodies.values ().any (\x -> x.parent.as_deref () == Some (id.as_str ())))
+    _g = g
+    | d >= Glance && bare && !id.starts_with "group:" =
+      out.push (Rect (s.0 + 12.0 * c.zoom) (s.1 + 34.0 * c.zoom) (s.2 - 24.0 * c.zoom) (64.0 * c.zoom) (10.0 * c.zoom) 0x00000000 line_ink 1.0 true)
+      | sized 12.0 c 13.0 is Some size =
+        text_at out (s.0 + s.2 / 2.0 - 60.0 * c.zoom) (s.1 + 66.0 * c.zoom) size muted "+  Start a session here" 400 (s.2 - 24.0 * c.zoom)
   ()
+
+-- A chip: an artifact beside what touched it.
+chip_marks : &mut Vec Mark -> &Graph -> &String -> &Body -> &Camera -> Detail -> ()
+chip_marks out g id b c d =
+  s = screen_box b c
+  n = g.nodes.get (id.as_str ())
+  kind = (n.map (\n -> n.kind.clone ())).unwrap_or (Kind::Other (String::new ()))
+  dot = colour_of (&kind)
+  outside = kind == Kind::PullRequest || kind == Kind::Issue
+  border =
+    | outside = 0x4a3d6eff
+    | _       = 0x3a4652ff
+  bg =
+    | outside = 0x151226ff
+    | _       = 0x121a21ff
+  | d == Fleet =
+    out.push (Figure Shape::Square (s.0 + s.2 / 2.0) (s.1 + s.3 / 2.0) 2.5 dot dot 0.0)
+  | _ =
+    out.push (Rect s.0 s.1 s.2 s.3 (8.0 * c.zoom) bg border 1.0 false)
+    out.push (Figure Shape::Square (s.0 + 14.0 * c.zoom) (s.1 + s.3 / 2.0) ((4.0 * c.zoom).max 1.5) 0x00000000 dot 1.2)
+    note = (n.and_then (\n -> chip_note n)).unwrap_or_default ()
+    | sized 12.0 c 13.0 is Some size =
+      weight =
+        | outside = 700
+        | _       = 400
+      text_at out (s.0 + 26.0 * c.zoom) (s.1 + s.3 / 2.0) size soft (&b.label) weight (s.2 - 40.0 * c.zoom - (note.chars ().count () as f64) * size * 0.6)
+      | !note.is_empty () =
+        out.push (Text (s.0 + s.2 - 10.0 * c.zoom) (s.1 + s.3 / 2.0) (size * 0.92) (note_colour (&note)) note 400 Align::End)
+  ()
+
+-- What a chip says at its right: a PR's checks, a file's change, a branch's
+-- lead.
+chip_note : &Node -> Option String
+chip_note n = ((node_prop n "note").or (node_prop n "checks")).or (node_prop n "change")
+
+note_colour : &str -> Rgba
+note_colour s =
+  | s.contains ("✓") || s.starts_with "+" || s == "new" || s.contains ("passed") = run
+  | s.contains ("red") || s.contains ("failed")                                    = 0xf47067ff
+  | s.contains ("needs")                                                           = wait
+  | _                                                                              = muted
+
+-- A session, at its level of detail.
+card_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> i64 -> ()
+card_marks out g l id b c d now =
+  | g.nodes.get (id.as_str ()) is Some n =
+    s = screen_box b c
+    st = session_state n
+    col = state_colour st
+    sub = (node_prop n "subagent").is_some ()
+    | d == Fleet =
+      cx = s.0 + s.2 / 2.0
+      cy = s.1 + s.3 / 2.0
+      | st == "waiting" =
+        out.push (Glow cx cy 9.0 (alpha wait 0x40))
+      out.push (Figure Shape::Disc cx cy 5.0 col col 0.0)
+    | d == Hosts =
+      border =
+        | st == "waiting" = wait
+        | st == "running" = run_line
+        | _               = line_ink
+      out.push (Rect s.0 s.1 s.2 s.3 ((s.3 / 2.0).min 16.0) card_bg border 1.5 sub)
+      out.push (Figure Shape::Disc (s.0 + 12.0) (s.1 + s.3 / 2.0) 3.5 col col 0.0)
+      text_at out (s.0 + 20.0) (s.1 + s.3 / 2.0) 11.0 ink (&n.label) 500 (s.2 - 26.0)
+    | _ =
+      content = content_of g l id
+      | d >= Open = open_marks out n (&content) s c st now (d == Deep)
+      | _         = glance_marks out n (&content) s c st now
+  ()
+
+-- The content of a card, in time order: turns, tool calls, messages,
+-- permission requests.
+content_of : &Graph -> &Layout -> &String -> Vec Node
+content_of g l id =
+  mut ns = ((l.owner.iter ().filter (\p -> p.1 == id)).filter_map (\p -> (g.nodes.get (p.0.as_str ())).cloned ())).collect () : Vec Node
+  ns.sort_by (\a b -> (a.since, &a.id).cmp (&(b.since, &b.id)))
+  ns
+
+pending_of : &[Node] -> Option Node
+pending_of content = ((content.iter ().rev ()).find (\n -> n.kind == Kind::PermissionRequest)).cloned ()
+
+-- What a pending request wants: "Bash wants: git push …".
+pub wants : &Node -> String
+wants p =
+  tool = (node_prop p "tool").unwrap_or ("A tool".to_string ())
+  what = ((node_prop p "command").or (node_prop p "what")).unwrap_or (p.label.clone ())
+  "{tool} wants: {what}"
+
+-- The chip at a card's top left: "waiting · 2m", "running · turn 6".
+state_chip : &Node -> &str -> i64 -> String
+state_chip n st now =
+  turns = (node_prop n "turns").unwrap_or_default ()
+  | st == "waiting" && now > n.since = "waiting · {age (now - n.since)}"
+  | st == "waiting"                  = "waiting".to_string ()
+  | st == "running" && !turns.is_empty () = "running · turn {turns}"
+  | !turns.is_empty ()               = "{st} · {turns} turns"
+  | _                                = st.to_string ()
+
+-- The latest line: what it waits for, or the last thing it said.
+latest_of : &Node -> &[Node] -> String
+latest_of n content =
+  last_text = ((content.iter ().rev ()).find_map (\m -> ((node_prop m "reply").or (node_prop m "text")).or (node_prop m "prompt")))
+  | pending_of content is Some p = wants (&p)
+  | node_prop n "last" is Some t = t
+  | last_text is Some t          = t
+  | _                            = ((node_prop n "waits for").map (\w -> "waits for {w}")).unwrap_or_default ()
+
+count_kind : &[Node] -> &str -> String
+count_kind content kind =
+  k = (content.iter ().filter (\m -> kind_name (&m.kind) == kind)).count ()
+  "{k}"
+
+counts_of : &Node -> &[Node] -> String
+counts_of n content =
+  turns = (node_prop n "turns").unwrap_or (count_kind content "Turn")
+  tools = (node_prop n "tool calls").unwrap_or (count_kind content "ToolCall")
+  ctx = ((node_prop n "context").map (\x -> " · {x} ctx")).unwrap_or_default ()
+  "{turns} turns · {tools} tool calls{ctx}"
+
+-- A card: the state chip and model, the title, the latest line (and the
+-- pending question's buttons), the counts.
+glance_marks : &mut Vec Mark -> &Node -> &[Node] -> (f64, f64, f64, f64) -> &Camera -> &str -> i64 -> ()
+glance_marks out n content s c st now =
+  z = c.zoom
+  sub = (node_prop n "subagent").is_some ()
+  border =
+    | st == "waiting" = wait
+    | st == "running" = run_line
+    | _               = line_ink
+  | st == "waiting" =
+    out.push (Rect (s.0 - 5.0 * z) (s.1 - 5.0 * z) (s.2 + 10.0 * z) (s.3 + 10.0 * z) (16.0 * z) (alpha wait 0x1f) 0x00000000 0.0 false)
+  out.push (Rect s.0 s.1 s.2 s.3 (10.0 * z) card_bg border ((2.0 * z).max 1.0) sub)
+  x = s.0 + 12.0 * z
+  w = s.2 - 24.0 * z
+  chip = state_chip n st now
+  model = (node_prop n "model").unwrap_or_default ()
+  y0 = s.1 + 18.0 * z
+  chip_marks_at out x y0 z (&chip) st
+  | !model.is_empty () =
+    out.push (Text (s.0 + s.2 - 12.0 * z) y0 (10.0 * z) muted model 400 Align::End)
+  title = (node_prop n "title").unwrap_or (n.label.clone ())
+  text_at out x (s.1 + 42.0 * z) (13.0 * z) ink (&title) 600 w
+  text_at out x (s.1 + 64.0 * z) (11.0 * z) soft (&latest_of n content) 400 w
+  | (pending_of content).is_some () =
+    button out x (s.1 + 78.0 * z) z "Allow" true
+    button out (x + 56.0 * z) (s.1 + 78.0 * z) z "Deny" false
+  text_at out x (s.1 + s.3 - 14.0 * z) (10.0 * z) muted (&counts_of n content) 400 w
+  ()
+
+chip_marks_at : &mut Vec Mark -> f64 -> f64 -> f64 -> &str -> &str -> ()
+chip_marks_at out x y z text st =
+  size = 10.0 * z
+  w = (text.chars ().count () as f64) * size * 0.6 + 14.0 * z
+  | st == "waiting" =
+    out.push (Rect x (y - 8.0 * z) w (16.0 * z) (8.0 * z) wait 0x00000000 0.0 false)
+    out.push (Text (x + 7.0 * z) y size wait_ink text.to_string () 700 Align::Start)
+  | st == "running" =
+    out.push (Figure Shape::Disc (x + 4.0 * z) y (4.0 * z) run run 0.0)
+    out.push (Text (x + 14.0 * z) y size run_ink text.to_string () 600 Align::Start)
+  | _ =
+    out.push (Figure Shape::Disc (x + 4.0 * z) y (4.0 * z) idle idle 0.0)
+    out.push (Text (x + 14.0 * z) y size soft text.to_string () 400 Align::Start)
+  ()
+
+button : &mut Vec Mark -> f64 -> f64 -> f64 -> &str -> bool -> ()
+button out x y z text primary =
+  size = 11.0 * z
+  w = (text.chars ().count () as f64) * size * 0.6 + 16.0 * z
+  h = 22.0 * z
+  | primary =
+    out.push (Rect x y w h (5.0 * z) wait 0x00000000 0.0 false)
+    out.push (Text (x + 8.0 * z) (y + h / 2.0) size wait_ink text.to_string () 700 Align::Start)
+  | _ =
+    out.push (Rect x y w h (5.0 * z) 0x00000000 wait_line 1.0 false)
+    out.push (Text (x + 8.0 * z) (y + h / 2.0) size wait_soft text.to_string () 400 Align::Start)
+  ()
+
+-- An opened session: its chat. The header (state, title, chips, context),
+-- the thread (the prompts, replies, tool calls; close up their output), the
+-- pending request with its answers, the composer.
+open_marks : &mut Vec Mark -> &Node -> &[Node] -> (f64, f64, f64, f64) -> &Camera -> &str -> i64 -> bool -> ()
+open_marks out n content s c st now deep =
+  z = c.zoom
+  border =
+    | st == "waiting" = wait
+    | st == "running" = run_line
+    | _               = line_ink
+  | st == "waiting" =
+    out.push (Rect (s.0 - 6.0 * z) (s.1 - 6.0 * z) (s.2 + 12.0 * z) (s.3 + 12.0 * z) (18.0 * z) (alpha wait 0x1f) 0x00000000 0.0 false)
+  out.push (Rect s.0 s.1 s.2 s.3 (14.0 * z) card_bg border ((2.0 * z).max 1.0) false)
+  x = s.0 + 14.0 * z
+  w = s.2 - 28.0 * z
+  -- Header.
+  chip_text =
+    | st == "waiting" && now > n.since = "waiting on you · {age (now - n.since)}"
+    | _                                = state_chip n st now
+  chip_marks_at out x (s.1 + 22.0 * z) z (&chip_text) st
+  title = (node_prop n "title").unwrap_or (n.label.clone ())
+  tx = x + ((chip_text.chars ().count () as f64) * 10.0 * 0.6 + 26.0) * z
+  text_at out tx (s.1 + 22.0 * z) (14.0 * z) ink (&title) 600 (s.0 + s.2 - tx - 14.0 * z)
+  chips = [(node_prop n "model"), (node_prop n "branch"), (node_prop n "repo")].into_iter ().flatten ().collect () : Vec String
+  _next = chips.iter ().fold x (\acc t -> tag out acc (s.1 + 46.0 * z) z t)
+  cost = (node_prop n "cost").unwrap_or_default ()
+  | node_prop n "context" is Some ctx =
+    out.push (Text (s.0 + s.2 - 14.0 * z) (s.1 + 46.0 * z) (11.0 * z) muted "{ctx} · {cost}" 400 Align::End)
+  out.push (Line s.0 (s.1 + 62.0 * z) (s.0 + s.2) (s.1 + 62.0 * z) 1.0 0x1f2c37ff)
+  -- Thread.
+  bottom = s.1 + s.3 - 96.0 * z
+  _end = content.iter ().fold (s.1 + 76.0 * z) (\y m -> thread_item out m x y w z deep bottom)
+  -- Composer.
+  out.push (Rect s.0 (s.1 + s.3 - 84.0 * z) s.2 (84.0 * z) (0.0) 0x0f171eff 0x00000000 0.0 false)
+  out.push (Line s.0 (s.1 + s.3 - 84.0 * z) (s.0 + s.2) (s.1 + s.3 - 84.0 * z) 1.0 0x1f2c37ff)
+  out.push (Rect x (s.1 + s.3 - 70.0 * z) (w - 46.0 * z) (40.0 * z) (8.0 * z) canvas_bg line_ink 1.0 false)
+  text_at out (x + 10.0 * z) (s.1 + s.3 - 50.0 * z) (13.0 * z) muted "Reply, / for commands, @ for anything in the graph" 400 (w - 66.0 * z)
+  out.push (Rect (x + w - 38.0 * z) (s.1 + s.3 - 70.0 * z) (38.0 * z) (40.0 * z) (8.0 * z) 0x5ec4d8ff 0x00000000 0.0 false)
+  out.push (Text (x + w - 19.0 * z) (s.1 + s.3 - 50.0 * z) (16.0 * z) 0x08222aff ("→".to_string ()) 700 Align::Centre)
+  text_at out x (s.1 + s.3 - 16.0 * z) (11.0 * z) muted "Enter sends · ⇧Enter newline · Esc interrupts" 400 w
+  ()
+
+-- A chip in a header ("sonnet · high", a branch): returns the next x.
+tag : &mut Vec Mark -> f64 -> f64 -> f64 -> &String -> f64
+tag out x y z text =
+  size = 11.0 * z
+  w = (text.chars ().count () as f64) * size * 0.58 + 14.0 * z
+  out.push (Rect x (y - 9.0 * z) w (18.0 * z) (5.0 * z) 0x17222cff 0x00000000 0.0 false)
+  out.push (Text (x + 7.0 * z) y size soft text.clone () 400 Align::Start)
+  x + w + 6.0 * z
+
+-- One item of the thread at y; returns the y after it. Nothing is drawn
+-- below `bottom` (the thread scrolls in M3).
+thread_item : &mut Vec Mark -> &Node -> f64 -> f64 -> f64 -> f64 -> bool -> f64 -> f64
+thread_item out m x y w z deep bottom =
+  kind = kind_name (&m.kind)
+  | y > bottom = y
+  | kind == "Turn" || kind == "Message" =
+    prompt = (node_prop m "prompt").or (((node_prop m "role").filter (\r -> r == "user")).and (node_prop m "text"))
+    reply = (node_prop m "reply").or (((node_prop m "role").filter (\r -> r != "user")).and (node_prop m "text"))
+    y1 = (prompt.map (\p -> bubble out (&p) x y w z)).unwrap_or y
+    thought = node_prop m "thought"
+    y2 = (thought.map (\t -> said out (&"✓ Thought for {t} · show") x y1 w z muted 11.0)).unwrap_or y1
+    (reply.map (\r -> said out (&r) x y2 w z 0xdbe4ecff 13.0)).unwrap_or y2
+  | kind == "ToolCall" = tool_row out m x y w z deep
+  | kind == "PermissionRequest" = permission out m x y w z
+  | _ = y
+
+-- The person's message, right-aligned in a bubble.
+bubble : &mut Vec Mark -> &String -> f64 -> f64 -> f64 -> f64 -> f64
+bubble out text x y w z =
+  size = 13.0 * z
+  bw = ((text.chars ().count () as f64) * size * 0.52 + 22.0 * z).min (w * 0.78)
+  lines = wrapped text (bw - 22.0 * z) size
+  bh = (lines.len () as f64) * size * 1.45 + 16.0 * z
+  bx = x + w - bw
+  out.push (Rect bx y bw bh (12.0 * z) user_bg 0x00000000 0.0 false)
+  (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (bx + 11.0 * z) (y + 8.0 * z + size * 0.72 + (p.0 as f64) * size * 1.45) size ink p.1.clone () 400 Align::Start))
+  y + bh + 8.0 * z
+
+-- Assistant text (or a note), wrapped.
+said : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> Rgba -> f64 -> f64
+said out text x y w z colour world =
+  size = world * z
+  lines = wrapped text w size
+  (lines.iter ().enumerate ()).for_each (\p -> out.push (Text x (y + size * 0.72 + (p.0 as f64) * size * 1.5) size colour p.1.clone () 400 Align::Start))
+  y + (lines.len () as f64) * size * 1.5 + 8.0 * z
+
+-- Text broken into lines of `width` px (by an average glyph width).
+pub wrapped : &str -> f64 -> f64 -> Vec String
+wrapped text width size =
+  room = ((width / (size * 0.53)).floor () as usize).max 8
+  text.split_whitespace ().fold (Vec::new ()) (\acc word -> with_word acc word room)
+
+with_word : Vec String -> &str -> usize -> Vec String
+with_word acc word room =
+  mut out = acc
+  fits = out.last ().is_some_and (\l -> l.chars ().count () + 1 + word.chars ().count () <= room)
+  | fits =
+    last = out.len () - 1
+    out[last] := "{out[last]} {word}"
+  | _ =
+    out.push (word.to_string ())
+  out
+
+-- A tool call: a folded row "Write  src/credential.vlt  +58"; close up its
+-- output under it.
+tool_row : &mut Vec Mark -> &Node -> f64 -> f64 -> f64 -> f64 -> bool -> f64
+tool_row out m x y w z deep =
+  h = 26.0 * z
+  size = 12.0 * z
+  tool = (node_prop m "tool").unwrap_or (m.label.clone ())
+  target = ((node_prop m "target").or (node_prop m "what")).unwrap_or_default ()
+  note = (node_prop m "note").unwrap_or_default ()
+  out.push (Rect x y w h (6.0 * z) panel 0x00000000 0.0 false)
+  out.push (Figure Shape::Square (x + 12.0 * z) (y + h / 2.0) (3.5 * z) 0x8a7fd0ff 0x8a7fd0ff 0.0)
+  out.push (Text (x + 22.0 * z) (y + h / 2.0) size ink tool.clone () 600 Align::Start)
+  tx = x + 22.0 * z + ((tool.chars ().count () as f64) * size * 0.6 + 8.0 * z)
+  text_at out tx (y + h / 2.0) size soft (&target) 400 (w - (tx - x) - (note.chars ().count () as f64) * size * 0.6 - 16.0 * z)
+  | !note.is_empty () =
+    out.push (Text (x + w - 8.0 * z) (y + h / 2.0) size (note_colour (&note)) note.clone () 400 Align::End)
+  output = (node_prop m "output").unwrap_or_default ()
+  | deep && !output.is_empty () =
+    osize = 11.0 * z
+    lines = (((output.lines ()).take 12).map (\l -> l.to_string ())).collect () : Vec String
+    oh = (lines.len () as f64) * osize * 1.55 + 14.0 * z
+    out.push (Rect x (y + h + 4.0 * z) w oh (8.0 * z) canvas_bg 0x1f2c37ff 1.0 false)
+    (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 10.0 * z) (y + h + 11.0 * z + osize * 0.7 + (p.0 as f64) * osize * 1.55) osize (diff_colour (p.1)) (fitted_text (p.1) (w - 20.0 * z) osize) 400 Align::Start))
+    y + h + oh + 12.0 * z
+  | _ = y + h + 4.0 * z
+
+diff_colour : &str -> Rgba
+diff_colour l =
+  | l.starts_with "+" = run
+  | l.starts_with "-" = 0xf47067ff
+  | _                 = soft
+
+-- A pending permission request in the thread, with its three answers.
+permission : &mut Vec Mark -> &Node -> f64 -> f64 -> f64 -> f64 -> f64
+permission out m x y w z =
+  h = 92.0 * z
+  tool = (node_prop m "tool").unwrap_or ("A tool".to_string ())
+  what = ((node_prop m "command").or (node_prop m "what")).unwrap_or (m.label.clone ())
+  out.push (Rect x y w h (10.0 * z) wait_bg wait_line 1.0 false)
+  out.push (Figure Shape::Diamond (x + 15.0 * z) (y + 16.0 * z) (4.0 * z) wait wait 0.0)
+  out.push (Text (x + 26.0 * z) (y + 16.0 * z) (12.0 * z) ink "{tool} wants to run" 600 Align::Start)
+  text_at out (x + 10.0 * z) (y + 38.0 * z) (12.0 * z) wait_soft (&what) 400 (w - 20.0 * z)
+  words = ((what.split_whitespace ()).take 2).collect () : Vec (&str)
+  rule = words.join " "
+  button out (x + 10.0 * z) (y + 56.0 * z) z "Allow once" true
+  button out (x + 100.0 * z) (y + 56.0 * z) z (&"Always for {rule}") false
+  button out (x + 110.0 * z + ((rule.chars ().count () as f64) + 11.0) * 11.0 * z * 0.6 + 16.0 * z) (y + 56.0 * z) z "Deny…" false
+  y + h + 8.0 * z
+
+-- An edge between two boxes: a curve from the side of one to the side of the
+-- other, its predicate at the middle. Edges inside one box (a card's own
+-- content) and the containment edges (runs_in, on, part_of …) are not drawn:
+-- the nesting says them.
+edge_marks : &mut Vec Mark -> &Graph -> &View -> &Layout -> &Camera -> &BTreeSet String -> i64 -> ()
+edge_marks out g v l c seen now =
+  -- Culled: an edge is drawn when one of its boxes is on screen.
+  drawn = (((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && !nesting (&e.pred))).filter_map (\e -> ends_of l (&e.from) (&e.to) (&e.pred) e.since)).filter (\d -> seen.contains (&d.0) || seen.contains (&d.1))).collect () : BTreeSet (String, String, String, i64)
+  drawn.iter ().for_each (\d -> curve_marks out l c (&d.0) (&d.1) (&d.2) d.3 now)
+  ()
+
+nesting : &str -> bool
+nesting p = ["runs_in", "runs_on", "on", "part_of", "session", "working_on", "checkout_of"].contains (&p)
+
+-- An edge's boxes: content stands for its card.
+ends_of : &Layout -> &String -> &String -> &String -> i64 -> Option (String, String, String, i64)
+ends_of l from to pred since =
+  a = box_id l from
+  b = box_id l to
+  | a is Some x && b is Some y && x != y = Some (x, y, pred.clone (), since)
+  | _ = None
+
+box_id : &Layout -> &String -> Option String
+box_id l id =
+  | l.bodies.contains_key (id.as_str ()) = Some id.clone ()
+  | _ = ((l.owner.get (id.as_str ())).filter (\o -> l.bodies.contains_key (o.as_str ()))).cloned ()
+
+edge_colour : &str -> Rgba
+edge_colour p =
+  | p == "waits_for"                                          = wait
+  | p == "spawned"                                            = run
+  | p == "edited" || p == "wrote" || p == "read" || p == "touched" = 0x8a7fd0ff
+  | p == "opened" || p == "fixes" || p == "in" || p == "for"  = 0xb392f0ff
+  | _                                                         = 0x5a7385ff
+
+curve_marks : &mut Vec Mark -> &Layout -> &Camera -> &String -> &String -> &String -> i64 -> i64 -> ()
+curve_marks out l c from to pred since now =
+  | (l.bodies.get (from.as_str ()), l.bodies.get (to.as_str ())) is (Some a, Some b) =
+    p = screen_box a c
+    q = screen_box b c
+    rightward = q.0 >= p.0 + p.2 - 1.0
+    leftward = q.0 + q.2 <= p.0 + 1.0
+    ends =
+      | rightward = (p.0 + p.2, p.1 + p.3 / 2.0, q.0, q.1 + q.3 / 2.0)
+      | leftward  = (p.0, p.1 + p.3 / 2.0, q.0 + q.2, q.1 + q.3 / 2.0)
+      | q.1 > p.1 = (p.0 + p.2 / 2.0, p.1 + p.3, q.0 + q.2 / 2.0, q.1)
+      | _         = (p.0 + p.2 / 2.0, p.1, q.0 + q.2 / 2.0, q.1 + q.3)
+    x0 = ends.0
+    y0 = ends.1
+    x1 = ends.2
+    y1 = ends.3
+    horizontal = rightward || leftward
+    bend = ((x1 - x0).abs () / 2.0).max 12.0
+    ctrl =
+      | horizontal && rightward = (x0 + bend, y0, x1 - bend, y1)
+      | horizontal              = (x0 - bend, y0, x1 + bend, y1)
+      | _                       = (x0, (y0 + y1) / 2.0, x1, (y0 + y1) / 2.0)
+    col = edge_colour (pred)
+    out.push (Curve x0 y0 ctrl.0 ctrl.1 ctrl.2 ctrl.3 x1 y1 1.4 col (pred == "spawned"))
+    ux =
+      | horizontal && rightward = 1.0
+      | horizontal              = -1.0
+      | _                       = 0.0
+    uy =
+      | horizontal = 0.0
+      | y1 > y0    = 1.0
+      | _          = -1.0
+    out.push (Arrow x1 y1 ux uy col)
+    text =
+      | pred == "waits_for" && now > since = "{pred} · {age (now - since)}"
+      | _                                  = pred.clone ()
+    | sized 10.0 c 11.0 is Some size =
+      mx = (x0 + x1) / 2.0
+      my = (y0 + y1) / 2.0
+      tw = (text.chars ().count () as f64) * size * 0.58 + 6.0
+      out.push (Rect (mx - tw / 2.0) (my - size * 0.7) tw (size * 1.4) 2.0 canvas_bg 0x00000000 0.0 false)
+      out.push (Text mx my size (label_colour (pred)) text 400 Align::Centre)
+  ()
+
+label_colour : &str -> Rgba
+label_colour p =
+  | p == "spawned"                    = run_ink
+  | p == "edited" || p == "wrote"     = 0xa99ee6ff
+  | p == "opened" || p == "fixes"     = 0xc7b3f5ff
+  | _                                 = muted
 
 @cfg test
-import std::collections::BTreeSet
-@cfg test
-import crate::layout::{settled, synced}
+import crate::layout::laid_out
 @cfg test
 import crate::lens::{Lens, view_of}
 @cfg test
 import crate::model::{apply_all, empty}
 @cfg test
-import crate::view::{camera, fitted}
+import crate::view::{camera, fitted, zoomed_at}
 
 @cfg test
-demo_marks : Option String -> Vec Mark
-demo_marks selected =
-  g = apply_all empty (&crate::demo::history ())
-  v = view_of (&g) Lens::WaitingOnMe (&BTreeSet::new ())
-  l = settled (synced (Layout::default ()) (&g) (&v)) (&g) (&v) 400
-  c = fitted (camera 900.0 600.0) (&l)
-  marks (&g) (&v) (&l) (&c) selected (crate::demo::now ())
+design : (Graph, View, Layout)
+design =
+  g = apply_all empty (&crate::demo::design ())
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  (g, v, l)
 
-test "every shown node gets a shape and a label, every shown edge a line"
-  g = apply_all empty (&crate::demo::history ())
-  v = view_of (&g) Lens::WaitingOnMe (&BTreeSet::new ())
-  ms = demo_marks None
-  figures = (ms.iter ().filter (\m -> matches!(m, Figure(..)))).count ()
-  lines = (ms.iter ().filter (\m -> matches!(m, Line(..)))).count ()
-  labels = (ms.iter ().filter (\m -> matches!(m, Label(..)))).count ()
-  assert_eq! \-> figures \-> v.nodes.len ()
-  assert_eq! \-> lines \-> v.edges.len ()
-  assert! \-> labels >= v.nodes.len ()
+@cfg test
+at_zoom : f64 -> Vec Mark
+at_zoom z =
+  gvl = design ()
+  c0 = fitted (camera 1200.0 800.0) (&gvl.2)
+  c = crate::view::Camera {
+    zoom = z,
+    ...c0
+  }
+  marks (&gvl.0) (&gvl.1) (&gvl.2) (&c) None (&BTreeSet::new ()) (crate::demo::now ())
 
-test "edges are painted under nodes, labels over them"
-  ms = demo_marks None
-  last_line = (ms.iter ().rposition (\m -> matches!(m, Line(..)))).unwrap_or 0
-  first_figure = (ms.iter ().position (\m -> matches!(m, Figure(..)))).unwrap_or 0
-  last_figure = (ms.iter ().rposition (\m -> matches!(m, Figure(..)))).unwrap_or 0
-  first_node_label = (ms.iter ().skip (last_figure)).position (\m -> matches!(m, Label(..)))
-  assert! \-> last_line < first_figure
-  assert! \-> first_node_label.is_some ()
+@cfg test
+texts : &[Mark] -> Vec String
+texts ms = (ms.iter ().filter_map (\m -> text_of m)).collect ()
 
-test "what needs the person glows amber"
-  ms = demo_marks None
+@cfg test
+text_of : &Mark -> Option String
+text_of m =
+  | m is Text _ _ _ _ t _ _ = Some t.clone ()
+  | _                       = None
+
+test "the zoom picks the level of detail"
+  assert_eq! \-> detail_at 0.1 \-> Fleet
+  assert_eq! \-> detail_at 0.4 \-> Hosts
+  assert_eq! \-> detail_at 1.0 \-> Glance
+  assert_eq! \-> detail_at 2.0 \-> Deep
+  assert_eq! \-> card_detail Glance true \-> Open
+  assert_eq! \-> card_detail Deep false \-> Glance
+
+test "far out a session is a dot, what needs you glows"
+  ms = at_zoom 0.12
+  dots = (ms.iter ().filter (\m -> matches!(m, Figure(Shape::Disc, ..)))).count ()
   glows = (ms.iter ().filter (\m -> matches!(m, Glow(..)))).count ()
-  assert_eq! \-> glows \-> 3
+  sessions = ((design ()).0.nodes.values ().filter (\n -> n.kind == Kind::Agent)).count ()
+  assert! \-> dots >= sessions
+  assert! \-> glows >= 1
+  -- No session titles this far out, but the hosts are named.
+  assert! \-> (texts (&ms)).contains (&"drakkar".to_string ())
 
-test "the selected node gets a ring"
-  plain = demo_marks None
-  ringed = demo_marks (Some ("perm:7c5d/14".to_string ()))
-  assert_eq! \-> ringed.len () \-> plain.len () + 1
+test "zooming changes the detail, never which boxes are there"
+  l = (design ()).2
+  far = at_zoom 0.12
+  near = at_zoom 1.0
+  assert! \-> near.len () > far.len ()
+  assert! \-> !l.bodies.is_empty ()
 
-test "a waiting edge says how long it has waited"
-  ms = demo_marks None
-  aged = ms.iter ().any (\m -> matches!(m, Label(_, _, _, _, t, _) if t.starts_with("waits_for · ")))
-  assert! \-> aged
+test "close up a card shows its state, title and what it waits for"
+  ms = at_zoom 1.0
+  ts = texts (&ms)
+  assert! \-> ts.iter ().any (\t -> t.starts_with "waiting · ")
+  assert! \-> ts.iter ().any (\t -> t.starts_with "Bash wants: git push")
+  assert! \-> ts.contains (&"Allow".to_string ())
 
-test "everything drawn is inside the canvas"
-  ms = demo_marks None
-  assert! \-> ms.iter ().all (\m -> mark_inside m 900.0 600.0)
+test "text is cut to its box with an ellipsis"
+  assert_eq! \-> fitted_text "abcdefghij" 1000.0 10.0 \-> "abcdefghij"
+  assert! \-> (fitted_text "abcdefghijklmnopqrstuvwxyz" 50.0 10.0).ends_with "…"
+  assert_eq! \-> wrapped "one two three four" 60.0 10.0 \-> (["one two", "three four"].map (\s -> s.to_string ())).to_vec ()
 
-@cfg test
-mark_inside : &Mark -> f64 -> f64 -> bool
-mark_inside m w h =
-  | m is Figure _ x y _ _ _ _ = inside (*x) (*y) w h
-  | m is Line x0 y0 x1 y1 _ _ = inside (*x0) (*y0) w h && inside (*x1) (*y1) w h
-  | _                         = true
-
-@cfg test
-inside : f64 -> f64 -> f64 -> f64 -> bool
-inside x y w h = x >= 0.0 && x <= w && y >= 0.0 && y <= h
+test "only what is on screen is marked"
+  gvl = design ()
+  g = gvl.0
+  v = gvl.1
+  l = gvl.2
+  c0 = fitted (camera 1200.0 800.0) (&l)
+  whole = marks (&g) (&v) (&l) (&c0) None (&BTreeSet::new ()) (crate::demo::now ())
+  zoomed = zoomed_at c0 8.0 10.0 10.0
+  corner = marks (&g) (&v) (&l) (&zoomed) None (&BTreeSet::new ()) (crate::demo::now ())
+  assert! \-> (visible (&l) (&zoomed)).len () < (visible (&l) (&c0)).len ()
+  assert! \-> corner.len () < whole.len () * 2

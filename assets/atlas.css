@@ -62,3 +62,4 @@ body { color: #e2eaf1; font-family: "Atlas Sans", Inter, "Inter Variable", sans-
 .status b { color: #c9d5df; font-weight: 600; }
 .dot { width: 8px; height: 8px; border-radius: 4px; background: #6fd39b; }
 .dot.past { background: #f0ab52; }
+.level { color: #8bd3e2; font-weight: 600; font-size: 12px; padding: 0 10px; align-self: center; }

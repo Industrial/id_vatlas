@@ -17,10 +17,10 @@ stream, commands) run on id_effect's runtime, started from the shell.
 |------|------|
 | `src/model.vlt` | Nodes, edges, kinds, deltas; applying them; `as_of` over a log |
 | `src/lens.vlt` | The lenses and the view (node and edge ids) each one picks |
-| `src/layout.vlt` | The incremental force layout: deterministic, seeded beside neighbours |
-| `src/view.vlt` | The camera (pan, zoom, fit) and hit-testing |
+| `src/layout.vlt` | The containment layout: host regions, slot containers, session cards, artifact chips; a session's turns and tool calls are its content |
+| `src/view.vlt` | The camera (pan, zoom, fit, centre on a box) and hit-testing (innermost box) |
 | `src/actions.vlt` | Which actions a node offers |
-| `src/scene.vlt` | The display list: graph + layout + camera → `Mark`s, the palette |
+| `src/scene.vlt` | The display list: graph + layout + camera → `Mark`s at five levels of detail (fleet, hosts, glance, open, deep), culled to the screen; the palette |
 | `src/paint.vlt` | Marks → any anyrender scene (GPU or CPU); text with parley and the embedded font |
 | `src/state.vlt` | The app state and every transition (select, drag, rewind, receive …) |
 | `src/common.vlt` | The error types |

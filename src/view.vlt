@@ -4,9 +4,11 @@
 -- origin top left. The camera is the world point at the canvas centre and a
 -- zoom (screen units per world unit).
 
-import crate::layout::{Layout, bounds}
-import crate::model::{Graph, Kind}
-import crate::model::Kind::{Agent, Host, PermissionRequest, PullRequest, Slot, Task}
+import crate::layout::{Layout, body_at, bounds}
+import crate::model::Graph
+@cfg test
+import crate::model::Kind
+
 
 @derive Debug Clone Copy PartialEq
 pub data Camera
@@ -26,7 +28,7 @@ camera width height = Camera {
 }
 
 pub min_zoom : f64
-min_zoom = 0.2
+min_zoom = 0.05
 
 pub max_zoom : f64
 max_zoom = 4.0
@@ -69,76 +71,64 @@ resized c width height = Camera {
   ...c
 }
 
--- The camera that shows the whole layout, with a margin, at no more than 1.5×.
+-- The camera that shows the whole layout, with a margin, at no more than 1×.
 pub fitted : Camera -> &Layout -> Camera
 fitted c l =
   | bounds l is Some (x0, y0, x1, y1) =
-    margin = 80.0
+    margin = 24.0
     zx = c.width / ((x1 - x0) + 2.0 * margin)
     zy = c.height / ((y1 - y0) + 2.0 * margin)
     Camera {
       x = (x0 + x1) / 2.0,
       y = (y0 + y1) / 2.0,
-      zoom = (zx.min zy).clamp min_zoom 1.5,
+      zoom = (zx.min zy).clamp min_zoom 1.0,
       ...c
     }
   | _                                 = c
 
--- A node's size in world units: the half-width of its shape.
-pub radius_of : &Kind -> f64
-radius_of k =
-  | k is Host              = 34.0
-  | k is Slot              = 26.0
-  | k is Agent             = 24.0
-  | k is PermissionRequest = 24.0
-  | k is PullRequest       = 22.0
-  | k is Task              = 20.0
-  | _                      = 18.0
+-- The camera centred on one box at a zoom (to open a node in place).
+pub centred_on : Camera -> &Layout -> &str -> f64 -> Camera
+centred_on c l id zoom =
+  | l.bodies.get (id) is Some b = Camera {
+    x = b.x + b.w / 2.0,
+    y = b.y + b.h / 2.0,
+    zoom = zoom.clamp min_zoom max_zoom,
+    ...c
+  }
+  | _ = c
 
--- The node under a screen point: the nearest one whose shape (plus a few
--- pixels of slack) contains it. Ties go to the smaller id, so a hit is
--- deterministic.
+-- The node under a screen point: the innermost box that holds it (a card's
+-- content is its card). Synthetic boxes (a host's own sessions, elsewhere)
+-- are not nodes.
 pub hit_test : &Graph -> &Layout -> &Camera -> f64 -> f64 -> Option String
 hit_test g l c sx sy =
   w = to_world c sx sy
-  slack = 4.0 / c.zoom
-  hits = (l.bodies.iter ().filter_map (\kv -> hit_one g kv.0 kv.1.x kv.1.y w slack)).collect () : Vec (f64, String)
-  best = hits.into_iter ().fold None (\acc h -> nearer acc h)
-  best.map (\h -> h.1)
-
-hit_one : &Graph -> &String -> f64 -> f64 -> (f64, f64) -> f64 -> Option (f64, String)
-hit_one g id x y w slack =
-  | g.nodes.get (id.as_str ()) is Some n =
-    d = ((w.0 - x).powi 2 + (w.1 - y).powi 2).sqrt ()
-    | d <= radius_of (&n.kind) + slack = Some (d, id.clone ())
-    | _                                = None
-  | _                                  = None
-
-nearer : Option (f64, String) -> (f64, String) -> Option (f64, String)
-nearer acc h =
-  | acc is Some a && a.0 <= h.0 = Some a
-  | _                           = Some h
+  (body_at l w.0 w.1).filter (\id -> g.nodes.contains_key (id.as_str ()))
 
 @cfg test
-import crate::layout::Body
+import crate::layout::{Body, Role}
 @cfg test
 import crate::model::{Change, apply_all, delta, empty, node}
+
+@cfg test
+box_at : f64 -> f64 -> f64 -> f64 -> Role -> Option String -> Body
+box_at x y w h role parent = Body {
+  x,
+  y,
+  w,
+  h,
+  role,
+  parent,
+  label = String::new (),
+}
 
 @cfg test
 two : (Graph, Layout)
 two =
   g = apply_all empty (&[delta 1 1 (Change::NodeUp $ node "a" Kind::Agent 1), delta 2 1 (Change::NodeUp $ node "h" Kind::Host 1)].to_vec ())
   mut l = Layout::default ()
-  l.bodies.insert ("a".to_string ()) (Body {
-    x = 0.0,
-    y = 0.0,
-    heat = 0.0,
-  })
-  l.bodies.insert ("h".to_string ()) (Body {
-    x = 100.0,
-    y = 0.0,
-    heat = 0.0,
-  })
+  l.bodies.insert ("h".to_string ()) (box_at (-20.0) (-20.0) 200.0 60.0 Role::Region None)
+  l.bodies.insert ("a".to_string ()) (box_at (-10.0) (-10.0) 20.0 20.0 Role::Card (Some ("h".to_string ())))
   (g, l)
 
 test "screen and world are inverse"
@@ -166,14 +156,14 @@ test "zooming keeps the point under the pointer still"
 test "zoom stays within its limits"
   c = camera 800.0 600.0
   assert_eq! \-> (zoomed_at c 100.0 0.0 0.0).zoom \-> max_zoom
-  assert_eq! \-> (zoomed_at c 0.001 0.0 0.0).zoom \-> min_zoom
+  assert_eq! \-> (zoomed_at c 0.0001 0.0 0.0).zoom \-> min_zoom
 
 test "panning moves the world with the pointer"
   c = camera 800.0 600.0
   p = panned c 50.0 0.0
   assert_eq! \-> to_screen (&p) 0.0 0.0 \-> (450.0, 300.0)
 
-test "a click hits the node under it, and nothing elsewhere"
+test "a click hits the innermost box under it, and nothing elsewhere"
   t = two ()
   c = camera 800.0 600.0
   assert_eq! \-> hit_test (&t.0) (&t.1) (&c) 400.0 300.0 \-> Some ("a".to_string ())
@@ -183,7 +173,7 @@ test "a click hits the node under it, and nothing elsewhere"
 test "fitting shows the whole layout"
   t = two ()
   c = fitted (camera 800.0 600.0) (&t.1)
-  a = to_screen (&c) 0.0 0.0
-  h = to_screen (&c) 100.0 0.0
-  assert! \-> a.0 > 0.0 && h.0 < 800.0
-  assert! \-> (c.x - 50.0).abs () < 1e-9
+  a = to_screen (&c) (-20.0) (-20.0)
+  h = to_screen (&c) 180.0 40.0
+  assert! \-> a.0 >= 0.0 && h.0 <= 800.0
+  assert! \-> (c.x - 80.0).abs () < 1e-9

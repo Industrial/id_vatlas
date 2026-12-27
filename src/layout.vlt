@@ -1,277 +1,694 @@
--- The layout: a force-directed placement that stays where it is.
+-- The layout: containment, not forces. A host is a region; its slots are
+-- containers in it (and the sessions that run on the host itself share one
+-- more, "host sessions"); a session is a card in its container, with the
+-- subagents it spawned stacked under it; the artifacts a session touched
+-- (branch, worktree, file, repository) are chips beside it, in a column at
+-- the region's right. What lives outside every host (PRs, issues, tasks)
+-- goes in one more region, "elsewhere". Turns, tool calls, messages and
+-- permission requests are a session's content: they are drawn inside its
+-- card, not as boxes of their own (`owner` says whose they are).
 --
--- Every node shown has a body (a position and a heat). A new body starts hot,
--- next to a neighbour that is already placed (or on a ring, by a hash of its
--- id); a step moves each body by the forces on it (repulsion from every other
--- body, springs along the shown edges, a weak pull to the centre), at most its
--- heat times a step length, and cools it. A cold body does not move. So a
--- delta moves only what it touched: the new nodes and, a little, their
--- neighbours, which it warms. Everything is iterated in id order on f64s,
--- so the same graph and the same deltas give the same picture every time.
+-- Boxes are in world units, top-left corner and size. The layout depends
+-- only on the graph, the view and which cards are opened, never on the
+-- zoom: zooming changes how a box is drawn (scene.vlt), not where it is.
+-- Everything is ordered by id, so the same graph gives the same picture.
 
 import std::collections::{BTreeMap, BTreeSet}
 
 import crate::lens::View
-import crate::model::Graph
+import crate::model::{Edge, Graph, Kind, Node, kind_name, node_prop}
 
-@derive Debug Clone Copy PartialEq Default
+-- What a node is to the layout.
+@derive Debug Clone Copy PartialEq Eq
+pub data Role
+  = Region
+  | Container
+  | Card
+  | Chip
+  | Content
+
+@derive Debug Clone PartialEq
 pub data Body
-  pub x    f64
-  pub y    f64
-  pub heat f64
+  pub x      f64
+  pub y      f64
+  pub w      f64
+  pub h      f64
+  pub role   Role
+  pub parent (Option String)
+  pub label  String
 
 @derive Debug Clone PartialEq Default
 pub data Layout
   pub bodies (BTreeMap String Body)
+  -- A content node's card.
+  pub owner  (BTreeMap String String)
 
--- The ideal edge length, in world units.
-pub spacing : f64
-spacing = 110.0
+-- Kinds that are a session's content.
+content_kinds : Vec (&'static str)
+content_kinds = ["Turn", "ToolCall", "PermissionRequest", "Message", "Thinking", "Todo", "Usage", "Subagent", "Pending", "ToolResult"].to_vec ()
 
--- The longest move a fully hot body makes in one step.
-max_move : f64
-max_move = 40.0
+-- Kinds that live outside every host.
+outside_kinds : Vec (&'static str)
+outside_kinds = ["PullRequest", "Issue", "Task"].to_vec ()
 
--- Heat kept per step; below `frozen` a body stops.
-cooling : f64
-cooling = 0.94
+pub role_of : &Node -> Role
+role_of n =
+  k = kind_name (&n.kind)
+  | n.kind == Kind::Host                     = Region
+  | n.kind == Kind::Slot                     = Container
+  | n.kind == Kind::Agent                    = Card
+  | content_kinds ().contains (&k.as_str ()) = Content
+  | _                                        = Chip
 
-frozen : f64
-frozen = 0.01
+-- Sizes, in world units.
+pub card_w : f64
+card_w = 232.0
 
--- The pull to the centre, per world unit: it keeps separate components of a
--- view near each other.
-gravity : f64
-gravity = 0.04
+pub card_h : f64
+card_h = 132.0
 
--- Bodies further apart than this many spacings do not push each other.
-reach : f64
-reach = 3.5
+pub open_w : f64
+open_w = 476.0
 
--- The heat given to the placed neighbours of a new body.
-nudge : f64
-nudge = 0.3
+pub open_h : f64
+open_h = 664.0
 
--- FNV-1a: a hash that is the same on every machine and every run.
-pub fnv : &str -> u64
-fnv s = s.bytes ().fold 14695981039346656037 (\h b -> (h ^ (u64::from b)).wrapping_mul 1099511628211)
+pub chip_w : f64
+chip_w = 228.0
 
--- An angle for an id, in radians.
-angle_of : &str -> f64
-angle_of id =
-  turns = (fnv id % 3600) : u64
-  ((turns as f64) / 3600.0) * std::f64::consts::TAU
+pub chip_h : f64
+chip_h = 36.0
 
--- Where a new body goes: beside its first placed neighbour, else on a ring.
-seed : &BTreeMap String Body -> &Graph -> &View -> &str -> Body
-seed placed g v id =
-  a = angle_of id
-  near = (g.edges.values ().filter (\e -> v.edges.contains (&e.id))).find_map (\e -> other_end (e.from.as_str ()) (e.to.as_str ()) id placed)
-  | near is Some b =
-    Body {
-      x = b.x + spacing * a.cos (),
-      y = b.y + spacing * a.sin (),
-      heat = 1.0,
-    }
-  | near is None   =
-    r = spacing * 2.0 + ((fnv id % 97) as f64)
-    Body {
-      x = r * a.cos (),
-      y = r * a.sin (),
-      heat = 1.0,
-    }
+-- A container's padding, its header, the gap between its cards.
+pad : f64
+pad = 12.0
 
-other_end : &str -> &str -> &str -> &BTreeMap String Body -> Option Body
-other_end from to id placed =
-  | from == id = (placed.get to).copied ()
-  | to == id   = (placed.get from).copied ()
-  | _          = None
+head : f64
+head = 28.0
 
--- The layout for a new view: bodies for nodes no longer shown are dropped,
--- new nodes are seeded one at a time in id order (so one may sit beside
--- another new one), and their placed neighbours warm up a little.
-pub synced : Layout -> &Graph -> &View -> Layout
-synced l g v =
-  kept = (l.bodies.into_iter ().filter (\kv -> v.nodes.contains (&kv.0))).collect () : BTreeMap String Body
-  fresh = ((v.nodes.iter ().filter (\id -> !kept.contains_key (id.as_str ()))).cloned ()).collect () : Vec String
-  placed = fresh.iter ().fold kept (\acc id -> placed_one acc g v id)
-  warmed = fresh.iter ().fold placed (\acc id -> warmed_around acc g v id)
+gap : f64
+gap = 12.0
+
+-- A region's padding and header.
+rpad : f64
+rpad = 16.0
+
+rhead : f64
+rhead = 40.0
+
+-- The space between regions.
+rgap : f64
+rgap = 96.0
+
+-- An empty slot's placeholder ("Start a session here").
+empty_h : f64
+empty_h = 76.0
+
+-- The synthetic region for what lives outside every host.
+pub elsewhere : String
+elsewhere = "region:elsewhere".to_string ()
+
+-- The synthetic container of a host's own sessions.
+pub host_group : &str -> String
+host_group host = "group:{host}"
+
+-- Edges by node, both directions, in edge id order.
+data Index
+  outs (BTreeMap String (Vec Edge))
+  ins  (BTreeMap String (Vec Edge))
+
+indexed : &Graph -> Index
+indexed g = g.edges.values ().fold (Index {
+  outs = BTreeMap::new (),
+  ins = BTreeMap::new (),
+}) (\acc e -> with_edge acc e)
+
+with_edge : Index -> &Edge -> Index
+with_edge i e =
+  mut ix = i
+  ((ix.outs.entry (e.from.clone ())).or_default ()).push (e.clone ())
+  ((ix.ins.entry (e.to.clone ())).or_default ()).push (e.clone ())
+  ix
+
+outs_of : &Index -> &str -> Vec Edge
+outs_of ix id = (ix.outs.get (id)).cloned ().unwrap_or_default ()
+
+ins_of : &Index -> &str -> Vec Edge
+ins_of ix id = (ix.ins.get (id)).cloned ().unwrap_or_default ()
+
+role_in : &Graph -> &str -> Option Role
+role_in g id = (g.nodes.get (id)).map (\n -> role_of n)
+
+-- The first node an edge from `id` leads to that has `role`.
+out_to : &Graph -> &Index -> &str -> Role -> Option String
+out_to g ix id r = ((outs_of ix id).iter ().find (\e -> role_in g (&e.to) == Some r)).map (\e -> e.to.clone ())
+
+-- A content node's card: up its `part_of` / `session` edges, or the card
+-- whose edge points at it (`waits_for`, `working_on`). At most four steps.
+owner_of : &Graph -> &Index -> &str -> u32 -> Option String
+owner_of g ix id depth =
+  card_out = out_to g ix id Card
+  card_in = ((ins_of ix id).iter ().find (\e -> role_in g (&e.from) == Some Card)).map (\e -> e.from.clone ())
+  up = ((outs_of ix id).iter ().find (\e -> role_in g (&e.to) == Some Content)).map (\e -> e.to.clone ())
+  | card_out.is_some () = card_out
+  | card_in.is_some ()  = card_in
+  | depth > 0 && up is Some u = owner_of g ix (&u) (depth - 1)
+  | _                   = None
+
+-- A card's own card when it is a subagent: the card (or content of a card)
+-- with a `spawned` edge to it.
+spawner_of : &Graph -> &Index -> &str -> Option String
+spawner_of g ix id =
+  e = (ins_of ix id).into_iter ().find (\e -> e.pred == "spawned")
+  | e is Some e && role_in g (&e.from) == Some Card    = Some e.from
+  | e is Some e && role_in g (&e.from) == Some Content = owner_of g ix (&e.from) 4
+  | _                                                  = None
+
+-- A card's container: its slot (`runs_in`), else its host's own group, else
+-- (a subagent) its spawner's; none when it is on no host.
+container_of : &Graph -> &Index -> &str -> u32 -> Option String
+container_of g ix id depth =
+  slot = out_to g ix id Container
+  host = out_to g ix id Region
+  sp = spawner_of g ix id
+  | slot.is_some ()            = slot
+  | host is Some h             = Some (host_group (&h))
+  | depth > 0 && sp is Some s  = container_of g ix (&s) (depth - 1)
+  | _                          = None
+
+-- A container's host.
+host_of_container : &Graph -> &Index -> &str -> Option String
+host_of_container g ix id =
+  | id.starts_with "group:" = Some ((id.trim_start_matches "group:").to_string ())
+  | _                       = out_to g ix id Region
+
+-- A chip's card: the first card (or card's content) it shares an edge with,
+-- else that of a chip it shares an edge with.
+chip_card : &Graph -> &Index -> &str -> u32 -> Option String
+chip_card g ix id depth =
+  ends = (((outs_of ix id).iter ().map (\e -> e.to.clone ())).chain ((ins_of ix id).iter ().map (\e -> e.from.clone ()))).collect () : Vec String
+  direct = ends.iter ().find_map (\o -> card_or_owner g ix o)
+  -- Bindings are strict: the depth guards the recursion itself.
+  via = ((ends.iter ().filter (\o -> depth > 0 && role_in g o == Some Chip)).find_map (\o -> chip_card g ix o (depth - 1)))
+  | direct.is_some () = direct
+  | _                 = via
+
+card_or_owner : &Graph -> &Index -> &str -> Option String
+card_or_owner g ix o =
+  | role_in g o == Some Card    = Some o.to_string ()
+  | role_in g o == Some Content = owner_of g ix o 4
+  | _                           = None
+
+-- The ids to lay out: the view, the hosts and containers of what it shows,
+-- and the cards whose content it shows.
+pub wanted : &Graph -> &View -> BTreeSet String
+wanted g v =
+  ix = indexed g
+  base = ((v.nodes.iter ().filter (\id -> g.nodes.contains_key (id.as_str ()))).cloned ()).collect () : BTreeSet String
+  owners = ((base.iter ().filter (\id -> role_in g id == Some Content)).filter_map (\id -> owner_of g (&ix) id 4)).collect () : BTreeSet String
+  cards = (base.union (&owners)).cloned ().collect () : BTreeSet String
+  containers = ((cards.iter ().filter (\id -> role_in g id == Some Card)).filter_map (\id -> container_of g (&ix) id 3)).collect () : BTreeSet String
+  slots = ((containers.iter ().filter (\c -> !c.starts_with "group:")).cloned ()).collect () : BTreeSet String
+  hosts = ((containers.iter ().filter_map (\c -> host_of_container g (&ix) c)).chain ((slots.iter ()).filter_map (\s -> host_of_container g (&ix) s))).collect () : BTreeSet String
+  ((cards.union (&slots)).cloned ().chain hosts).collect ()
+
+-- The layout of what is wanted, with the `opened` cards at their open size.
+pub laid_out : &Graph -> &View -> &BTreeSet String -> Layout
+laid_out g v opened =
+  ix = indexed g
+  ids = wanted g v
+  nodes = ((ids.iter ().filter_map (\id -> g.nodes.get (id.as_str ()))).cloned ()).collect () : Vec Node
+  hosts = ((nodes.iter ().filter (\n -> n.kind == Kind::Host)).map (\n -> n.id.clone ())).collect () : Vec String
+  slots = ((nodes.iter ().filter (\n -> n.kind == Kind::Slot)).map (\n -> n.id.clone ())).collect () : Vec String
+  cards = ((nodes.iter ().filter (\n -> n.kind == Kind::Agent)).map (\n -> n.id.clone ())).collect () : Vec String
+  chips = ((nodes.iter ().filter (\n -> role_of n == Chip)).map (\n -> n.id.clone ())).collect () : Vec String
+  contents = ((g.nodes.values ().filter (\n -> role_of n == Content)).filter_map (\n -> (owner_of g (&ix) (&n.id) 4).map (\o -> (n.id.clone (), o)))).collect () : BTreeMap String String
+  -- Containers: each slot's host; each card's container (a host's group,
+  -- or none: then the card goes elsewhere).
+  slot_host = ((slots.iter ()).map (\s -> (s.clone (), host_of_container g (&ix) s))).collect () : BTreeMap String (Option String)
+  card_group = ((cards.iter ()).map (\c -> (c.clone (), group_for g (&ix) (&ids) c))).collect () : BTreeMap String String
+  chip_place = ((chips.iter ()).map (\c -> (c.clone (), chip_place g (&ix) (&card_group) (&slot_host) (&hosts) c))).collect () : BTreeMap String (String, Option String)
+  regions = ((hosts.clone ().into_iter ()).chain (region_needed (&card_group) (&chip_place))).collect () : Vec String
+  placed = regions.iter ().fold (Vec::new ()) (\acc r -> acc_region acc g (&ix) r (&slots) (&slot_host) (&card_group) (&chip_place) opened)
+  shelved = shelf (&placed)
   Layout {
-    bodies = warmed,
+    bodies = shelved.into_iter ().collect (),
+    owner = contents,
   }
 
-placed_one : BTreeMap String Body -> &Graph -> &View -> &String -> BTreeMap String Body
-placed_one acc g v id =
-  b = seed (&acc) g v id
+-- A card's container id among what is laid out (elsewhere's own group when
+-- it has no host there).
+group_for : &Graph -> &Index -> &BTreeSet String -> &str -> String
+group_for g ix ids c =
+  cont = container_of g ix c 3
+  | cont is Some k && (k.starts_with "group:" || ids.contains (&k)) = k
+  | _ = host_group (&elsewhere ())
+
+-- Where a chip goes: its region and the card it sits beside.
+chip_place : &Graph -> &Index -> &BTreeMap String String -> &BTreeMap String (Option String) -> &[String] -> &str -> (String, Option String)
+chip_place g ix card_group slot_host hosts c =
+  card = chip_card g ix c 1
+  kind = ((g.nodes.get (c)).map (\n -> kind_name (&n.kind))).unwrap_or_default ()
+  region = (card.as_ref ().and_then (\k -> card_group.get (k.as_str ()))).and_then (\grp -> region_of_group grp slot_host)
+  | outside_kinds ().contains (&kind.as_str ()) = (elsewhere (), card)
+  | region is Some r                           = (r, card)
+  | card.is_none () && (host_up ix hosts c 2).is_some () = ((host_up ix hosts c 2).unwrap_or_default (), card)
+  | _                                          = (elsewhere (), card)
+
+-- A laid-out host an artifact belongs to, by its own edges (a repository
+-- part_of a host, a branch part_of that repository).
+host_up : &Index -> &[String] -> &str -> u32 -> Option String
+host_up ix hosts c depth =
+  outs = outs_of ix c
+  direct = (outs.iter ().find (\e -> hosts.contains (&e.to))).map (\e -> e.to.clone ())
+  -- Bindings are strict: the depth guards the recursion itself.
+  via = (outs.iter ().filter (\_e -> depth > 0)).find_map (\e -> host_up ix hosts (&e.to) (depth - 1))
+  | direct.is_some () = direct
+  | _                 = via
+
+region_of_group : &String -> &BTreeMap String (Option String) -> Option String
+region_of_group grp slot_host =
+  | grp.starts_with "group:" = Some ((grp.trim_start_matches "group:").to_string ())
+  | _                        = (slot_host.get (grp.as_str ())).cloned ().flatten ()
+
+-- Elsewhere, when anything goes there.
+region_needed : &BTreeMap String String -> &BTreeMap String (String, Option String) -> Vec String
+region_needed card_group chip_place =
+  e = elsewhere ()
+  any = card_group.values ().any (\grp -> *grp == host_group (&e)) || chip_place.values ().any (\p -> p.0 == e)
+  | any = [e].to_vec ()
+  | _   = Vec::new ()
+
+-- One region's boxes, relative to its top-left corner, appended (with the
+-- region's own box first, at the origin).
+acc_region : Vec (String, Body) -> &Graph -> &Index -> &String -> &[String] -> &BTreeMap String (Option String) -> &BTreeMap String String -> &BTreeMap String (String, Option String) -> &BTreeSet String -> Vec (String, Body)
+acc_region acc g ix r slots slot_host card_group chip_place opened =
+  mine = ((slots.iter ().filter (\s -> (slot_host.get (s.as_str ())).cloned ().flatten () == Some (r.clone ()))).cloned ()).collect () : Vec String
+  own = host_group r
+  has_own = card_group.values ().any (\grp -> *grp == own)
+  owns = ([own].into_iter ().filter (\_o -> has_own)).collect () : Vec String
+  groups = ((mine.into_iter ()).chain owns).collect () : Vec String
+  cols = groups.iter ().fold (Vec::new ()) (\cs grp -> with_column cs g ix grp card_group opened rpad rhead r)
+  inner_w = cols_width (&cols)
+  chips_x = rpad + inner_w + either (inner_w > 0.0) 24.0 0.0
+  wanted_chips = ((chip_place.iter ().filter (\p -> p.1.0 == *r)).map (\p -> (p.0.clone (), p.1.1.clone ()))).collect () : Vec (String, Option String)
+  boxes = (cols.iter ().flat_map (\c -> c.2.clone ())).collect () : Vec (String, Body)
+  outside = *r == elsewhere ()
+  cw =
+    | outside = 340.0
+    | _       = chip_w
+  ch =
+    | outside = 48.0
+    | _       = chip_h
+  chips = wanted_chips.iter ().fold (Vec::new ()) (\cs p -> with_chip cs g (&boxes) p chips_x cw ch r)
+  chips_bottom = (chips.iter ().map (\c -> c.1.y + c.1.h)).fold rhead (\a b -> a.max b)
+  cols_bottom = (cols.iter ().map (\c -> rhead + c.1)).fold rhead (\a b -> a.max b)
+  w = (chips_x + either (chips.is_empty ()) 0.0 cw + rpad).max 220.0
+  h = (cols_bottom.max chips_bottom + rpad).max 120.0
+  label = ((g.nodes.get (r.as_str ())).map (\n -> n.label.clone ())).unwrap_or ("elsewhere".to_string ())
+  region = Body {
+    x = 0.0,
+    y = 0.0,
+    w,
+    h,
+    role = Region,
+    parent = None,
+    label,
+  }
   mut out = acc
-  out.insert (id.clone ()) b
+  out.push ((r.clone (), region))
+  out.extend ((boxes.into_iter ()).chain chips)
   out
 
-warmed_around : BTreeMap String Body -> &Graph -> &View -> &String -> BTreeMap String Body
-warmed_around acc g v id =
-  ends = ((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && (e.from == *id || e.to == *id))).map (\e -> other_of (e.from.clone ()) (e.to.clone ()) id)).collect () : BTreeSet String
-  ends.iter ().fold acc (\m n -> warmed_one m n)
+-- `a` when `test`, else `b`.
+either : bool -> f64 -> f64 -> f64
+either yes a b =
+  | yes = a
+  | _    = b
 
-other_of : String -> String -> &String -> String
-other_of from to id =
-  | from == *id = to
-  | _           = from
+-- Columns so far: (width, height, boxes).
+-- A laid-out container: its width, height and boxes (its own first).
+type Column = (f64, f64, Vec (String, Body))
 
-warmed_one : BTreeMap String Body -> &String -> BTreeMap String Body
-warmed_one m n =
-  mut out = m
-  | out.get_mut (n.as_str ()) is Some b =
-    b.heat := b.heat.max nudge
+-- Zero, as an f64 (a fold needs its type).
+zero : f64
+zero = 0.0
+
+cols_width : &[Column] -> f64
+cols_width cs = cs.iter ().fold zero (\a c -> a + c.0 + gap)
+
+-- One container as a column at (x, y) in its region: its cards top to
+-- bottom, each subagent right after its spawner.
+with_column : Vec Column -> &Graph -> &Index -> &String -> &BTreeMap String String -> &BTreeSet String -> f64 -> f64 -> &String -> Vec Column
+with_column cs g ix grp card_group opened left y r =
+  x = left + cols_width (&cs)
+  members = ((card_group.iter ().filter (\p -> p.1 == grp)).map (\p -> p.0.clone ())).collect () : Vec String
+  tops = ((members.iter ().filter (\c -> !is_sub_in g ix c (&members))).cloned ()).collect () : Vec String
+  ordered = (tops.iter ().flat_map (\t -> with_subs g ix t (&members))).collect () : Vec String
+  sized = ((ordered.iter ()).map (\c -> (c.clone (), size_of c opened (is_sub_in g ix c (&members))))).collect () : Vec (String, (f64, f64))
+  inner = (sized.iter ().map (\s -> s.1.0)).fold card_w (\a b -> a.max b)
+  w = inner + 2.0 * pad
+  cards = sized.iter ().fold (Vec::new ()) (\acc s -> with_card acc s x (y + head) grp)
+  body_h =
+    | cards.is_empty () = empty_h + gap
+    | _                 = (cards.iter ().map (\c -> c.1.y + c.1.h - y)).fold zero (\a b -> a.max b) - head + gap
+  h = head + body_h
+  label = container_label g grp
+  cont = Body {
+    x,
+    y,
+    w,
+    h,
+    role = Container,
+    parent = Some r.clone (),
+    label,
+  }
+  mut out = cs
+  out.push ((w, h, ([(grp.clone (), cont)].into_iter ().chain cards).collect ()))
   out
 
--- The force on one body.
-force_on : &BTreeMap String Body -> &[(String, String)] -> &String -> &Body -> (f64, f64)
-force_on bodies springs id b =
-  k = spacing
-  push = (bodies.iter ().filter (\o -> o.0 != id)).fold (0.0, 0.0) (\acc o -> repelled acc b o.1 k)
-  pull = (springs.iter ().filter_map (\s -> spring_end s id)).fold push (\acc other -> attracted acc b bodies other k)
-  (pull.0 - gravity * b.x, pull.1 - gravity * b.y)
+container_label : &Graph -> &String -> String
+container_label g grp =
+  n = g.nodes.get (grp.as_str ())
+  | grp.starts_with "group:" = "host sessions".to_string ()
+  | n is Some n = slot_label n
+  | _ = grp.clone ()
 
-spring_end : &(String, String) -> &String -> Option String
-spring_end s id =
-  | s.0 == *id = Some $ s.1.clone ()
-  | s.1 == *id = Some $ s.0.clone ()
-  | _          = None
+-- "slot 2 · microVM", "slot 2 · free".
+pub slot_label : &Node -> String
+slot_label n =
+  num = ((node_prop n "slot").or (node_prop n "number")).unwrap_or ((n.label.trim_start_matches "agent-").to_string ())
+  vm = node_prop n "vm"
+  free = (node_prop n "state").as_deref () == Some "idle"
+  | free          = "slot {num} · free"
+  | vm.is_some () = "slot {num} · microVM"
+  | _             = "slot {num}"
 
--- Repulsion k²/d away from the other body. Two bodies in one spot are pushed
--- apart along a fixed direction, so even that case is deterministic.
-repelled : (f64, f64) -> &Body -> &Body -> f64 -> (f64, f64)
-repelled acc b o k =
-  dx = b.x - o.x
-  dy = b.y - o.y
-  d = (dx * dx + dy * dy).sqrt ().max 0.01
-  f = (k * k) / d
-  | d > reach * k = acc
-  | d < 0.02 = (acc.0 + f, acc.1)
-  | _        = (acc.0 + f * dx / d, acc.1 + f * dy / d)
+is_sub_in : &Graph -> &Index -> &String -> &[String] -> bool
+is_sub_in g ix c members = (spawner_of g ix c).is_some_and (\s -> members.contains (&s))
 
--- A spring d²/k toward the other end of an edge.
-attracted : (f64, f64) -> &Body -> &BTreeMap String Body -> String -> f64 -> (f64, f64)
-attracted acc b bodies other k =
-  | bodies.get (other.as_str ()) is Some o =
-    dx = o.x - b.x
-    dy = o.y - b.y
-    d = (dx * dx + dy * dy).sqrt ().max 0.01
-    f = (d * d) / k
-    (acc.0 + f * dx / d, acc.1 + f * dy / d)
-  | _                                    = acc
+with_subs : &Graph -> &Index -> &String -> &[String] -> Vec String
+with_subs g ix t members =
+  subs = ((members.iter ().filter (\c -> spawner_of g ix c == Some (t.clone ()))).cloned ()).collect () : Vec String
+  ([t.clone ()].into_iter ().chain subs).collect ()
 
--- One step: every hot body moves along its force, at most heat × max_move,
--- and cools. Forces are computed from the positions before the step.
-pub step : Layout -> &Graph -> &View -> Layout
-step l g v =
-  springs = ((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && e.from != e.to)).map (\e -> (e.from.clone (), e.to.clone ()))).collect () : Vec (String, String)
-  before = l.bodies.clone ()
-  moved = (l.bodies.into_iter ().map (\kv -> (kv.0.clone (), moved_body (&before) (&springs) (&kv.0) kv.1))).collect ()
-  Layout {
-    bodies = moved,
+size_of : &String -> &BTreeSet String -> bool -> (f64, f64)
+size_of c opened sub =
+  | opened.contains (c) = (open_w, open_h)
+  | sub                 = (card_w, 120.0)
+  | _                   = (card_w, card_h)
+
+with_card : Vec (String, Body) -> &(String, (f64, f64)) -> f64 -> f64 -> &String -> Vec (String, Body)
+with_card acc s x y grp =
+  top = (acc.last ().map (\c -> c.1.y + c.1.h + gap)).unwrap_or y
+  b = Body {
+    x = x + pad,
+    y = top,
+    w = s.1.0,
+    h = s.1.1,
+    role = Card,
+    parent = Some grp.clone (),
+    label = String::new (),
   }
+  mut out = acc
+  out.push ((s.0.clone (), b))
+  out
 
-moved_body : &BTreeMap String Body -> &[(String, String)] -> &String -> Body -> Body
-moved_body before springs id b =
-  | b.heat < frozen = Body {
-    heat = 0.0,
-    ...b
+-- A chip beside its card: at the card's height, below the chip above it.
+with_chip : Vec (String, Body) -> &Graph -> &[(String, Body)] -> &(String, Option String) -> f64 -> f64 -> f64 -> &String -> Vec (String, Body)
+with_chip acc g boxes p x w h r =
+  near = (p.1.as_ref ().and_then (\c -> boxes.iter ().find (\b -> b.0 == *c))).map (\b -> b.1.y)
+  below = (acc.last ().map (\c -> c.1.y + c.1.h + 10.0)).unwrap_or rhead
+  y = (near.unwrap_or below).max below
+  label = ((g.nodes.get (p.0.as_str ())).map (\n -> n.label.clone ())).unwrap_or_default ()
+  b = Body {
+    x,
+    y,
+    w,
+    h,
+    role = Chip,
+    parent = Some r.clone (),
+    label,
   }
-  | _               =
-    f = force_on before springs id (&b)
-    len = (f.0 * f.0 + f.1 * f.1).sqrt ()
-    limit = max_move * b.heat
-    scale =
-      | len > limit = limit / len
-      | _           = 1.0
-    Body {
-      x = b.x + f.0 * scale,
-      y = b.y + f.1 * scale,
-      heat = b.heat * cooling,
+  mut out = acc
+  out.push ((p.0.clone (), b))
+  out
+
+-- Regions on shelves: the first at the origin, the next ones stacked in a
+-- column beside it while they fit its height, then the next column. Each
+-- region's boxes move with it.
+shelf : &[(String, Body)] -> Vec (String, Body)
+shelf placed =
+  starts = (((placed.iter ().enumerate ()).filter (\p -> p.1.1.role == Region)).map (\p -> p.0)).collect () : Vec usize
+  spans = ((starts.iter ().enumerate ()).map (\p -> (*p.1, (starts.get (p.0 + 1)).copied ().unwrap_or (placed.len ())))).collect () : Vec (usize, usize)
+  -- A column is as tall as the first region, or as the rest spread over
+  -- about sqrt(n) - 1 columns, whichever is taller: a few hosts make two
+  -- columns, thousands a square.
+  first_h = (spans.first ().map (\s -> placed[s.0].1.h)).unwrap_or 0.0
+  rest_h = ((spans.iter ().skip 1).map (\s -> placed[s.0].1.h + rgap)).fold zero (\a b -> a + b)
+  cols = (((spans.len () as f64).sqrt ()).ceil () - 1.0).max 1.0
+  tall = first_h.max (rest_h / cols)
+  start = Shelf {
+    col_x = 0.0,
+    col_w = 0.0,
+    next_y = 0.0,
+    origins = Vec::new (),
+  }
+  done = spans.iter ().fold start (\acc s -> shelved acc (&placed[s.0].1) tall)
+  ((spans.iter ().zip (done.origins.iter ())).flat_map (\p -> moved (&placed[p.0.0..p.0.1]) p.1.0 p.1.1)).collect ()
+
+data Shelf
+  col_x   f64
+  col_w   f64
+  next_y  f64
+  origins (Vec (f64, f64))
+
+shelved : Shelf -> &Body -> f64 -> Shelf
+shelved s b tall =
+  first = s.origins.is_empty ()
+  fits = s.origins.len () > 1 && s.next_y + b.h <= tall.max b.h
+  | first = Shelf {
+    col_x = 0.0,
+    col_w = b.w,
+    next_y = tall + rgap,
+    origins = [(0.0, 0.0)].to_vec (),
+  }
+  | fits =
+    mut os = s.origins
+    os.push ((s.col_x, s.next_y))
+    Shelf {
+      col_x = s.col_x,
+      col_w = s.col_w.max b.w,
+      next_y = s.next_y + b.h + rgap,
+      origins = os,
+    }
+  | _ =
+    x = s.col_x + s.col_w + rgap
+    mut os = s.origins
+    os.push ((x, 0.0))
+    Shelf {
+      col_x = x,
+      col_w = b.w,
+      next_y = b.h + rgap,
+      origins = os,
     }
 
--- Steps until every body is cold, or `n` steps.
-pub settled : Layout -> &Graph -> &View -> u32 -> Layout
-settled l g v n = (0..n).fold l (\acc _ -> stepped_if_hot acc g v)
-
-stepped_if_hot : Layout -> &Graph -> &View -> Layout
-stepped_if_hot l g v =
-  | is_cold (&l) = l
-  | _            = step l g v
-
-pub is_cold : &Layout -> bool
-is_cold l = l.bodies.values ().all (\b -> b.heat < frozen)
+moved : &[(String, Body)] -> f64 -> f64 -> Vec (String, Body)
+moved bs dx dy = ((bs.iter ()).map (\b -> (b.0.clone (), Body {
+  x = b.1.x + dx,
+  y = b.1.y + dy,
+  ...b.1.clone ()
+}))).collect ()
 
 -- The bounding box of the bodies: (min x, min y, max x, max y).
 pub bounds : &Layout -> Option (f64, f64, f64, f64)
 bounds l =
   | l.bodies.is_empty () = None
-  | _                    = Some $ l.bodies.values ().fold (f64::MAX, f64::MAX, f64::MIN, f64::MIN) (\acc b -> (acc.0.min b.x, acc.1.min b.y, acc.2.max b.x, acc.3.max b.y))
+  | _                    = Some $ l.bodies.values ().fold (f64::MAX, f64::MAX, f64::MIN, f64::MIN) (\acc b -> (acc.0.min b.x, acc.1.min b.y, acc.2.max (b.x + b.w), acc.3.max (b.y + b.h)))
+
+-- The body under a world point: the innermost (a card or chip before its
+-- container before its region); ties go to the smaller id.
+pub body_at : &Layout -> f64 -> f64 -> Option String
+body_at l x y =
+  hits = ((l.bodies.iter ().filter (\kv -> x >= kv.1.x && x <= kv.1.x + kv.1.w && y >= kv.1.y && y <= kv.1.y + kv.1.h)).map (\kv -> (depth_of kv.1.role, kv.0.clone ()))).collect () : Vec (u32, String)
+  best = hits.into_iter ().fold None (\acc h -> deeper acc h)
+  best.map (\h -> h.1)
+
+depth_of : Role -> u32
+depth_of r =
+  | r == Region    = 0
+  | r == Container = 1
+  | _              = 2
+
+deeper : Option (u32, String) -> (u32, String) -> Option (u32, String)
+deeper acc h =
+  | acc is Some a && a.0 >= h.0 = Some a
+  | _                           = Some h
+
+-- The ancestors of a body, innermost first.
+pub ancestors : &Layout -> &str -> Vec String
+ancestors l id =
+  p = (l.bodies.get (id)).and_then (\b -> b.parent.clone ())
+  | p is Some q = ([q.clone ()].into_iter ().chain (ancestors l (&q))).collect ()
+  | _           = Vec::new ()
 
 @cfg test
 import crate::lens::{Lens, view_of}
 @cfg test
-import crate::model::{Change, Kind, apply, apply_all, delta, edge, empty, node}
+import crate::model::{Change, Delta, apply_all, delta, edge, empty, node}
 
 @cfg test
-star : u32 -> Graph
-star n =
-  hub = delta 0 1 (Change::NodeUp $ node "hub" Kind::Host 1)
-  spokes = ((1..=n).flat_map (\i -> [delta (u64::from i) 1 (Change::NodeUp $ node (&format! \-> "n{i}") Kind::Agent 1), delta (u64::from (i + 100)) 1 (Change::EdgeUp $ edge (&format! \-> "e{i}") (&format! \-> "n{i}") "hub" "on" 1)])).collect () : Vec _
-  apply_all (apply empty (&hub)) (&spokes)
+demo_laid : (Graph, Layout)
+demo_laid =
+  g = apply_all empty (&crate::demo::history ())
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  (g, l)
 
 @cfg test
-laid : &Graph -> Layout
-laid g =
-  v = view_of g Lens::Everything (&BTreeSet::new ())
-  settled (synced (Layout::default ()) g (&v)) g (&v) 400
+inside : &Body -> &Body -> bool
+inside a b = a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w + 1e-9 && a.y + a.h <= b.y + b.h + 1e-9
 
-test "the same graph lays out the same way every time"
-  g = star 6
-  assert_eq! \-> laid (&g) \-> laid (&g)
+@cfg test
+overlap : &Body -> &Body -> bool
+overlap a b = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 
-test "a layout settles: every body goes cold"
-  g = star 6
-  assert! \-> is_cold (&laid (&g))
+test "a session sits in its slot, the slot in its host"
+  t = demo_laid ()
+  l = t.1
+  s2 = &l.bodies["agent:s2"]
+  slot = &l.bodies["slot:drakkar/agent-2"]
+  host = &l.bodies["host:drakkar"]
+  assert_eq! \-> s2.parent \-> Some ("slot:drakkar/agent-2".to_string ())
+  assert! \-> inside s2 slot
+  assert! \-> inside slot host
+  -- The host's own session has a container of its own in the region.
+  own = &l.bodies["agent:dotfiles"]
+  assert_eq! \-> own.parent \-> Some (host_group "host:drakkar")
+  assert! \-> inside own host
 
-test "bodies are pulled apart, edges are kept short"
-  g = star 6
-  l = laid (&g)
-  hub = l.bodies["hub"]
-  spoke = l.bodies["n1"]
-  d = ((hub.x - spoke.x).powi 2 + (hub.y - spoke.y).powi 2).sqrt ()
-  assert! \-> d > 30.0
-  assert! \-> d < spacing * 3.0
+test "a session's turns, tool calls and requests are its content, not boxes"
+  t = demo_laid ()
+  l = t.1
+  assert! \-> !l.bodies.contains_key ("tool:s2/2")
+  assert_eq! \-> l.owner.get ("tool:s2/2") \-> Some (&"agent:s2".to_string ())
+  assert_eq! \-> l.owner.get ("perm:s2/2") \-> Some (&"agent:s2".to_string ())
 
-test "a new node does not move the nodes it does not touch"
-  g = star 6
-  before = laid (&g)
-  mut g2 = apply g (&delta 200 2 (Change::NodeUp $ node "loner" Kind::Task 2))
-  g2 := apply g2 (&delta 201 2 (Change::NodeUp $ node "n7" Kind::Agent 2))
-  g2 := apply g2 (&delta 202 2 (Change::EdgeUp $ edge "e7" "n7" "hub" "on" 2))
-  v2 = view_of (&g2) Lens::Everything (&BTreeSet::new ())
-  after = settled (synced (before.clone ()) (&g2) (&v2)) (&g2) (&v2) 400
-  moved = \id -> ((after.bodies[id].x - before.bodies[id].x).powi 2 + (after.bodies[id].y - before.bodies[id].y).powi 2).sqrt ()
-  assert! \-> moved "n3" == 0.0
-  assert! \-> moved "n5" == 0.0
-  assert! \-> moved "hub" < spacing
-  assert! \-> after.bodies.contains_key ("loner")
+test "a subagent is stacked right under the session that spawned it"
+  t = demo_laid ()
+  l = t.1
+  s2 = &l.bodies["agent:s2"]
+  review = &l.bodies["agent:review"]
+  assert_eq! \-> review.parent \-> s2.parent
+  assert! \-> review.y > s2.y
+  assert! \-> (review.x - s2.x).abs () < 1e-9
 
-test "a node that leaves the view leaves the layout"
-  g = star 3
-  l = laid (&g)
-  g2 = apply g (&delta 300 3 (Change::Gone $ "n2".to_string ()))
-  v2 = view_of (&g2) Lens::Everything (&BTreeSet::new ())
-  assert! \-> !(synced l (&g2) (&v2)).bodies.contains_key ("n2")
+test "artifacts sit beside what touched them, outside things go elsewhere"
+  t = demo_laid ()
+  l = t.1
+  file = &l.bodies["file:src/credential.vlt"]
+  s2 = &l.bodies["agent:s2"]
+  assert_eq! \-> file.role \-> Chip
+  assert! \-> inside file (&l.bodies["host:drakkar"])
+  assert! \-> file.x > s2.x + s2.w
+  pr = &l.bodies["pr:2"]
+  assert_eq! \-> pr.parent \-> Some (elsewhere ())
+  assert! \-> inside pr (&l.bodies[elsewhere ().as_str ()])
 
-test "a new node starts beside a placed neighbour"
-  g = star 3
-  l = laid (&g)
-  g2 = apply (apply g (&delta 400 4 (Change::NodeUp $ node "n9" Kind::Agent 4))) (&delta 401 4 (Change::EdgeUp $ edge "e9" "n9" "hub" "on" 4))
-  v2 = view_of (&g2) Lens::Everything (&BTreeSet::new ())
-  s = synced l (&g2) (&v2)
-  hub = s.bodies["hub"]
-  n9 = s.bodies["n9"]
-  d = ((hub.x - n9.x).powi 2 + (hub.y - n9.y).powi 2).sqrt ()
-  assert! \-> (d - spacing).abs () < 0.001
+test "boxes that share a parent never overlap, nor do regions"
+  t = demo_laid ()
+  l = t.1
+  bs = l.bodies.iter ().collect () : Vec (&String, &Body)
+  clash = (bs.iter ().flat_map (\a -> ((bs.iter ().filter (\b -> a.0 < b.0 && a.1.parent == b.1.parent && overlap a.1 b.1)).map (\b -> (a.0.to_string (), b.0.to_string ()))).collect () : Vec (String, String))).collect () : Vec (String, String)
+  assert_eq! \-> clash \-> Vec::new ()
+
+test "opening a card grows it, and changes no one's membership"
+  t = demo_laid ()
+  g = t.0
+  l = t.1
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  opened = ["agent:s2".to_string ()].into_iter ().collect () : BTreeSet String
+  o = laid_out (&g) (&v) (&opened)
+  assert! \-> o.bodies["agent:s2"].h > l.bodies["agent:s2"].h * 3.0
+  assert_eq! \-> (o.bodies.keys ().collect () : Vec (&String)) \-> (l.bodies.keys ().collect () : Vec (&String))
+  -- The rest of the slot's column moves down, still inside the host.
+  assert! \-> inside (&o.bodies["agent:review"]) (&o.bodies["host:drakkar"])
+
+test "the same graph gives the same layout"
+  a = demo_laid ()
+  b = demo_laid ()
+  assert_eq! \-> a.1 \-> b.1
+
+-- A fleet of `hosts` hosts, each with 8 slots, a session in each, and per
+-- session a turn, a tool call and a file it edited: 33 nodes a host.
+@cfg test
+pub big_fleet : u32 -> Graph
+big_fleet hosts =
+  cs = ((0..hosts).flat_map (\h -> host_changes h)).collect () : Vec Change
+  ds = ((cs.into_iter ().enumerate ()).map (\p -> delta ((p.0 as u64) + 1) 1 p.1)).collect () : Vec Delta
+  apply_all empty (&ds)
+
+@cfg test
+host_changes : u32 -> Vec Change
+host_changes h =
+  host = "host:h{h}"
+  first = [Change::NodeUp (node (&host) Kind::Host 1)].to_vec ()
+  (first.into_iter ().chain ((0..8).flat_map (\s -> slot_changes (&host) h s))).collect ()
+
+@cfg test
+slot_changes : &str -> u32 -> u32 -> Vec Change
+slot_changes host h s =
+  slot = "slot:h{h}/{s}"
+  agent = "agent:h{h}/{s}"
+  turn = "turn:h{h}/{s}"
+  tool = "tool:h{h}/{s}"
+  file = "file:h{h}/{s}"
+  [ Change::NodeUp (node (&slot) Kind::Slot 1)
+  , Change::EdgeUp (edge (&"{slot}|on") (&slot) host "on" 1)
+  , Change::NodeUp (node (&agent) Kind::Agent 1)
+  , Change::EdgeUp (edge (&"{agent}|runs_in") (&agent) (&slot) "runs_in" 1)
+  , Change::NodeUp (node (&turn) (crate::model::kind_of "Turn") 1)
+  , Change::EdgeUp (edge (&"{turn}|part_of") (&turn) (&agent) "part_of" 1)
+  , Change::NodeUp (node (&tool) (crate::model::kind_of "ToolCall") 1)
+  , Change::EdgeUp (edge (&"{tool}|part_of") (&tool) (&turn) "part_of" 1)
+  , Change::NodeUp (node (&file) (crate::model::kind_of "File") 1)
+  , Change::EdgeUp (edge (&"{tool}|edited") (&tool) (&file) "edited" 1)
+  ].to_vec ()
+
+test "five thousand nodes lay out, and only what is on screen is drawn"
+  g = big_fleet 152
+  assert! \-> g.nodes.len () >= 5000
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  t0 = std::time::Instant::now ()
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  laid = t0.elapsed ()
+  assert_eq! \-> l.owner.len () \-> 152 * 16
+  c = crate::view::Camera {
+    x = 600.0,
+    y = 400.0,
+    zoom = 1.0,
+    width = 1200.0,
+    height = 800.0,
+  }
+  t1 = std::time::Instant::now ()
+  ms = crate::scene::marks (&g) (&v) (&l) (&c) None (&BTreeSet::new ()) 1
+  drawn = t1.elapsed ()
+  seen = (crate::scene::visible (&l) (&c)).len ()
+  eprintln! \-> "layout {} bodies in {:?}; {} visible, {} marks in {:?}" \-> l.bodies.len () \-> laid \-> seen \-> ms.len () \-> drawn
+  assert! \-> seen < l.bodies.len () / 10
+  assert! \-> ms.len () < 2000
+
+test "a repository and its branch sit in the host they are part of"
+  cs = [ Change::NodeUp (node "host:d" Kind::Host 1)
+       , Change::NodeUp (node "repo:r" Kind::Repository 1)
+       , Change::EdgeUp (edge "e1" "repo:r" "host:d" "part_of" 1)
+       , Change::NodeUp (node "branch:b" (crate::model::kind_of "Branch") 1)
+       , Change::EdgeUp (edge "e2" "branch:b" "repo:r" "part_of" 1)
+       ].to_vec ()
+  ds = ((cs.into_iter ().enumerate ()).map (\p -> delta ((p.0 as u64) + 1) 1 p.1)).collect () : Vec Delta
+  g = apply_all empty (&ds)
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  assert_eq! \-> l.bodies["repo:r"].parent \-> Some ("host:d".to_string ())
+  assert_eq! \-> l.bodies["branch:b"].parent \-> Some ("host:d".to_string ())
+  assert! \-> !l.bodies.contains_key (elsewhere ().as_str ())

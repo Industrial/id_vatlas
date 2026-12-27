@@ -100,6 +100,11 @@ colours_in s x0 y0 x1 y1 =
   set = (((y0..y1).flat_map (\y -> (x0..x1).map (move \x -> (x, y)))).map (\p -> pixel s p.0 p.1)).collect () : std::collections::BTreeSet u32
   set.len ()
 
+-- The screen centres of the cards and chips (the boxes that are painted
+-- solid at every level).
+pub card_centres : &crate::state::Atlas -> Vec (f64, f64)
+card_centres a = ((a.layout.bodies.values ().filter (\b -> b.role == crate::layout::Role::Card || b.role == crate::layout::Role::Chip)).map (\b -> crate::view::to_screen (&a.camera) (b.x + b.w / 2.0) (b.y + b.h / 2.0))).collect ()
+
 -- A wiring for the demo at one instant, for screenshots and tests: the demo
 -- history applied, a lens, a selected node.
 pub demo_wiring : crate::lens::Lens -> Option String -> f64 -> f64 -> Wiring
@@ -122,7 +127,7 @@ demo_wiring lens selected width height =
   }
 
 test "a headless screenshot renders the shell and the graph"
-  s = (shot (demo_wiring crate::lens::Lens::WaitingOnMe (Some ("perm:7c5d/14".to_string ())) 1000.0 640.0) 1320 860).expect "a shot"
+  s = (shot (demo_wiring crate::lens::Lens::Everything (Some ("perm:s2/2".to_string ())) 1000.0 640.0) 1320 860).expect "a shot"
   assert_eq! \-> s.pixels.len () \-> 1320 * 860 * 4
   -- The canvas sits where the shell's CSS puts it.
   assert_eq! \-> (s.canvas.0, s.canvas.1) \-> (crate::ui::canvas_left (), crate::ui::canvas_top ())
@@ -135,7 +140,7 @@ test "a headless screenshot renders the shell and the graph"
   -- not the canvas background.
   a = &s.atlas
   bg = crate::scene::canvas_bg ()
-  centres = (a.layout.bodies.values ().map (\b -> crate::view::to_screen (&a.camera) b.x b.y)).collect () : Vec (f64, f64)
+  centres = card_centres a
   assert! \-> centres.len () >= 8
   painted = (centres.iter ().filter (\c -> pixel (&s) ((c.0 + s.canvas.0) as u32) ((c.1 + s.canvas.1) as u32) != bg)).count ()
   assert_eq! \-> painted \-> centres.len ()
@@ -155,13 +160,12 @@ test "a headless screenshot of vpilot's sessions shows the host, the sessions an
     ...demo_wiring crate::lens::Lens::WaitingOnMe None 1000.0 640.0
   }
   s = (shot w 1320 860).expect "a shot"
-  -- Host, two sessions, their worktrees, the slot and the request: the
-  -- waiting lens shows the one waiting and what is around it.
-  assert! \-> s.atlas.layout.bodies.contains_key ("perm:v1-2")
+  -- Host, two sessions, the slot; the request is inside its session.
+  assert_eq! \-> s.atlas.layout.owner.get ("perm:v1-2") \-> Some (&"agent:v1-2".to_string ())
   assert! \-> s.atlas.layout.bodies.contains_key ("agent:v1-2")
   assert! \-> colours_in (&s) 1010 50 1310 400 > 8
   bg = crate::scene::canvas_bg ()
   a2 = &s.atlas
-  centres = (a2.layout.bodies.values ().map (\b -> crate::view::to_screen (&a2.camera) b.x b.y)).collect () : Vec (f64, f64)
+  centres = card_centres a2
   painted = (centres.iter ().filter (\c -> pixel (&s) ((c.0 + s.canvas.0) as u32) ((c.1 + s.canvas.1) as u32) != bg)).count ()
   assert_eq! \-> painted \-> centres.len ()

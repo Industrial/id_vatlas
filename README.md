@@ -6,14 +6,19 @@ issues, repositories and worktrees are nodes; what connects them are edges;
 every fact has a time. Atlas shows the part you ask for (a lens), lets you
 rewind it, and lets you answer what is waiting for you.
 
-![Atlas: the "Waiting on me" lens with a permission request selected](docs/atlas.png)
+![Atlas: everything on three hosts, a session waiting on you](docs/atlas.png)
 
-- **Lenses** (left): *Waiting on me* (permission requests and agents waiting
-  for you, two hops around them), *Fleet* (hosts, slots, agents), *By ticket*
-  (issues and pull requests with what works on them), *Everything*.
-- **Canvas** (centre): drag to pan, `−` `+` to zoom, *Fit*, click to select.
-  The layout is incremental: new facts settle in beside their neighbours and
-  nothing already placed moves.
+- **Lenses** (left): *Everything* (no filter, the default), *Waiting on me*
+  (permission requests and agents waiting for you, two hops around them),
+  *Fleet* (hosts, slots, agents), *By ticket* (issues and pull requests with
+  what works on them).
+- **Canvas** (centre): containment, not forces. A host is a region, its slots
+  dashed containers, a session a card in its slot (what it spawned under it),
+  the branches and files it touched chips beside it; PRs and issues go in
+  *elsewhere*. Drag to pan, `−` `+` to zoom, *Fit*. The zoom changes the
+  detail, never which nodes are there: *fleet* (dots), *hosts* (pills),
+  *glance* (cards), *open* (click a selected session again: its chat in
+  place) and *deep* (tool output and diffs).
 - **Inspector** (right): the selected node's properties and edges, and its
   actions: *Allow once* / *Deny* a permission request, *Send prompt* / *Stop*
   a session, *Start session* in an idle slot, *Expand neighbours*.
@@ -33,8 +38,14 @@ Rendered headlessly by `atlas --screenshot`, from the real program.
 
 | | |
 |---|---|
+| ![Everything on the demo fleet: three hosts, their slots, sessions and what they touched](docs/screenshots/zoom-everything-fit.png) | ![Session s2 opened in place: its chat, tool calls and the pending git push](docs/screenshots/zoom-open.png) |
+| *Everything*, no filter: hosts, slots, sessions, artifacts (0.3) | A session opened in place: its chat (0.3) |
+| ![Fleet distance: a session is a dot](docs/screenshots/zoom-fleet.png) | ![Host distance: slots and session pills](docs/screenshots/zoom-hosts.png) |
+| Semantic zoom, *fleet* (12%) | *hosts* (40%) |
+| ![Glance distance: session cards](docs/screenshots/zoom-glance.png) | ![Deep distance: tool output and diffs](docs/screenshots/zoom-deep.png) |
+| *glance* (100%) | *deep* (200%): tool output and diffs |
 | ![The live graph from vpilot 0.4 on one host](docs/screenshots/graph-live-everything.png) | ![vpilot's sessions, one waiting on a permission](docs/screenshots/vpilot-waiting.png) |
-| *Everything*, from vpilot's live graph | *Waiting on me*, from vpilot's socket |
+| *Everything*, from vpilot's live graph on drakkar | *Waiting on me*, from vpilot's socket |
 | ![The Fleet lens on vpilot's sessions](docs/screenshots/vpilot-fleet.png) | ![The By ticket lens on the demo fleet](docs/screenshots/demo-ticket.png) |
 | *Fleet*, from vpilot | *By ticket*, on the demo fleet |
 
@@ -60,7 +71,7 @@ screenshots: the sources are in [`docs/mockups/`](docs/mockups/) (`.dc.html`).
 | Milestone | What | Where |
 |---|---|---|
 | M1 | The whole transcript in the graph: messages, thinking, tool calls with input and output, subagents, todos, usage | id_vpilot 0.5 |
-| M2 | Semantic zoom (five levels) and containment layout: host, slot, session, what it spawned | id_vatlas 0.3 |
+| M2 | Semantic zoom (five levels) and containment layout: host, slot, session, what it spawned (done, see Screenshots) | id_vatlas 0.3 |
 | M3 | The chat in the node: thread, tool rows, diffs, inline permissions, composer with `/` and `@`, interrupt, queue, streaming | id_vatlas 0.4, id_vpilot 0.6 |
 | M4 | Getting around: back and forward, breadcrumbs, ⌘K, saved lenses, selection sets, minimap, notifications | id_vatlas 0.5 |
 | M5 | Branching conversations: fork, edit and retry as graph branches | both |
@@ -82,6 +93,7 @@ nix run github:Industrial/id_vatlas            # vpilot's graph, else its sessio
 nix run github:Industrial/id_vatlas -- --demo  # the demo fleet
 atlas --screenshot now.png --vpilot $XDG_RUNTIME_DIR/vpilot/api.sock
 atlas --screenshot atlas.png --lens fleet      # a PNG, no window, no GPU
+atlas --demo --screenshot s2.png --open agent:s2 --zoom 1   # a session's chat
 atlas --help
 ```
 
