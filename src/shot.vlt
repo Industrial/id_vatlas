@@ -17,6 +17,11 @@ import crate::paint::font_context
 import crate::state::{Atlas, sized}
 import crate::ui::{Shared, Wiring, app}
 
+-- blitz-paint 0.2 counts its layers in process-wide statics: one paint at a
+-- time in this process, screenshots and typing tests alike.
+rust
+  static PAINTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 -- What a screenshot produced: its pixels (RGBA8), its size, and where the
 -- canvas was in it.
 @derive Debug Clone PartialEq
@@ -50,8 +55,7 @@ shot wiring width height = rust
   let mut pixels = Vec::new();
   // blitz-paint 0.2 counts its layers in process-wide statics and resets them
   // per paint: two paints at once (parallel tests) underflow the depth.
-  // One paint at a time.
-  static PAINTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+  // One paint at a time (PAINTING, shared with `typed`).
   let _one = PAINTING.lock().unwrap_or_else(|e| e.into_inner());
   renderer.render_to_vec(
       |scene| blitz_paint::paint_scene(scene, &doc, 1.0, width, height),
@@ -73,6 +77,101 @@ canvas_box doc = rust
   let p = node.absolute_position(0.0, 0.0);
   let size = node.final_layout.size;
   Some((f64::from(p.x), f64::from(p.y), f64::from(size.width), f64::from(size.height)))
+
+-- What typing into the window's document did: the input's value, its box,
+-- and the pictures before and after.
+@derive Debug Clone
+pub data Typed
+  pub value  String
+  -- How wide the input's text is laid out (0: no glyphs, nothing drawn).
+  pub ink    f64
+  pub area   (f64, f64, f64, f64)
+  pub before (Vec u8)
+  pub after  (Vec u8)
+
+-- Type into the first laid-out input with class `css` (or "outer inner":
+-- inside an element of class `outer`) the way the window does:
+-- Blitz's own UI events (a click to focus, then a key press per character,
+-- what winit delivers), the virtual DOM polled so `oninput` runs, then the
+-- window's CPU painter. No window and no GPU.
+pub typed : Wiring -> u32 -> u32 -> &str -> &str -> Result Typed String
+typed wiring width height css text = rust
+  use blitz_traits::events::{BlitzKeyEvent, BlitzMouseButtonEvent, KeyState, MouseEventButton, MouseEventButtons, UiEvent};
+  use blitz_dom::Document as _;
+  use dioxus::html::{Code, Key, Location, Modifiers};
+  let mut vdom = VirtualDom::new(app);
+  vdom.insert_any_root_context(Box::new(wiring.clone()));
+  let mut doc = DioxusDocument::new(
+      vdom,
+      DocumentConfig {
+          viewport: Some(Viewport::new(width, height, 1.0, ColorScheme::Dark)),
+          font_ctx: Some(font_context()),
+          ..Default::default()
+      },
+  );
+  doc.initial_build();
+  doc.resolve(0.0);
+  let paint = |doc: &DioxusDocument| {
+      let mut renderer = crate::cpu::AtlasCpu::with_shared(width, height, Some(wiring.shared.clone()));
+      let mut pixels = Vec::new();
+      let _one = PAINTING.lock().unwrap_or_else(|e| e.into_inner());
+      renderer.render_to_vec(|scene| blitz_paint::paint_scene(scene, doc, 1.0, width, height), &mut pixels);
+      pixels
+  };
+  // `css` is a class, or "ancestor-class class".
+  let (within, own) = css.rsplit_once(' ').unwrap_or(("", css));
+  let has_class = |n: &blitz_dom::Node, c: &str| n.attrs().is_some_and(|attrs| attrs.iter().any(|a| &*a.name.local == "class" && a.value.split_whitespace().any(|v| v == c)));
+  let found = doc.tree().iter().find(|(_, n)| {
+      n.final_layout.size.width > 0.0
+          && n.element_data().is_some_and(|e| &*e.name.local == "input")
+          && has_class(n, own)
+          && (within.is_empty() || std::iter::successors(n.parent, |p| doc.get_node(*p).and_then(|q| q.parent)).any(|p| doc.get_node(p).is_some_and(|q| has_class(q, within))))
+  }).map(|(id, n)| {
+      let p = n.absolute_position(0.0, 0.0);
+      let s = n.final_layout.size;
+      (id, (f64::from(p.x), f64::from(p.y), f64::from(s.width), f64::from(s.height)))
+  });
+  let (id, area) = found.ok_or_else(|| format!("no input .{css} laid out"))?;
+  let before = paint(&doc);
+  let (cx, cy) = ((area.0 + area.2 / 2.0) as f32, (area.1 + area.3 / 2.0) as f32);
+  let mouse = |buttons| BlitzMouseButtonEvent { x: cx, y: cy, button: MouseEventButton::Main, buttons, mods: Modifiers::empty() };
+  doc.handle_ui_event(UiEvent::MouseMove(mouse(MouseEventButtons::None)));
+  doc.handle_ui_event(UiEvent::MouseDown(mouse(MouseEventButtons::Primary)));
+  doc.handle_ui_event(UiEvent::MouseUp(mouse(MouseEventButtons::None)));
+  for c in text.chars() {
+      let s = c.to_string();
+      let key = |state| BlitzKeyEvent {
+          key: Key::Character(s.clone()),
+          code: Code::Unidentified,
+          modifiers: Modifiers::empty(),
+          location: Location::Standard,
+          is_auto_repeating: false,
+          is_composing: false,
+          state,
+          text: Some(winit::keyboard::SmolStr::new(&s)),
+      };
+      doc.handle_ui_event(UiEvent::KeyDown(key(KeyState::Pressed)));
+      doc.handle_ui_event(UiEvent::KeyUp(key(KeyState::Released)));
+      doc.poll(None);
+  }
+  doc.resolve(0.0);
+  let value: (String, f64) = doc
+      .get_node(id)
+      .and_then(|n| n.element_data())
+      .and_then(|e| e.text_input_data())
+      .map(|t| (t.editor.raw_text().to_string(), f64::from(t.editor.try_layout().map(|l| l.width()).unwrap_or(0.0))))
+      .unwrap_or_default();
+  let after = paint(&doc);
+  Ok(Typed { value: value.0, ink: value.1, area, before, after })
+
+-- How many pixels of a box differ between two pictures of one size.
+pub changed_in : &[u8] -> &[u8] -> u32 -> (f64, f64, f64, f64) -> usize
+changed_in a b width area = rust
+  let (x0, y0, w, h) = (area.0.max(0.0) as u32, area.1.max(0.0) as u32, area.2 as u32, area.3 as u32);
+  (y0..y0 + h)
+      .flat_map(|y| (x0..x0 + w).map(move |x| ((y * width + x) * 4) as usize))
+      .filter(|&i| i + 4 <= a.len() && a[i..i + 4] != b[i..i + 4])
+      .count()
 
 -- A shot as a PNG file.
 pub write_png : &Shot -> &str -> Result () String
@@ -165,3 +264,25 @@ test "a headless screenshot of vpilot's sessions shows the host, the sessions an
   centres = card_centres a2
   painted = (centres.iter ().filter (\c -> pixel (&s) ((c.0 + s.canvas.0) as u32) ((c.1 + s.canvas.1) as u32) != bg)).count ()
   assert_eq! \-> painted \-> centres.len ()
+
+test "typing into the jump palette in the window's document fills it and draws the text"
+  base = demo_wiring crate::lens::Lens::Everything None 1000.0 640.0
+  w = Wiring {
+    initial = crate::nav::opened_palette (base.initial.clone ()),
+    ...base
+  }
+  t = (typed w 1320 860 "palette prompt" "push").expect "typed"
+  assert_eq! \-> t.value \-> "push"
+  assert! \-> t.ink > 10.0
+  assert! \-> changed_in (&t.before) (&t.after) 1320 t.area > 20
+
+test "typing into an open chat's composer in the window's document fills it and draws the text"
+  base = demo_wiring crate::lens::Lens::Everything None 1000.0 640.0
+  w = Wiring {
+    initial = crate::state::toggled_open (base.initial.clone ()) ("agent:s2".to_string ()),
+    ...base
+  }
+  t = (typed w 1320 860 "composer" "ship it").expect "typed"
+  assert_eq! \-> t.value \-> "ship it"
+  assert! \-> t.ink > 10.0
+  assert! \-> changed_in (&t.before) (&t.after) 1320 t.area > 20

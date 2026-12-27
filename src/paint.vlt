@@ -10,7 +10,7 @@ import std::sync::Arc
 import anyrender::{Glyph, PaintScene}
 import kurbo::{Affine, BezPath, Circle, Point, RoundedRect, Stroke}
 import parley::{Alignment, AlignmentOptions, FontContext, FontStack, FontWeight, Layout, LayoutContext, PositionedLayoutItem, StyleProperty}
-import parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, SourceCache}
+import parley::fontique::{Blob, Collection, CollectionOptions, FamilyId, FontInfo, FontInfoOverride, SourceCache}
 import peniko::{Color, Fill}
 
 import crate::scene::{Align, Mark, Shape}
@@ -51,13 +51,26 @@ font_context =
     family_name = Some family,
     ...FontInfoOverride::default ()
   }
-  fc.collection.register_fonts (Blob::new $ Arc::new font_bytes) (Some over)
+  sans = fc.collection.register_fonts (Blob::new $ Arc::new font_bytes) (Some over)
   mono_over = FontInfoOverride {
     family_name = Some mono_family,
     ...FontInfoOverride::default ()
   }
-  fc.collection.register_fonts (Blob::new $ Arc::new mono_bytes) (Some mono_over)
+  mono = fc.collection.register_fonts (Blob::new $ Arc::new mono_bytes) (Some mono_over)
+  generics (&mut fc.collection) (&sans) (&mono)
   fc
+
+-- The generic families are ours: there are no system fonts, and Blitz gives a
+-- text input's editor no family of its own (its default is `sans-serif`).
+generics : &mut Collection -> &[(FamilyId, Vec FontInfo)] -> &[(FamilyId, Vec FontInfo)] -> ()
+generics c sans mono = rust
+  use parley::fontique::GenericFamily::{Cursive, Emoji, Fantasy, Monospace, SansSerif, Serif, SystemUi, UiMonospace, UiSansSerif, UiSerif};
+  for g in [SansSerif, Serif, SystemUi, UiSansSerif, UiSerif, Cursive, Fantasy, Emoji] {
+      c.set_generic_families(g, sans.iter().map(|f| f.0));
+  }
+  for g in [Monospace, UiMonospace] {
+      c.set_generic_families(g, mono.iter().map(|f| f.0));
+  }
 
 pub fonts : Fonts
 fonts = Fonts {
