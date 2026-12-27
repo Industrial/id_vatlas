@@ -2774,6 +2774,7 @@ dependencies = [
  "id_effect_authz",
  "id_effect_axum",
  "id_effect_graph",
+ "id_effect_platform",
  "id_effect_rpc",
  "id_effect_tokio",
  "kurbo 0.12.0",

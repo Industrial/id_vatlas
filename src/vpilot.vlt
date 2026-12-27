@@ -14,9 +14,10 @@
 -- The pure half (parsing the list, the facts for a list against the graph,
 -- each request line) is tested; the socket call is one small hatch.
 
+import std::sync::{Arc, Mutex}
 import std::time::Duration
 
-import id_effect::{Effect, HNil, Never, Schedule, Stream, fail, succeed, suspend}
+import id_effect::{Effect, HNil, Never, Schedule, Stream, fail, from_async, succeed, suspend}
 
 import crate::commands::{Answer, AtlasCommands}
 import crate::common::{CommandError, SourceError}
@@ -113,6 +114,19 @@ send_line id text = rust
 pub answer_line : &str -> bool -> String
 answer_line id allow = rust
   serde_json::json!({"op": "answer", "id": id, "allow": allow}).to_string()
+
+pub interrupt_line : &str -> String
+interrupt_line id = rust
+  serde_json::json!({"op": "interrupt", "id": id}).to_string()
+
+-- Claude Code's permission prompt, option 2: allow, and do not ask again.
+pub always_line : &str -> String
+always_line id = rust
+  serde_json::json!({"op": "keys", "id": id, "keys": "2"}).to_string()
+
+pub watch_line : &str -> String
+watch_line id = rust
+  serde_json::json!({"op": "watch", "id": id}).to_string()
 
 pub stop_line : &str -> String
 stop_line id = rust
@@ -334,6 +348,10 @@ instance AtlasSource VpilotSource
   subscribe it _query = subscribed (&it.store)
   as_of : &Self -> i64 -> Effect Graph SourceError HNil
   as_of it t = it.store.as_of t
+  blob : &Self -> String -> Effect String SourceError HNil
+  blob _it hex = fail $ SourceError::Unreachable "vpilot's socket keeps no blob {hex}"
+  partials : &Self -> String -> Stream String SourceError HNil
+  partials it id = partials_of (it.socket.clone ()) id
 
 instance Driver VpilotSource
   drive : &Self -> Effect () Never HNil
@@ -368,11 +386,90 @@ instance AtlasCommands VpilotCommands
   send_prompt : &Self -> String -> String -> Effect () CommandError HNil
   send_prompt it session text = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> send_line (&s) (&text))
   answer_permission : &Self -> String -> Answer -> Effect () CommandError HNil
-  answer_permission it id answer = sent_to (it.socket.clone ()) (session_or (&id)) (move \s -> answer_line (&s) (answer == Answer::AllowOnce))
+  answer_permission it id answer = sent_to (it.socket.clone ()) (session_or (&id)) (move \s -> answer_for (&s) answer)
   stop : &Self -> String -> Effect () CommandError HNil
   stop it session = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> stop_line (&s))
+  interrupt : &Self -> String -> Effect () CommandError HNil
+  interrupt it session = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> interrupt_line (&s))
   start : &Self -> String -> Effect () CommandError HNil
   start it slot = started_in (it.socket.clone ()) slot
+
+-- What a running session's assistant is writing, from vpilot's `watch` on
+-- its socket: each element the latest partial text, "" once the turn's
+-- reply is in (or the session stops running). The stream ends with the
+-- session. Lines are read on the graph runtime's blocking pool, one step at
+-- a time (`Stream::unfold_effect`).
+pub partials_of : String -> String -> Stream String SourceError HNil
+partials_of socket id = rust
+  Stream::unfold_effect(None::<WatchReader>, move |st| next_partial(socket.clone(), id.clone(), st))
+
+-- A session's `watch` connection.
+type WatchReader = Arc (Mutex (std::io::BufReader std::os::unix::net::UnixStream))
+
+-- The next partial-text event (connecting on the first step).
+next_partial : String -> String -> Option WatchReader -> Effect (Option (String, Option WatchReader)) SourceError HNil
+next_partial socket id st = rust
+  from_async(move || async move {
+      let handle = crate::graph::tokio_runtime().handle();
+      handle
+          .spawn_blocking(move || read_partial(&socket, &id, st))
+          .await
+          .map_err(|e| SourceError::Unreachable(format!("{e}")))?
+  })
+
+-- Blocking: lines until a partial, a reply, or the end.
+read_partial : &str -> &str -> Option WatchReader -> Result (Option (String, Option WatchReader)) SourceError
+read_partial socket id st = rust
+  use std::io::{BufRead, Write};
+  let reader = match st {
+      Some(r) => r,
+      None => {
+          let mut stream = std::os::unix::net::UnixStream::connect(socket)
+              .map_err(|e| SourceError::Unreachable(format!("{socket}: {e}")))?;
+          stream
+              .write_all(format!("{}\n", watch_line(id)).as_bytes())
+              .map_err(|e| SourceError::Unreachable(format!("{socket}: {e}")))?;
+          Arc::new(Mutex::new(std::io::BufReader::new(stream)))
+      }
+  };
+  let mut line = String::new();
+  loop {
+      line.clear();
+      let n = {
+          let mut r = reader.lock().map_err(|_| SourceError::Malformed("watch lock".to_string()))?;
+          r.read_line(&mut line).map_err(|e| SourceError::Unreachable(format!("{socket}: {e}")))?
+      };
+      if n == 0 {
+          return Ok(None);
+      }
+      if let Some(text) = partial_in(&line) {
+          return Ok(Some((text, Some(reader))));
+      }
+      if line.contains("\"event\":\"end\"") {
+          return Ok(None);
+      }
+  }
+
+-- What one `watch` line says about partial text: its text for a `partial`,
+-- "" for a `reply` or a state other than running; nothing otherwise.
+pub partial_in : &str -> Option String
+partial_in line = rust
+  let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+  match v.get("event").and_then(|e| e.as_str()) {
+      Some("partial") => v.get("text").and_then(|t| t.as_str()).map(|t| t.to_string()),
+      Some("reply") => Some(String::new()),
+      Some("state") => {
+          let st = v.get("state").and_then(|s| s.as_str()).unwrap_or("");
+          if st == "running" { None } else { Some(String::new()) }
+      }
+      _ => None,
+  }
+
+-- The request line for an answer.
+answer_for : &str -> Answer -> String
+answer_for s answer =
+  | answer == Answer::AllowAlways = always_line s
+  | _                             = answer_line s (answer == Answer::AllowOnce)
 
 started_in : String -> String -> Effect () CommandError HNil
 started_in socket slot =
@@ -466,3 +563,11 @@ test "commands are vpilot's request lines, to the right session"
 test "a command to a socket nobody listens on is Offline"
   exit = id_effect::testing::run_test $ called ("/nonexistent/atlas-test.sock".to_string ()) (stop_line "v1")
   assert! \-> matches!(exit.into_result (), Err(id_effect::Cause::Fail(CommandError::Offline(_))))
+
+test "watch lines: a partial's text, a reply or a stop clears it, the rest says nothing"
+  assert_eq! \-> partial_in "{{\"event\":\"partial\",\"session\":\"v1\",\"at_ms\":1,\"text\":\"Looking\"}}" \-> Some ("Looking".to_string ())
+  assert_eq! \-> partial_in "{{\"event\":\"reply\",\"session\":\"v1\",\"at_ms\":2,\"text\":\"Done\"}}" \-> Some (String::new ())
+  assert_eq! \-> partial_in "{{\"event\":\"state\",\"session\":\"v1\",\"at_ms\":3,\"state\":\"idle\"}}" \-> Some (String::new ())
+  assert_eq! \-> partial_in "{{\"event\":\"state\",\"session\":\"v1\",\"at_ms\":3,\"state\":\"running\"}}" \-> None
+  assert_eq! \-> partial_in "{{\"event\":\"hook\",\"session\":\"v1\",\"at_ms\":4}}" \-> None
+  assert_eq! \-> partial_in "not json" \-> None

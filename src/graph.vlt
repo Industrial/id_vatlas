@@ -313,6 +313,8 @@ pub data GraphSource
   pub endpoint   String
   pub token      String
   pub token_file (Option String)
+  -- vpilot's socket, for what is not in the graph (partial text).
+  pub socket     String
   pub store      Scripted
   pub cursor     (Arc (Mutex (Option u64)))
   pub stmts      (Arc (Mutex (BTreeSet Stmt)))
@@ -322,6 +324,7 @@ graph_source endpoint token = GraphSource {
   endpoint,
   token,
   token_file = None,
+  socket = String::new (),
   store = scripted_with $ Vec::new (),
   cursor = Arc::new $ Mutex::new None,
   stmts = Arc::new $ Mutex::new $ BTreeSet::new (),
@@ -352,7 +355,7 @@ stored s set cursor = rust
   }
 
 -- The tokio runtime the RPC client runs on.
-tokio_runtime : &'static TokioRuntime
+pub tokio_runtime : &'static TokioRuntime
 tokio_runtime = rust
   static RT: std::sync::OnceLock<TokioRuntime> = std::sync::OnceLock::new();
   RT.get_or_init(|| TokioRuntime::new_multi_thread().expect("a tokio runtime for the graph client"))
@@ -446,6 +449,42 @@ graph_at s t = rust
       .map(move |()| graph_of_rows(&rows.lock().map(|r| r.clone()).unwrap_or_default(), t))
       .map_err(SourceError::Unreachable)
 
+-- vpilot serves long texts beside the graph, on the graph's own address:
+-- `http://HOST:PORT/blobs/HEX`, to the same bearer.
+pub blob_url : &str -> &str -> String
+blob_url endpoint hex =
+  base = ((endpoint.replacen "ws://" "http://" 1).replacen "wss://" "https://" 1)
+  root = (base.strip_suffix "/rpc/ws").unwrap_or (&base)
+  "{root}/blobs/{hex}"
+
+-- One GET of a blob through id_effect_platform's HttpClient, on the graph
+-- runtime (vpilot listens on loopback: the SSRF policy lets loopback in).
+pub fetched_blob : String -> String -> Effect String SourceError HNil
+fetched_blob url token = rust
+  use id_effect_platform::http::{HttpClient as _, HttpClientConfig, HttpRequest, IpCidr, ReqwestHttpClient};
+  from_async(move || async move {
+      let handle = tokio_runtime().handle();
+      handle
+          .spawn(async move {
+              let loopback = [
+                  IpCidr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 8),
+                  IpCidr::new(std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), 128),
+              ];
+              let config = HttpClientConfig::default().allow_cidrs(loopback.into_iter().flatten());
+              let client = ReqwestHttpClient::from_config(&config);
+              let mut req = HttpRequest::get(url.clone());
+              req.headers.push(("authorization".to_string(), format!("Bearer {token}")));
+              let run = TokioRuntime::from_handle(tokio::runtime::Handle::current());
+              match run.run(client.execute(req)).await {
+                  Exit::Success(r) if r.status == 200 => Ok(String::from_utf8_lossy(&r.body).into_owned()),
+                  Exit::Success(r) => Err(SourceError::Unreachable(format!("{url}: HTTP {}", r.status))),
+                  Exit::Failure(cause) => Err(SourceError::Unreachable(format!("{url}: {cause:?}"))),
+              }
+          })
+          .await
+          .map_err(|e| SourceError::Unreachable(format!("{e}")))?
+  })
+
 instance AtlasSource GraphSource
   name : &Self -> String
   name it = "graph {it.endpoint}"
@@ -453,6 +492,10 @@ instance AtlasSource GraphSource
   subscribe it _query = subscribed (&it.store)
   as_of : &Self -> i64 -> Effect Graph SourceError HNil
   as_of it t = graph_at (it.clone ()) t
+  blob : &Self -> String -> Effect String SourceError HNil
+  blob it hex = fetched_blob (blob_url (&it.endpoint) (&hex)) (token_now it)
+  partials : &Self -> String -> Stream String SourceError HNil
+  partials it id = crate::vpilot::partials_of (it.socket.clone ()) id
 
 instance Driver GraphSource
   drive : &Self -> Effect () Never HNil
@@ -504,6 +547,8 @@ instance crate::commands::AtlasCommands GraphCommands
   answer_permission it id answer = through (target_or (&it.source) (&id)) (move \t -> it.vpilot.answer_permission t answer)
   stop : &Self -> String -> Effect () crate::common::CommandError HNil
   stop it session = through (target_or (&it.source) (&session)) (move \t -> it.vpilot.stop t)
+  interrupt : &Self -> String -> Effect () crate::common::CommandError HNil
+  interrupt it session = through (target_or (&it.source) (&session)) (move \t -> it.vpilot.interrupt t)
   start : &Self -> String -> Effect () crate::common::CommandError HNil
   start it slot = through (target_or (&it.source) (&slot)) (move \t -> it.vpilot.start t)
 
@@ -827,3 +872,7 @@ test "a headless screenshot of a live Graph service"
   assert! \-> crate::shot::colours_in (&shot) 1010 50 1310 400 > 8
   out = std::env::temp_dir ().join "atlas-graph-test.png"
   (crate::shot::write_png (&shot) (&out.to_string_lossy ())).expect "png"
+
+test "a blob is fetched beside the graph, on its address"
+  assert_eq! \-> blob_url "ws://127.0.0.1:7817/rpc/ws" "ab12" \-> "http://127.0.0.1:7817/blobs/ab12"
+  assert_eq! \-> blob_url "wss://h:1/rpc/ws" "ff" \-> "https://h:1/blobs/ff"
