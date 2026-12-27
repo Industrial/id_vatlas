@@ -51,6 +51,11 @@ shot wiring width height = rust
   let mut f = fonts();
   let mut renderer = VelloCpuImageRenderer::new(width, height);
   let mut pixels = Vec::new();
+  // blitz-paint 0.2 counts its layers in process-wide statics and resets them
+  // per paint: two paints at once (parallel tests) underflow the depth.
+  // One paint at a time.
+  static PAINTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+  let _one = PAINTING.lock().unwrap_or_else(|e| e.into_inner());
   renderer.render_to_vec(
       |scene| {
           blitz_paint::paint_scene(scene, &doc, 1.0, width, height);

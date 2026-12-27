@@ -24,6 +24,8 @@ M2 of the "chat inside the graph" design (#10).
   vpilot's socket, then the demo), and names vpilot's socket as its
   commands. `--open ID` and `--zoom Z` frame a screenshot.
 - The demo fleet is the mockups' afternoon on drakkar, muninn and mimir.
+- Headless screenshots paint one at a time: blitz-paint 0.2 keeps its layer
+  counts in process-wide statics, and two paints at once underflowed them.
 
 
 ## 0.2.0
