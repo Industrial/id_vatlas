@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0
+
+M5 of the "chat inside the graph" design (#26, #29): branching
+conversations, on vpilot 0.7.
+
+- Under every prompt in an open chat: fork · retry · edit. A live session
+  also offers Fork in the inspector. They are vpilot's `fork`, `retry` and
+  `edit`, the turn named by its prompt's transcript uuid. Edit sends the
+  composer's text instead (refused while the composer is empty).
+- A branch (`forked_from` a turn or session, `resumed_from` a session) sits
+  beside the session it came from, right of its chips, at its height.
+  `retries` and `edits` join the redone turn's session; a `forked_from`
+  curve is left out where one of those joins the same cards.
+- The scripted vpilot forks, retries and edits like vpilot 0.7, and the demo
+  fleet has a fork.
+
 ## 0.5.0
 
 M4 of the "chat inside the graph" design (#18): getting around.
