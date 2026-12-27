@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.0
+
+M4 of the "chat inside the graph" design (#18): getting around.
+
+- Back and forward (◀ ▶ in the header) walk the places you went;
+  breadcrumbs run from the host down to the selection.
+- ⌘K (or Ctrl+K) opens the jump palette. It searches every session,
+  message, turn, thought and tool result, and Enter flies to the first hit.
+  `--search TEXT` opens it in a screenshot.
+- Saved lenses are Datalog rules (`Name = show(X) :- kind(X, "Agent").`),
+  kept in `~/.config/atlas/lenses`. Type one in the left pane and Save it.
+- Shift-click marks nodes. A marked set offers batch Allow, Deny, Stop and
+  Send. `--mark ID` marks one in a screenshot.
+- The minimap: click it to centre the camera there.
+- A desktop notification when something newly needs you.
+- Typed text is drawn (#24). Text inputs ask for `sans-serif`, which our font
+  collection (no system fonts) did not map, so typed prompts, the palette's
+  query and the lens draft were invisible. The generic families are now
+  Atlas Sans and Atlas Mono. Tests type into the window's document through
+  Blitz's own events.
+
 ## 0.4.0
 
 M3 of the "chat inside the graph" design (#11), on vpilot 0.6.2.
