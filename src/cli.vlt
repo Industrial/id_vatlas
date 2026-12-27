@@ -13,10 +13,12 @@ usage:
   atlas --help
 
 options:
-  --lens all|waiting|fleet|ticket    the lens to open with (default: all, no filter)
+  --lens all|waiting|fleet|ticket|NAME  the lens to open with (default: all, no filter; NAME: a saved lens)
   --select ID                        a node to select (screenshot)
   --size WxH                         the screenshot's size (default 1400x900)
   --open ID                          open a session in place, its chat (a node id or vpilot's session id; screenshot; repeatable)
+  --search TEXT                      the jump palette open on TEXT (screenshot)
+  --mark ID                          mark a node (screenshot; repeatable)
   --zoom Z                           the zoom, 0.05 to 4 (screenshot; on the opened or selected node)
   --graph ENDPOINT                   an id_effect_graph Graph service (default ws://127.0.0.1:7817/rpc/ws)
   --graph-token FILE                 its bearer token (default $XDG_RUNTIME_DIR/vpilot/graph.token)
@@ -42,6 +44,11 @@ pub data Options
   pub open       (Vec String)
   -- The window on the GPU (wgpu) instead of the CPU.
   pub gpu        bool
+  -- A saved lens's name (`--lens NAME`), chosen once the lenses are read.
+  pub lens_name  (Option String)
+  -- The jump palette open with a query, and nodes marked (screenshots).
+  pub search     (Option String)
+  pub mark       (Vec String)
 
 @derive Debug Clone PartialEq
 pub data Command
@@ -62,6 +69,9 @@ defaults = Options {
   zoom = None,
   open = Vec::new (),
   gpu = false,
+  lens_name = None,
+  search = None,
+  mark = Vec::new (),
 }
 
 pub lens_named : &str -> Result Lens String
@@ -108,8 +118,12 @@ parsed args o =
       screenshot = Some v,
       ...o
     })
-    | flag == "--lens"       = parsed rest (Options {
+    | flag == "--lens" && (lens_named (&v)).is_ok () = parsed rest (Options {
       lens = (lens_named (&v))?,
+      ...o
+    })
+    | flag == "--lens"       = parsed rest (Options {
+      lens_name = Some v,
       ...o
     })
     | flag == "--select"     = parsed rest (Options {
@@ -128,6 +142,17 @@ parsed args o =
       more.push (v)
       parsed rest (Options {
         open = more,
+        ...o
+      })
+    | flag == "--search"     = parsed rest (Options {
+      search = Some v,
+      ...o
+    })
+    | flag == "--mark"       =
+      mut marks = o.mark.clone ()
+      marks.push (v)
+      parsed rest (Options {
+        mark = marks,
         ...o
       })
     | flag == "--zoom"       =
@@ -174,7 +199,10 @@ test "a screenshot with a lens, a selection and a size"
   assert_eq! \-> got \-> Ok (Command::Run want)
 
 test "bad options are refused with a reason"
-  assert! \-> (parse_args (&args (&["--lens", "nope"]))).is_err ()
+  assert! \-> (parse_args (&args (&["--lens", "nope"]))).is_ok_and (\c -> c == Command::Run (Options {
+    lens_name = Some ("nope".to_string ()),
+    ...defaults ()
+  }))
   assert! \-> (parse_args (&args (&["--size", "10x10"]))).is_err ()
   assert! \-> (parse_args (&args (&["--frobnicate", "1"]))).is_err ()
   assert! \-> (parse_args (&args (&["--screenshot"]))).is_err ()

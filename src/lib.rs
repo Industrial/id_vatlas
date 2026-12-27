@@ -22,7 +22,9 @@
     clippy::single_match,
     clippy::too_many_arguments,
     clippy::unnecessary_cast,
-    clippy::unnecessary_to_owned
+    clippy::unnecessary_to_owned,
+    // `Command::Run` carries the parsed options once, at start.
+    clippy::large_enum_variant
 )]
 
 macro_rules! voltaic {
@@ -44,10 +46,12 @@ voltaic!(source);
 voltaic!(commands);
 voltaic!(vpilot);
 voltaic!(graph);
+voltaic!(query);
 voltaic!(chat);
 voltaic!(scene);
 voltaic!(paint);
 voltaic!(state);
+voltaic!(nav);
 voltaic!(ui);
 voltaic!(canvas);
 voltaic!(shot);

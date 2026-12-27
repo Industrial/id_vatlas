@@ -21,6 +21,8 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/view.vlt` | The camera (pan, zoom, fit, centre on a box) and hit-testing (innermost box) |
 | `src/actions.vlt` | Which actions a node offers |
 | `src/chat.vlt` | An open session's chat beside the graph (blobs, partial text, folds, scroll), markdown blocks, the meter, the composer's suggestions and mentions |
+| `src/nav.vlt` | Getting around: history, breadcrumbs, the jump palette's search, marked sets and their batch actions, the minimap, what to notify, saved lenses |
+| `src/query.vlt` | Saved lenses as Datalog: parsing, the graph's facts, rules run in order, the lens file |
 | `src/scene.vlt` | The display list: graph + layout + camera → `Mark`s at five levels of detail (fleet, hosts, glance, open, deep), culled to the screen; the palette |
 | `src/paint.vlt` | Marks → any anyrender scene (GPU or CPU); text with parley and the embedded font |
 | `src/state.vlt` | The app state and every transition (select, drag, rewind, receive …) |
@@ -62,7 +64,9 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
 - Verbatim Rust (`= rust` bodies) is allowed only where Voltaic cannot say it,
   and stays thin glue:
   - `src/ui.vlt`: `rsx!` markup, Dioxus hooks and event handlers, spawning
-    the source's stream on id_effect's runtime (Dioxus owns the event loop).
+    the source's stream on id_effect's runtime (Dioxus owns the event loop). Also
+    the clipboard (arboard), desktop notifications (notify-rust, on the graph
+    runtime's blocking pool) and appending to the lens file.
   - `src/canvas.vlt`: the `CustomPaintSource` impl and wgpu texture plumbing
     (and `ATLAS_CAPTURE`, which writes the first GPU frame as a PNG).
   - `src/cpu.vlt`: the CPU image renderer and its painter (anyrender traits).

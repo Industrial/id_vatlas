@@ -22,6 +22,21 @@ rewind it, and lets you answer what is waiting for you.
 - **Inspector** (right): the selected node's properties and edges, and its
   actions: *Allow once* / *Deny* a permission request, *Send prompt* / *Stop*
   a session, *Start session* in an idle slot, *Expand neighbours*.
+- **Getting around**: ◀ ▶ (Alt+← →) walk back and forward through where you
+  were; the breadcrumbs (host › slot › session) fly up; ⌘K / Ctrl+K jumps to
+  any node or message by its words, its session opened; shift-click marks
+  nodes and the right pane sends, answers or stops them together; the minimap
+  (bottom right) moves the camera; a desktop notification for anything that
+  newly needs you flies there when clicked.
+- **Saved lenses**: Datalog over the graph's facts (`kind(N, K)`,
+  `prop(N, P, V)`, `edge(A, P, B)`); a lens shows its `show(X)`. One per line
+  of `$XDG_CONFIG_HOME/atlas/lenses` (or `~/.config/atlas/lenses`), or typed
+  into the box under the lenses as `Name = rules` and saved there; `--lens
+  NAME` opens with one:
+
+  ```
+  Sessions and their files = show(S) :- kind(S, "Agent"). show(F) :- kind(F, "File").
+  ```
 - **Timeline** (bottom): click anywhere on it to see the graph as it was then;
   live facts keep arriving underneath, *Live* returns.
 
@@ -42,6 +57,10 @@ Rendered headlessly by `atlas --screenshot`, from the real program.
 | *Everything*, no filter: hosts, slots, sessions, artifacts (0.3) | A session opened in place: its chat (0.3) |
 | ![A vpilot 0.5.1 session opened: its markdown reply with a python block and Copy, a Bash row, the turn's late reply, the context meter](docs/screenshots/chat-live.png) | ![A vpilot 0.5.1 session waiting on a Bash permission with a prompt queued behind it](docs/screenshots/chat-live-waiting.png) |
 | The chat in the node, from vpilot 0.5.1's graph: markdown, code in JetBrains Mono with Copy, tool rows, the meter (0.4) | A request inline (Allow once · Always allow · Deny) and a queued prompt (0.4) |
+| ![The jump palette over a real vpilot 0.5.1 VM session: every message, turn and tool result matching "version"](docs/screenshots/jump-live.png) | ![Three nodes marked, the batch commands they offer, breadcrumbs and the minimap](docs/screenshots/marked.png) |
+| ⌘K jump over every message, from drakkar's live graph; breadcrumbs and ◀ ▶ in the header (0.5) | A marked set (shift-click): batch Allow · Deny · Stop · Send; the minimap (0.5) |
+| ![A saved Datalog lens: sessions and their files](docs/screenshots/lens-saved.png) | ![A finished VM session on drakkar opened by its vpilot id](docs/screenshots/vm-session-live.png) |
+| A saved lens (Datalog, `~/.config/atlas/lenses`) (0.5) | `--open v…` with a vpilot session id: a finished VM turn's messages (0.4) |
 | ![Fleet distance: a session is a dot](docs/screenshots/zoom-fleet.png) | ![Host distance: slots and session pills](docs/screenshots/zoom-hosts.png) |
 | Semantic zoom, *fleet* (12%) | *hosts* (40%) |
 | ![Glance distance: session cards](docs/screenshots/zoom-glance.png) | ![Deep distance: tool output and diffs](docs/screenshots/zoom-deep.png) |
@@ -75,7 +94,7 @@ screenshots: the sources are in [`docs/mockups/`](docs/mockups/) (`.dc.html`).
 | M1 | The whole transcript in the graph: messages, thinking, tool calls with input and output, subagents, todos, usage | id_vpilot 0.5 |
 | M2 | Semantic zoom (five levels) and containment layout: host, slot, session, what it spawned (done, see Screenshots) | id_vatlas 0.3 |
 | M3 | The chat in the node: thread, tool rows, diffs, inline permissions, composer with `/` and `@`, interrupt, queue, streaming (done, see Screenshots and [decision 0001](docs/decisions/0001-chat-rendering.md)) | id_vatlas 0.4, id_vpilot 0.5 |
-| M4 | Getting around: back and forward, breadcrumbs, ⌘K, saved lenses, selection sets, minimap, notifications | id_vatlas 0.5 |
+| M4 | Getting around: back and forward, breadcrumbs, ⌘K, saved lenses, selection sets, minimap, notifications (done, see Screenshots) | id_vatlas 0.5 |
 | M5 | Branching conversations: fork, edit and retry as graph branches | both |
 | M6 | The whole fleet over the mesh: one Atlas sees and steers every host | fleet epic |
 

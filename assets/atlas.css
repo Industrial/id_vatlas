@@ -67,3 +67,11 @@ body { color: #e2eaf1; font-family: "Atlas Sans", Inter, "Inter Variable", sans-
 .dot { width: 8px; height: 8px; border-radius: 4px; background: #6fd39b; }
 .dot.past { background: #f0ab52; }
 .level { color: #8bd3e2; font-weight: 600; font-size: 12px; padding: 0 10px; align-self: center; }
+.btn.off { opacity: 0.4; }
+.crumb.step { color: #93a3b4; font-size: 12.5px; cursor: pointer; }
+.palette { position: absolute; left: 155px; top: 24px; width: 560px; background: #142029; border: 1px solid #2b3a48; border-radius: 10px; padding: 10px; z-index: 10; display: flex; flex-direction: column; gap: 4px; }
+.palette .hit { display: flex; gap: 8px; align-items: baseline; padding: 5px 8px; border-radius: 6px; font-size: 12.5px; color: #e6edf3; cursor: pointer; }
+.palette .hit:hover { background: #1b2a36; }
+.palette .hit .k { color: #8b9bab; font-size: 11px; min-width: 70px; }
+.palette .hit .snip { color: #93a3b4; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: 1; }
+.palette .count { color: #8b9bab; font-size: 11px; padding: 2px 8px; }

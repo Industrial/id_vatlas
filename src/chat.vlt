@@ -23,6 +23,8 @@ pub data Chat
   pub unfolded (BTreeSet String)
   -- How far each thread is scrolled up from its latest line, in world px.
   pub scroll   (BTreeMap String f64)
+  -- The nodes the person marked, to act on together.
+  pub marked   (BTreeSet String)
 
 -- A text statement: `pred`, else the blob `pred_ref` names ("…" until it is
 -- in); none when the node has neither.
