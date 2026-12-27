@@ -34,6 +34,8 @@ pub class AtlasCommands
   name : &Self -> String
   send_prompt : &Self -> String -> String -> Effect () CommandError HNil
   answer_permission : &Self -> String -> Answer -> Effect () CommandError HNil
+  -- No, and Claude is told why (vpilot 0.6: the turn goes on).
+  deny_because : &Self -> String -> String -> Effect () CommandError HNil
   stop : &Self -> String -> Effect () CommandError HNil
   -- Esc: the session's running turn ends.
   interrupt : &Self -> String -> Effect () CommandError HNil
@@ -50,6 +52,7 @@ pub perform : CommandsTool -> &Node -> Action -> String -> Effect () CommandErro
 perform c n a text =
   | a == Action::Allow = c.0.answer_permission (n.id.clone ()) AllowOnce
   | a == Action::AllowAlways = c.0.answer_permission (n.id.clone ()) AllowAlways
+  | a == Action::Deny && !text.trim ().is_empty () = c.0.deny_because (n.id.clone ()) (text.trim ().to_string ())
   | a == Action::Deny  = c.0.answer_permission (n.id.clone ()) Refuse
   | a == Action::Start = c.0.start (n.id.clone ())
   | _                  = to_session c (session_of n) a text (n.id.clone ())
@@ -165,6 +168,8 @@ name (it ScriptedCommands) = "scripted vpilot".to_string ()
 send_prompt (it ScriptedCommands) session text = applied (&it.source) (move \g -> prompted (&g) (&session) (&text))
 
 answer_permission (it ScriptedCommands) id answer = applied (&it.source) (move \g -> answered (&g) (&id) answer)
+
+deny_because (it ScriptedCommands) id _why = applied (&it.source) (move \g -> answered (&g) (&id) Refuse)
 
 stop (it ScriptedCommands) session = applied (&it.source) (move \g -> stopped (&g) (&session))
 
