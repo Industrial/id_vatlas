@@ -10,7 +10,8 @@
 -- own cursor, so whatever order appends race in, every subscriber sees the
 -- log's order. `play` feeds it the demo's live script on the executor's clock.
 --
--- The id_effect_graph implementation (its RPC `GraphService`: transact,
+-- vpilot's sessions are `VpilotSource` (src/vpilot.vlt), a poller over a
+-- `Scripted` log. The id_effect_graph implementation (its RPC `GraphService`: transact,
 -- query, watch with resume-by-cursor) is the same three calls; it lands when
 -- that crate does (ADR 0022, target id_effect 0.14).
 
@@ -104,7 +105,7 @@ next_batch log wake from = effect!
   Some((batch, next))
 
 -- Subscribe: register a wake-up queue, then read the log from the start.
-subscribed : &Scripted -> Stream (Vec Delta) SourceError HNil
+pub subscribed : &Scripted -> Stream (Vec Delta) SourceError HNil
 subscribed s =
   wake = Queue::unbounded ()
   registered (&s.subscribers) (wake.clone ())

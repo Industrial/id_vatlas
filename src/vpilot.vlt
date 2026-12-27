@@ -1,0 +1,468 @@
+-- vpilot as Atlas's source and commands: its local API (Industrial/id_vpilot
+-- v0.3, newline-delimited JSON on `$XDG_RUNTIME_DIR/vpilot/api.sock`, one
+-- request per connection).
+--
+--   VpilotSource    polls `list` once a second and turns what changed into
+--                   facts in its own log (a `Scripted` store, which answers
+--                   subscribe and as_of): the host, each session (an Agent),
+--                   its worktree, its slot (vm backend), a waiting permission
+--                   request. Slots stay once seen, idle when their session
+--                   ends, so Start has something to start in.
+--   VpilotCommands  send, answer, stop and start on the same socket. A
+--                   command's effect comes back only through the next poll.
+--
+-- The pure half (parsing the list, the facts for a list against the graph,
+-- each request line) is tested; the socket call is one small hatch.
+
+import std::time::Duration
+
+import id_effect::{Effect, HNil, Never, Schedule, Stream, fail, succeed, suspend}
+
+import crate::commands::{Answer, AtlasCommands}
+import crate::common::{CommandError, SourceError}
+import crate::model::{Change, Delta, Edge, Graph, Kind, Node, apply_all, empty}
+import crate::source::{AtlasSource, Driver, Scripted, append, log_of, scripted_with, subscribed}
+
+-- One session, as `list` reports it.
+@derive Debug Clone PartialEq
+pub data Session
+  pub id         String
+  pub dir        String
+  pub backend    String
+  pub branch     (Option String)
+  pub slot       (Option u64)
+  pub state      String
+  pub permission (Option String)
+
+-- The default socket: `$XDG_RUNTIME_DIR/vpilot/api.sock`.
+pub default_socket : Option String
+default_socket = ((std::env::var "XDG_RUNTIME_DIR").ok ()).map (\d -> "{d}/vpilot/api.sock")
+
+-- This machine's name, for the host node.
+pub host_name : String
+host_name = ((std::fs::read_to_string "/proc/sys/kernel/hostname").map (\s -> s.trim ().to_string ())).unwrap_or ("localhost".to_string ())
+
+-- Milliseconds since the epoch: the valid time of what a poll saw (`list`
+-- carries no times).
+pub now_ms : i64
+now_ms = rust
+  std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+      .unwrap_or(0)
+
+-- One request line, one response line.
+pub request : &str -> &str -> Result String String
+request socket line = rust
+  use std::io::{BufRead, Write};
+  let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(|e| format!("{socket}: {e}"))?;
+  stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
+  stream.set_write_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
+  stream.write_all(format!("{line}\n").as_bytes()).map_err(|e| format!("{socket}: {e}"))?;
+  let mut reply = String::new();
+  std::io::BufReader::new(stream).read_line(&mut reply).map_err(|e| format!("{socket}: {e}"))?;
+  if reply.trim().is_empty() {
+      return Err(format!("{socket}: no reply"));
+  }
+  Ok(reply.trim().to_string())
+
+-- `{"ok":true,…}` is the reply; `{"ok":false,"error":E}` is E.
+pub refusal : &str -> Option String
+refusal reply = rust
+  match serde_json::from_str::<serde_json::Value>(reply) {
+      Ok(v) if v.get("ok").and_then(|o| o.as_bool()) == Some(true) => None,
+      Ok(v) => Some(v.get("error").and_then(|e| e.as_str()).unwrap_or("refused").to_string()),
+      Err(e) => Some(format!("not JSON: {e}")),
+  }
+
+-- The sessions of a `list` reply.
+pub sessions_of : &str -> Result (Vec Session) String
+sessions_of reply = rust
+  let v: serde_json::Value = serde_json::from_str(reply).map_err(|e| format!("list: not JSON: {e}"))?;
+  if let Some(why) = refusal(reply) {
+      return Err(format!("list: {why}"));
+  }
+  let text = |s: &serde_json::Value, k: &str| s.get(k).and_then(|x| x.as_str()).map(|x| x.to_string());
+  let sessions = v.get("sessions").and_then(|s| s.as_array()).ok_or("list: no sessions")?;
+  Ok(sessions
+      .iter()
+      .map(|s| Session {
+          id: text(s, "id").unwrap_or_default(),
+          dir: text(s, "dir").unwrap_or_default(),
+          backend: text(s, "backend").unwrap_or_else(|| "host".to_string()),
+          branch: text(s, "branch"),
+          slot: s.get("slot").and_then(|x| x.as_u64()),
+          state: text(s, "state").unwrap_or_default(),
+          permission: match s.get("permission") {
+              None | Some(serde_json::Value::Null) => None,
+              Some(serde_json::Value::String(p)) => Some(p.clone()),
+              Some(other) => Some(other.to_string()),
+          },
+      })
+      .filter(|s| !s.id.is_empty())
+      .collect())
+
+-- Request lines.
+pub list_line : String
+list_line = "{{\"op\":\"list\"}}".to_string ()
+
+pub send_line : &str -> &str -> String
+send_line id text = rust
+  serde_json::json!({"op": "send", "id": id, "text": text}).to_string()
+
+pub answer_line : &str -> bool -> String
+answer_line id allow = rust
+  serde_json::json!({"op": "answer", "id": id, "allow": allow}).to_string()
+
+pub stop_line : &str -> String
+stop_line id = rust
+  serde_json::json!({"op": "stop", "id": id}).to_string()
+
+pub start_line : u64 -> &str -> String
+start_line slot branch = rust
+  serde_json::json!({"op": "start", "slot": slot, "branch": branch}).to_string()
+
+-- A session id's serial (`v1798…-3` → `3`), for its label; the inspector
+-- shows the whole id.
+serial_of : &str -> String
+serial_of id = (((id.rsplit '-').next ()).unwrap_or id).to_string ()
+
+-- Node ids: what Atlas calls vpilot's things.
+pub agent_id : &str -> String
+agent_id sid = "agent:{sid}"
+
+pub perm_id : &str -> String
+perm_id sid = "perm:{sid}"
+
+pub slot_id : &str -> u64 -> String
+slot_id host n = "slot:{host}/agent-{n}"
+
+-- vpilot's session id from a node id (`agent:ID`, `perm:ID`).
+pub session_in : &str -> Option String
+session_in id =
+  | id.starts_with "agent:" = Some $ id["agent:".len ()..id.len ()].to_string ()
+  | id.starts_with "perm:"  = Some $ id["perm:".len ()..id.len ()].to_string ()
+  | _                       = None
+
+-- The slot number from a slot node id (`slot:HOST/agent-N`).
+pub slot_in : &str -> Option u64
+slot_in id = ((id.rsplit "agent-").next ()).and_then (\n -> n.parse ().ok ())
+
+-- Atlas's state for vpilot's: a session that waits for a prompt, a
+-- permission answer or a dialog is waiting on you.
+pub agent_state : &str -> &'static str
+agent_state s =
+  | s == "running"                                   = "running"
+  | s == "idle" || s == "awaiting-permission" || s.starts_with "dialog" = "waiting"
+  | s == "stopped"                                   = "stopped"
+  | _                                                = "starting"
+
+waits_for : &str -> &'static str
+waits_for s =
+  | s == "idle"                = "a prompt"
+  | s == "awaiting-permission" = "a permission answer"
+  | s.starts_with "dialog"     = "a dialog (vpilot screen, vpilot keys)"
+  | _                          = ""
+
+basename : &str -> String
+basename p = ((((p.trim_end_matches '/').rsplit '/').next ()).unwrap_or p).to_string ()
+
+short : &str -> String
+short s =
+  head = ((s.chars ()).take 29).collect () : String
+  | s.chars ().count () > 30 = "{head}…"
+  | _                        = s.to_string ()
+
+props : &[(&str, String)] -> Vec (String, String)
+props ps = ((ps.iter ().filter (\p -> !p.1.is_empty ())).map (\p -> (p.0.to_string (), p.1.clone ()))).collect ()
+
+node : String -> Kind -> String -> Vec (String, String) -> Node
+node id kind label ps = Node {
+  id,
+  kind,
+  label,
+  props = ps,
+  since = 0,
+}
+
+edge : &str -> &str -> &str -> Edge
+edge from to pred = Edge {
+  id = "e:{from}|{pred}|{to}",
+  from = from.to_string (),
+  to = to.to_string (),
+  pred = pred.to_string (),
+  props = Vec::new (),
+  since = 0,
+}
+
+-- What one session contributes: its nodes and edges.
+session_facts : &str -> &Session -> (Vec Node, Vec Edge)
+session_facts host s =
+  hid = "host:{host}"
+  aid = agent_id (&s.id)
+  wt = "wt:{s.dir}"
+  agent = node (aid.clone ()) Kind::Agent (short (&"{basename (&s.dir)} · {serial_of (&s.id)}")) (props (&[("state", (agent_state (&s.state)).to_string ()), ("vpilot state", s.state.clone ()), ("waits for", (waits_for (&s.state)).to_string ()), ("session", s.id.clone ()), ("backend", s.backend.clone ()), ("branch", s.branch.clone ().unwrap_or_default ()), ("dir", s.dir.clone ())]))
+  mut nodes = [agent, node (wt.clone ()) Kind::Worktree (basename (&s.dir)) (props (&[("path", s.dir.clone ())]))].to_vec ()
+  mut edges = [edge (&aid) (&wt) "works_in"].to_vec ()
+  | s.slot is Some n =
+    sid = slot_id host n
+    nodes.push (node (sid.clone ()) Kind::Slot "agent-{n}" (props (&[("state", "busy".to_string ()), ("slot", "{n}")])))
+    edges.push (edge (&aid) (&sid) "runs_in")
+    edges.push (edge (&sid) (&hid) "on")
+  | _                =
+    edges.push (edge (&aid) (&hid) "runs_on")
+  | &s.permission is Some p =
+    pid = perm_id (&s.id)
+    nodes.push (node (pid.clone ()) Kind::PermissionRequest (short p) (props (&[("state", "waiting".to_string ()), ("session", aid.clone ()), ("request", p.clone ())])))
+    edges.push (edge (&aid) (&pid) "waits_for")
+  (nodes, edges)
+
+-- Everything a list says, with the host (and whether vpilot answered).
+pub wanted : &str -> &[Session] -> Option String -> (Vec Node, Vec Edge)
+wanted host sessions error =
+  hnode = node "host:{host}" Kind::Host (host.to_string ()) (props (&[("vpilot", error.unwrap_or ("connected".to_string ())), ("sessions", "{sessions.len ()}")]))
+  parts = (sessions.iter ().map (\s -> session_facts host s)).collect () : Vec (Vec Node, Vec Edge)
+  nodes = ([hnode].into_iter ().chain ((parts.iter ().flat_map (\p -> p.0.clone ())))).collect () : Vec Node
+  edges = (parts.iter ().flat_map (\p -> p.1.clone ())).collect () : Vec Edge
+  (nodes, edges)
+
+-- A node as asserted now: unchanged (nothing), or changed (since now).
+node_change : &Graph -> &Node -> i64 -> Option Change
+node_change g n at =
+  old = g.nodes.get (n.id.as_str ())
+  | old is Some o && o.kind == n.kind && o.label == n.label && o.props == n.props = None
+  | _ = Some $ Change::NodeUp $ Node {
+    since = at,
+    ...n.clone ()
+  }
+
+edge_change : &Graph -> &Edge -> i64 -> Option Change
+edge_change g e at =
+  | g.edges.contains_key (e.id.as_str ()) = None
+  | _ = Some $ Change::EdgeUp $ Edge {
+    since = at,
+    ...e.clone ()
+  }
+
+-- An idle copy of a slot whose session is gone.
+idled : &Node -> i64 -> Option Change
+idled n at =
+  | n.props.iter ().any (\p -> p.0 == "state" && p.1 == "idle") = None
+  | _ =
+    ps = ((n.props.iter ().filter (\p -> p.0 != "state")).cloned ()).collect () : Vec (String, String)
+    Some $ Change::NodeUp $ Node {
+      props = ([("state".to_string (), "idle".to_string ())].into_iter ().chain ps).collect (),
+      since = at,
+      ...n.clone ()
+    }
+
+-- The facts a list adds to the graph: what is new or changed, what is gone
+-- (a slot stays, idle).
+pub changes_for : &Graph -> &str -> &[Session] -> Option String -> i64 -> Vec Change
+changes_for g host sessions error at =
+  want = wanted host sessions error
+  ids = (want.0.iter ().map (\n -> n.id.clone ())).collect () : std::collections::BTreeSet String
+  eids = (want.1.iter ().map (\e -> e.id.clone ())).collect () : std::collections::BTreeSet String
+  ups = (want.0.iter ().filter_map (\n -> node_change g n at)).collect () : Vec Change
+  eups = (want.1.iter ().filter_map (\e -> edge_change g e at)).collect () : Vec Change
+  stale = g.nodes.values ().filter (\n -> !ids.contains (&n.id))
+  idle_slots = ((stale.clone ().filter (\n -> n.kind == Kind::Slot)).filter_map (\n -> idled n at)).collect () : Vec Change
+  gone = ((stale.filter (\n -> n.kind != Kind::Slot)).map (\n -> Change::Gone (n.id.clone ()))).collect () : Vec Change
+  gone_edges = ((g.edges.values ().filter (\e -> !eids.contains (&e.id) && e.from.starts_with "agent:")).map (\e -> Change::Gone (e.id.clone ()))).collect () : Vec Change
+  ((((ups.into_iter ().chain eups).chain idle_slots).chain gone_edges).chain gone).collect ()
+
+-- vpilot's source.
+@derive Clone
+pub data VpilotSource
+  pub socket String
+  pub host   String
+  pub store  Scripted
+
+pub vpilot_source : String -> VpilotSource
+vpilot_source socket = VpilotSource {
+  socket,
+  host = host_name (),
+  store = scripted_with $ Vec::new (),
+}
+
+-- One poll: list, then the changes against what the store holds.
+pub polled : VpilotSource -> Effect () Never HNil
+polled s = suspend $ move \-> recorded (s.clone ()) (request (&s.socket) (&list_line ()))
+
+recorded : VpilotSource -> Result String String -> Effect () Never HNil
+recorded s reply =
+  listed = reply.and_then (\r -> sessions_of (&r))
+  g = apply_all empty (&log_of (&s.store))
+  error = (listed.clone ().err ()).map (\e -> "unreachable: {e}")
+  sessions = listed.unwrap_or_default ()
+  -- An unreachable vpilot keeps the sessions it last reported.
+  changes =
+    | error.is_some () = changes_for (&g) (&s.host) (&kept (&g)) error (now_ms ())
+    | _                = changes_for (&g) (&s.host) (&sessions) None (now_ms ())
+  | changes.is_empty () = succeed (())
+  | _                   = append (&s.store) (now_ms ()) changes
+
+-- The sessions the graph holds, as a list would say them (while vpilot is
+-- unreachable, nothing is retracted).
+kept : &Graph -> Vec Session
+kept g = ((g.nodes.values ().filter (\n -> n.kind == Kind::Agent)).map (\n -> as_session g n)).collect ()
+
+as_session : &Graph -> &Node -> Session
+as_session g n =
+  p = \k -> (n.props.iter ().find (\q -> q.0 == k)).map (\q -> q.1.clone ())
+  sid = (p "session").unwrap_or_default ()
+  slot = ((g.edges.values ().find (\e -> e.from == n.id && e.pred == "runs_in")).and_then (\e -> slot_in (&e.to)))
+  permission = (g.nodes.get ((perm_id (&sid)).as_str ())).and_then (\q -> (q.props.iter ().find (\r -> r.0 == "request")).map (\r -> r.1.clone ()))
+  Session {
+    id = sid,
+    dir = (p "dir").unwrap_or_default (),
+    backend = (p "backend").unwrap_or_default (),
+    branch = p "branch",
+    slot,
+    state = (p "vpilot state").unwrap_or_default (),
+    permission,
+  }
+
+-- Poll for as long as the window is open, a second apart.
+pub polling : VpilotSource -> Effect () Never HNil
+polling s = (Effect::repeat (move \-> polled (s.clone ())) (Schedule::spaced (Duration::from_millis 1000))).map (\_n -> ())
+
+instance AtlasSource VpilotSource
+  name : &Self -> String
+  name it = "vpilot {it.socket}"
+  subscribe : &Self -> String -> Stream (Vec Delta) SourceError HNil
+  subscribe it _query = subscribed (&it.store)
+  as_of : &Self -> i64 -> Effect Graph SourceError HNil
+  as_of it t = it.store.as_of t
+
+instance Driver VpilotSource
+  drive : &Self -> Effect () Never HNil
+  drive it = polling $ it.clone ()
+
+-- vpilot's commands.
+@derive Clone
+pub data VpilotCommands
+  pub socket String
+
+-- Send one request; a refusal is Refused, no answer is Offline.
+pub called : String -> String -> Effect () CommandError HNil
+called socket line = suspend $ move \-> answered_by (request (&socket) (&line))
+
+answered_by : Result String String -> Effect () CommandError HNil
+answered_by reply =
+  | reply is Err why = fail $ CommandError::Offline why
+  | reply is Ok r && (refusal (&r)).is_some () = fail $ CommandError::Refused $ (refusal (&r)).unwrap_or_default ()
+  | _ = succeed (())
+
+session_or : &str -> Result String CommandError
+session_or id = (session_in id).ok_or (CommandError::Refused "{id}: not a vpilot session")
+
+sent_to : String -> Result String CommandError -> (String -> String) -> Effect () CommandError HNil
+sent_to socket sid line =
+  | sid is Ok s  = called socket (line s)
+  | sid is Err e = fail e
+
+instance AtlasCommands VpilotCommands
+  name : &Self -> String
+  name it = "vpilot".to_string ()
+  send_prompt : &Self -> String -> String -> Effect () CommandError HNil
+  send_prompt it session text = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> send_line (&s) (&text))
+  answer_permission : &Self -> String -> Answer -> Effect () CommandError HNil
+  answer_permission it id answer = sent_to (it.socket.clone ()) (session_or (&id)) (move \s -> answer_line (&s) (answer == Answer::AllowOnce))
+  stop : &Self -> String -> Effect () CommandError HNil
+  stop it session = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> stop_line (&s))
+  start : &Self -> String -> Effect () CommandError HNil
+  start it slot = started_in (it.socket.clone ()) slot
+
+started_in : String -> String -> Effect () CommandError HNil
+started_in socket slot =
+  branch = "atlas/{now_ms ()}"
+  | slot_in (&slot) is Some n = called socket (start_line n (&branch))
+  | _                         = fail $ CommandError::Refused "{slot}: not a vpilot slot"
+
+@cfg test
+import crate::model::{node_prop, state_of}
+
+@cfg test
+listed : &str -> Vec Session
+listed reply = (sessions_of reply).expect "a list"
+
+@cfg test
+graph_of : &[Change] -> Graph
+graph_of cs =
+  ds = ((cs.iter ().zip (1..u64::MAX)).map (\p -> Delta {
+    cursor = p.1,
+    at = 0,
+    change = p.0.clone (),
+  })).collect () : Vec Delta
+  apply_all empty (&ds)
+
+-- The changes that rebuild a graph.
+@cfg test
+rebuilt : &Graph -> Vec Change
+rebuilt g =
+  ns = (g.nodes.values ().map (\n -> Change::NodeUp (n.clone ()))).collect () : Vec Change
+  es = (g.edges.values ().map (\e -> Change::EdgeUp (e.clone ()))).collect () : Vec Change
+  [ns, es].concat ()
+
+@cfg test
+pub two : &'static str
+two = """{{"ok":true,"sessions":[{{"id":"v1-1","dir":"/home/tom/src/atlas","backend":"host","branch":null,"slot":null,"state":"running","claude_session":"c1","transcript":"/t","permission":null}},{{"id":"v1-2","dir":"/var/lib/agent","backend":"vm","branch":"fix-it","slot":2,"state":"awaiting-permission","claude_session":"c2","transcript":"/t2","permission":"Bash: nix flake check"}}]}}"""
+
+test "a list reply parses, a refusal is an error"
+  ss = listed (two ())
+  assert_eq! \-> ss.len () \-> 2
+  assert_eq! \-> ss[1].slot \-> Some 2
+  assert_eq! \-> ss[1].permission \-> Some ("Bash: nix flake check".to_string ())
+  assert_eq! \-> ss[0].branch \-> None
+  assert! \-> (sessions_of "{{\"ok\":false,\"error\":\"nope\"}}").is_err ()
+  assert! \-> (sessions_of "garbage").is_err ()
+
+test "a list becomes the host, sessions, worktrees, slots and requests"
+  cs = changes_for (&empty ()) "drakkar" (&listed (two ())) None 5
+  g = graph_of (&cs)
+  assert! \-> g.nodes.contains_key ("host:drakkar")
+  assert_eq! \-> state_of (&g.nodes["agent:v1-1"]) \-> "running"
+  assert_eq! \-> state_of (&g.nodes["agent:v1-2"]) \-> "waiting"
+  assert_eq! \-> state_of (&g.nodes["slot:drakkar/agent-2"]) \-> "busy"
+  assert_eq! \-> node_prop (&g.nodes["perm:v1-2"]) "session" \-> Some ("agent:v1-2".to_string ())
+  assert! \-> g.edges.values ().any (\e -> e.from == "agent:v1-2" && e.to == "perm:v1-2" && e.pred == "waits_for")
+  assert! \-> g.edges.values ().any (\e -> e.from == "agent:v1-1" && e.to == "host:drakkar" && e.pred == "runs_on")
+  assert! \-> g.edges.values ().any (\e -> e.from == "slot:drakkar/agent-2" && e.to == "host:drakkar")
+  -- The same list again says nothing new.
+  assert! \-> (changes_for (&g) "drakkar" (&listed (two ())) None 6).is_empty ()
+
+test "an answered request and an ended session are retracted; the slot stays, idle"
+  g = graph_of (&changes_for (&empty ()) "drakkar" (&listed (two ())) None 5)
+  mut ss = listed (two ())
+  ss[1].permission := None
+  ss[1].state := "running".to_string ()
+  g2 = graph_of (&([rebuilt (&g), changes_for (&g) "drakkar" (&ss) None 6].concat ()))
+  assert! \-> !g2.nodes.contains_key ("perm:v1-2")
+  assert_eq! \-> state_of (&g2.nodes["agent:v1-2"]) \-> "running"
+  assert_eq! \-> g2.nodes["agent:v1-2"].since \-> 6
+  g3 = graph_of (&([rebuilt (&g2), changes_for (&g2) "drakkar" (&[]) None 7].concat ()))
+  assert! \-> !g3.nodes.contains_key ("agent:v1-2")
+  assert_eq! \-> state_of (&g3.nodes["slot:drakkar/agent-2"]) \-> "idle"
+  assert! \-> g3.nodes.contains_key ("host:drakkar")
+
+test "an unreachable vpilot shows on the host and retracts nothing"
+  g = graph_of (&changes_for (&empty ()) "drakkar" (&listed (two ())) None 5)
+  cs = changes_for (&g) "drakkar" (&kept (&g)) (Some ("unreachable: x".to_string ())) 6
+  assert_eq! \-> cs.len () \-> 1
+  assert! \-> matches!(&cs[0], Change::NodeUp(n) if n.id == "host:drakkar")
+
+test "commands are vpilot's request lines, to the right session"
+  assert_eq! \-> session_in "agent:v1-2" \-> Some ("v1-2".to_string ())
+  assert_eq! \-> session_in "perm:v1-2" \-> Some ("v1-2".to_string ())
+  assert_eq! \-> session_in "host:x" \-> None
+  assert_eq! \-> slot_in "slot:drakkar/agent-3" \-> Some 3
+  assert_eq! \-> send_line "v1-2" "say \"hi\"" \-> "{{\"id\":\"v1-2\",\"op\":\"send\",\"text\":\"say \\\"hi\\\"\"}}"
+  assert_eq! \-> answer_line "v1-2" true \-> "{{\"allow\":true,\"id\":\"v1-2\",\"op\":\"answer\"}}"
+  assert_eq! \-> stop_line "v1-2" \-> "{{\"id\":\"v1-2\",\"op\":\"stop\"}}"
+  assert_eq! \-> refusal "{{\"ok\":true,\"id\":\"v1-2\"}}" \-> None
+  assert_eq! \-> refusal "{{\"ok\":false,\"error\":\"not idle\"}}" \-> Some ("not idle".to_string ())
+
+test "a command to a socket nobody listens on is Offline"
+  exit = id_effect::testing::run_test $ called ("/nonexistent/atlas-test.sock".to_string ()) (stop_line "v1")
+  assert! \-> matches!(exit.into_result (), Err(id_effect::Cause::Fail(CommandError::Offline(_))))

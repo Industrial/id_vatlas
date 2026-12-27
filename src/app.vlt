@@ -11,16 +11,27 @@ import dioxus_native::{Config, LogicalSize, WindowAttributes}
 import crate::cli::{Command, Options, parse_args, usage}
 import crate::commands::{CommandsTool, ScriptedCommands}
 import crate::source::{DriverTool, SourceTool, demo_source}
-import crate::state::{atlas, chose_lens}
+import crate::state::{atlas, chose_lens, received, select, with_status}
+import crate::vpilot::{VpilotCommands, default_socket, now_ms, polled, vpilot_source}
+import crate::source::log_of
 import crate::ui::{Shared, Wiring, app}
 
--- The wiring for the options: today always the scripted demo (the graph
--- store and vpilot's API are not released; `--graph` / `--vpilot` say so).
+-- vpilot's socket when Atlas should use it: `--vpilot`, or (for the window,
+-- without `--demo`) the default socket when it exists. Screenshots default to
+-- the demo, which is the same picture everywhere.
+pub vpilot_socket : &Options -> Option String
+vpilot_socket o =
+  | o.demo                  = None
+  | o.vpilot.is_some ()     = o.vpilot.clone ()
+  | o.screenshot.is_some () = None
+  | _                       = (default_socket ()).filter (\p -> (std::path::Path::new p).exists ())
+
+-- The wiring for the options: vpilot, or the scripted demo.
 pub wiring_for : &Options -> Result Wiring String
 wiring_for o =
-  | o.graph.is_some ()  = Err "--graph: id_effect_graph's GraphService is not released yet (ADR 0022, id_effect 0.14); run without it for the scripted demo".to_string ()
-  | o.vpilot.is_some () = Err "--vpilot: vpilot's local API is not released yet; run without it for the scripted vpilot".to_string ()
-  | _                   =
+  | o.graph.is_some () = Err "--graph: id_effect_graph's GraphService is not released yet (ADR 0022, id_effect 0.14); run without it for the scripted demo".to_string ()
+  | vpilot_socket o is Some socket = Ok $ vpilot_wiring o socket
+  | _                  =
     src = demo_source ()
     initial = chose_lens (atlas (crate::demo::t0 ()) (crate::demo::now ()) 860.0 700.0) o.lens
     Ok $ Wiring {
@@ -34,6 +45,45 @@ wiring_for o =
       live = true,
     }
 
+-- vpilot's source, commands and poller. The timeline starts a minute back.
+vpilot_wiring : &Options -> String -> Wiring
+vpilot_wiring o socket =
+  src = vpilot_source (socket.clone ())
+  now = now_ms ()
+  initial = with_status (chose_lens (atlas (now - 60000) now 860.0 700.0) o.lens) "vpilot {socket}"
+  Wiring {
+    source = SourceTool $ Arc::new $ src.clone (),
+    commands = CommandsTool $ Arc::new $ VpilotCommands {
+      socket,
+    },
+    driver = Some $ DriverTool $ Arc::new src,
+    initial,
+    shared = Arc::new $ Mutex::new $ Shared::default (),
+    live = true,
+  }
+
+-- vpilot as it is now, for a screenshot: one poll, no live updates.
+vpilot_snapshot : &Options -> String -> f64 -> f64 -> Wiring
+vpilot_snapshot o socket width height =
+  src = vpilot_source (socket.clone ())
+  (polled (src.clone ())).block_on ()
+  now = now_ms ()
+  base = chose_lens (atlas (now - 60000) now width height) o.lens
+  a0 = received base (log_of (&src.store))
+  a1 =
+    | o.select.clone () is Some id = select a0 id
+    | _                            = a0
+  Wiring {
+    source = SourceTool $ Arc::new $ src.clone (),
+    commands = CommandsTool $ Arc::new $ VpilotCommands {
+      socket = socket.clone (),
+    },
+    driver = None,
+    initial = with_status a1 "vpilot {socket}, as of now",
+    shared = Arc::new $ Mutex::new $ Shared::default (),
+    live = false,
+  }
+
 -- Open the window (returns when it closes).
 window : Wiring -> ()
 window w = rust
@@ -43,10 +93,14 @@ window w = rust
   let context: Box<dyn Fn() -> Box<dyn Any> + Send + Sync> = Box::new(move || Box::new(w.clone()) as Box<dyn Any>);
   dioxus_native::launch_cfg(app, vec![context], vec![Box::new(Config::new().with_window_attributes(attrs))])
 
--- Write a screenshot of the demo state.
+-- Write a screenshot: the demo, or vpilot as it is now.
 screenshot : &Options -> String -> Result () String
 screenshot o path =
-  w = crate::shot::demo_wiring o.lens (o.select.clone ()) (f64::from (o.width) - 530.0) (f64::from (o.height) - 134.0)
+  cw = f64::from (o.width) - 530.0
+  ch = f64::from (o.height) - 134.0
+  w =
+    | vpilot_socket o is Some socket = vpilot_snapshot o socket cw ch
+    | _                              = crate::shot::demo_wiring o.lens (o.select.clone ()) cw ch
   s = (crate::shot::shot w o.width o.height)?
   (crate::shot::write_png (&s) (&path))?
   eprintln! \-> "atlas: wrote {path} ({o.width}x{o.height}, {s.atlas.layout.bodies.len ()} nodes, canvas {s.canvas | ?})"

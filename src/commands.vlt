@@ -10,9 +10,8 @@
 --
 -- `ScriptedCommands` stands in for vpilot: it turns each command into the facts
 -- vpilot's hooks would report (pure functions below, tested), appended to the
--- scripted source. The real client (vpilot's local API on
--- `$XDG_RUNTIME_DIR/vpilot/api.sock`) implements the same class when vpilot
--- documents that API.
+-- scripted source. The real client, vpilot's local API on
+-- `$XDG_RUNTIME_DIR/vpilot/api.sock`, is `VpilotCommands` (src/vpilot.vlt).
 
 import std::sync::Arc
 
