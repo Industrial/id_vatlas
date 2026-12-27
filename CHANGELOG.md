@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - The graph source: id_effect_graph's Graph service (as vpilot v0.4 serves
   it), watched live with resume and rewound with the graph's own `as_of`;
