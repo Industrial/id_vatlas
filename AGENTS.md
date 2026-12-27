@@ -26,6 +26,7 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/common.vlt` | The error types |
 | `src/source.vlt` | `AtlasSource` and the scripted source (log, subscribers, live script) |
 | `src/commands.vlt` | `AtlasCommands` and the scripted vpilot |
+| `src/vpilot.vlt` | vpilot's local API as source (polled `list` → facts) and as commands |
 | `src/demo.vlt` | The demo fleet's history and live script |
 | `src/ui.vlt` | The Dioxus components (`rsx!`) and the wiring to the effects |
 | `src/canvas.vlt` | The Blitz custom paint source: our Vello renderer into a wgpu texture |
@@ -62,6 +63,8 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
     (and `ATLAS_CAPTURE`, which writes the first GPU frame as a PNG).
   - `src/shot.vlt`: building a Blitz document headlessly and compositing.
   - `src/app.vlt`: `dioxus_native::launch_cfg`.
+  - `src/vpilot.vlt`: the Unix socket call, JSON parsing and request lines
+    (serde_json), the wall clock for the time a poll saw something.
 - No hand-rolled threads, loops or retries: use id_effect's streams, queues
   and effects.
 - Never attach `onwheel` or read element coordinates: Blitz 0.2 leaves wheel
@@ -80,11 +83,18 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
 
 ## Backends
 
-`AtlasSource` and `AtlasCommands` are capabilities with scripted
-implementations. The id_effect_graph source (Industrial/id_effect, ADR 0022)
-and the vpilot client (Industrial/id_vpilot's local socket) are added as
-further implementations when those are released; `--graph` and `--vpilot`
-refuse with that reason until then.
+`AtlasSource` and `AtlasCommands` are capabilities. Implementations:
+
+- scripted (`src/source.vlt`, `src/commands.vlt`): the demo fleet, `--demo`;
+- vpilot (`src/vpilot.vlt`): Industrial/id_vpilot's local API, v0.3. The
+  source polls `list` once a second (`Schedule::spaced`) and appends what
+  changed to its own log, which answers `subscribe` and `as_of`; the commands
+  are `send`, `answer`, `stop` and `start`. The default when
+  `$XDG_RUNTIME_DIR/vpilot/api.sock` exists, or with `--vpilot SOCKET`.
+
+The id_effect_graph source (Industrial/id_effect, ADR 0022) follows when its
+RPC is released; `--graph` refuses until then. Tests never touch a real
+socket other than a path nobody listens on.
 
 ## Releases
 

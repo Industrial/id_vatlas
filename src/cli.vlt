@@ -6,8 +6,9 @@ pub usage : &'static str
 usage = """atlas: a graph browser for everything your coding agents do
 
 usage:
-  atlas [--demo]                     open the window on the scripted demo fleet
-  atlas --screenshot FILE [options]  render the demo to a PNG, without a window
+  atlas                              open the window on vpilot (its socket exists) or the demo
+  atlas --demo                       open the window on the scripted demo fleet
+  atlas --screenshot FILE [options]  render to a PNG without a window (the demo, or --vpilot)
   atlas --help
 
 options:
@@ -15,13 +16,15 @@ options:
   --select ID                        a node to select (screenshot)
   --size WxH                         the screenshot's size (default 1400x900)
   --graph ENDPOINT                   an id_effect_graph GraphService to subscribe to
-  --vpilot SOCKET                    vpilot's local API socket for commands
+  --vpilot SOCKET                    vpilot's local API (default $XDG_RUNTIME_DIR/vpilot/api.sock)
 
-Without --graph and --vpilot, Atlas runs on its scripted source and scripted
-vpilot (the demo): id_effect_graph and vpilot's API are not released yet."""
+With vpilot, the graph is vpilot's sessions (polled once a second) and the
+actions are vpilot's send, answer, stop and start. --graph (id_effect_graph)
+is not released yet."""
 
 @derive Debug Clone PartialEq
 pub data Options
+  pub demo       bool
   pub screenshot (Option String)
   pub lens       Lens
   pub select     (Option String)
@@ -37,6 +40,7 @@ pub data Command
 
 pub defaults : Options
 defaults = Options {
+  demo = false,
   screenshot = None,
   lens = Lens::WaitingOnMe,
   select = None,
@@ -73,7 +77,10 @@ parse_args args =
 parsed : &[String] -> Options -> Result Options String
 parsed args o =
   | args.is_empty () = Ok o
-  | args[0] == "--demo" = parsed (&args[1..args.len ()]) o
+  | args[0] == "--demo" = parsed (&args[1..args.len ()]) (Options {
+    demo = true,
+    ...o
+  })
   | args.len () < 2 = Err "{args[0]}: unknown, or missing its value"
   | _ =
     v = args[1].clone ()
@@ -112,9 +119,12 @@ parsed args o =
 args : &[&str] -> Vec String
 args xs = (xs.iter ().map (\s -> s.to_string ())).collect ()
 
-test "no arguments open the demo window"
+test "no arguments open the window; --demo asks for the demo"
   assert_eq! \-> parse_args (&args (&[])) \-> Ok (Command::Run (defaults ()))
-  assert_eq! \-> parse_args (&args (&["--demo"])) \-> Ok (Command::Run (defaults ()))
+  assert_eq! \-> parse_args (&args (&["--demo"])) \-> Ok (Command::Run (Options {
+    demo = true,
+    ...defaults ()
+  }))
 
 test "a screenshot with a lens, a selection and a size"
   got = parse_args (&args (&["--screenshot", "/t/a.png", "--lens", "fleet", "--select", "host:muninn", "--size", "1200x800"]))

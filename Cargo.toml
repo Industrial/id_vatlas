@@ -45,7 +45,7 @@ parley = { version = "=0.6.0", default-features = false, features = ["std", "sys
 kurbo = "0.12"
 peniko = "0.5"
 png = "0.17"
-futures-util = "0.3"
+serde_json = "1"
 
 # Voltaic as a library: build.rs compiles src/*.vlt to Rust. Pinned exactly.
 [build-dependencies]

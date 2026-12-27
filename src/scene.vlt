@@ -5,7 +5,7 @@
 
 import crate::layout::Layout
 import crate::lens::{View, needs_me}
-import crate::model::{Graph, Kind, Node, age, state_of}
+import crate::model::{Edge, Graph, Kind, Node, age, state_of}
 import crate::model::Kind::{Agent, Host, Issue, PermissionRequest, PullRequest, Repository, Slot, Task, Worktree}
 import crate::view::{Camera, radius_of, to_screen}
 
@@ -85,15 +85,20 @@ pub marks : &Graph -> &View -> &Layout -> &Camera -> Option String -> i64 -> Vec
 marks g v l c selected now =
   zoom = c.zoom
   mut out = Vec::new ()
-  (g.edges.values ().filter (\e -> v.edges.contains (&e.id))).for_each (\e -> edge_marks (&mut out) g l c (&e.from) (&e.to) (&e.pred) (e.since) now)
+  avoid = ((g.nodes.values ().filter (\n -> v.nodes.contains (&n.id))).flat_map (\n -> node_boxes n l c zoom)).collect () : Vec Area
+  (g.edges.values ().filter (\e -> v.edges.contains (&e.id))).for_each (\e -> edge_marks (&mut out) g l c (&avoid) e now)
   (g.nodes.values ().filter (\n -> v.nodes.contains (&n.id))).for_each (\n -> node_marks (&mut out) n l c (&selected) zoom)
   (g.nodes.values ().filter (\n -> v.nodes.contains (&n.id))).for_each (\n -> label_marks (&mut out) n l c zoom)
   out
 
 -- An edge: a line between the shapes' rims, an arrow head at the object end,
 -- and its predicate (with an age for `waits_for`) at the middle.
-edge_marks : &mut Vec Mark -> &Graph -> &Layout -> &Camera -> &String -> &String -> &String -> i64 -> i64 -> ()
-edge_marks out g l c from to pred since now =
+edge_marks : &mut Vec Mark -> &Graph -> &Layout -> &Camera -> &[Area] -> &Edge -> i64 -> ()
+edge_marks out g l c avoid edge now =
+  from = &edge.from
+  to = &edge.to
+  pred = &edge.pred
+  since = edge.since
   ends = (l.bodies.get (from.as_str ()), l.bodies.get (to.as_str ()), g.nodes.get (from.as_str ()), g.nodes.get (to.as_str ()))
   | ends is (Some a, Some b, Some na, Some nb) =
     p = to_screen c a.x a.y
@@ -119,8 +124,21 @@ edge_marks out g l c from to pred since now =
       text =
         | waiting && now > since = "{pred} · {age (now - since)}"
         | _                      = pred.clone ()
-      | c.zoom > 0.3 =
-        out.push (Label ((x0 + x1) / 2.0) ((y0 + y1) / 2.0 - 6.0) ((11.0 * c.zoom.min 1.2).max 9.5) muted text true)
+      -- The label sits beside the line, at the first of a few spots (the
+      -- middle first) clear of every node and node label; with none clear
+      -- it is left out. A waits_for edge is always labelled: its age is
+      -- what the person needs.
+      size = (11.0 * c.zoom.min 1.2).max 9.5
+      wide = (text.chars ().count () as f64) * size * 0.56
+      side =
+        | ux >= 0.0 = (uy, 0.0 - ux)
+        | _         = (0.0 - uy, ux)
+      spots = [(0.5, 1.0), (0.5, -1.0), (0.32, 1.0), (0.68, 1.0), (0.32, -1.0), (0.68, -1.0)].to_vec ()
+      clear = (spots.into_iter ().map (\ts -> spot_at (x0, y0, x1, y1) side ts)).find (\s -> !(overlaps avoid s.0 s.1 (wide / 2.0) (size * 0.6)))
+      | c.zoom > 0.3 && clear is Some s =
+        out.push (Label s.0 s.1 size muted text true)
+      | c.zoom > 0.3 && waiting =
+        out.push (Label ((x0 + x1) / 2.0 + side.0 * 9.0) ((y0 + y1) / 2.0 + side.1 * 9.0) size muted text true)
   ()
 
 -- A node: a glow when it needs the person, its shape, a ring when selected.
@@ -138,6 +156,28 @@ node_marks out n l c selected zoom =
   ()
 
 -- A node's label under its shape.
+-- A box on screen to keep edge labels off: centre x, centre y, half width,
+-- half height.
+pub type Area = (f64, f64, f64, f64)
+
+-- A node's disc and its label, as boxes.
+node_boxes : &Node -> &Layout -> &Camera -> f64 -> Vec Area
+node_boxes n l c zoom =
+  | l.bodies.get (n.id.as_str ()) is Some b =
+    p = to_screen c b.x b.y
+    r = radius_of (&n.kind) * zoom
+    size = (12.5 * zoom.min 1.3).max 10.0
+    ly = p.1 + r + 14.0 * zoom.min 1.3
+    [(p.0, p.1, r + 2.0, r + 2.0), (p.0, ly, (n.label.chars ().count () as f64) * size * 0.29, size * 0.6)].to_vec ()
+  | _ = Vec::new ()
+
+-- A spot on a segment: `t` of the way along, `s` (±1) to one side.
+spot_at : (f64, f64, f64, f64) -> (f64, f64) -> (f64, f64) -> (f64, f64)
+spot_at seg side ts = (seg.0 + (seg.2 - seg.0) * ts.0 + side.0 * 9.0 * ts.1, seg.1 + (seg.3 - seg.1) * ts.0 + side.1 * 9.0 * ts.1)
+
+overlaps : &[Area] -> f64 -> f64 -> f64 -> f64 -> bool
+overlaps boxes x y hw hh = boxes.iter ().any (\b -> (x - b.0).abs () < hw + b.2 && (y - b.1).abs () < hh + b.3)
+
 label_marks : &mut Vec Mark -> &Node -> &Layout -> &Camera -> f64 -> ()
 label_marks out n l c zoom =
   | l.bodies.get (n.id.as_str ()) is Some b && zoom > 0.3 =

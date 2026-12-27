@@ -142,3 +142,26 @@ test "a headless screenshot renders the shell and the graph"
   -- A PNG of it, under the target directory.
   out = std::env::temp_dir ().join "atlas-shot-test.png"
   (write_png (&s) (&out.to_string_lossy ())).expect "png"
+
+test "a headless screenshot of vpilot's sessions shows the host, the sessions and the request"
+  ss = (crate::vpilot::sessions_of (crate::vpilot::two ())).expect "a list"
+  changes = crate::vpilot::changes_for (&crate::model::empty ()) "drakkar" (&ss) None (crate::demo::now ())
+  src = crate::source::scripted_with $ Vec::new ()
+  id_effect::testing::run_test $ crate::source::append (&src) (crate::demo::now ()) changes
+  base = crate::state::atlas (crate::demo::now () - 60000) (crate::demo::now ()) 1000.0 640.0
+  a = crate::state::select (crate::state::received base (crate::source::log_of (&src))) ("perm:v1-2".to_string ())
+  w = Wiring {
+    initial = a,
+    ...demo_wiring crate::lens::Lens::WaitingOnMe None 1000.0 640.0
+  }
+  s = (shot w 1320 860).expect "a shot"
+  -- Host, two sessions, their worktrees, the slot and the request: the
+  -- waiting lens shows the one waiting and what is around it.
+  assert! \-> s.atlas.layout.bodies.contains_key ("perm:v1-2")
+  assert! \-> s.atlas.layout.bodies.contains_key ("agent:v1-2")
+  assert! \-> colours_in (&s) 1010 50 1310 400 > 8
+  bg = crate::scene::canvas_bg ()
+  a2 = &s.atlas
+  centres = (a2.layout.bodies.values ().map (\b -> crate::view::to_screen (&a2.camera) b.x b.y)).collect () : Vec (f64, f64)
+  painted = (centres.iter ().filter (\c -> pixel (&s) ((c.0 + s.canvas.0) as u32) ((c.1 + s.canvas.1) as u32) != bg)).count ()
+  assert_eq! \-> painted \-> centres.len ()

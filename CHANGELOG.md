@@ -2,8 +2,8 @@
 
 ## 0.1.0
 
-The first release: roadmap v0.1 "See", v0.2 "Rewind" and v0.3 "Steer", on a
-scripted backend.
+The first release: roadmap v0.1 "See", v0.2 "Rewind" and v0.3 "Steer", on
+vpilot or a scripted demo.
 
 - A native window (Dioxus Native, no webview): lenses on the left ("Waiting
   on me", "Fleet", "By ticket", "Everything") with counts by kind, the graph
@@ -20,11 +20,20 @@ scripted backend.
   once / Deny a permission request, Send prompt / Stop a session, Start a
   session in an idle slot.
 - Two capabilities, `AtlasSource` (subscribe to a lens, `as_of`) and
-  `AtlasCommands` (send_prompt, answer_permission, stop, start), each with a
-  scripted implementation: a demo fleet of two hosts, four slots and three
-  agents with a live script. The id_effect_graph source and the vpilot client
-  follow when those APIs are released (`--graph`, `--vpilot` say so).
+  `AtlasCommands` (send_prompt, answer_permission, stop, start).
+- vpilot (Industrial/id_vpilot v0.3) as both: its sessions become the graph
+  (the host, each session and its state, worktree and slot, a waiting
+  permission request; polled once a second, kept in Atlas's own log so the
+  timeline rewinds them), and the inspector's actions are its `send`,
+  `answer`, `stop` and `start`. The default when its socket exists;
+  `--vpilot SOCKET` names another.
+- The scripted demo (`--demo`): two hosts, four slots and three agents with a
+  live script, and a scripted vpilot. `--graph` (id_effect_graph) refuses
+  until that is released.
 - `atlas --screenshot FILE` renders the app without a window or a GPU
-  (vello_cpu) to a PNG; a test does the same and checks the picture.
+  (vello_cpu) to a PNG, of the demo or (with `--vpilot`) of vpilot now; tests
+  do the same for both and check the pictures.
+- Edge labels sit beside their line, clear of nodes and node labels, or are
+  left out (waits_for keeps its age always).
 - The flake has `packages.<system>.default` (wrapped with the libraries winit
   and wgpu load), `overlays.default` (`pkgs.id_vatlas`) and `checks.package`.
