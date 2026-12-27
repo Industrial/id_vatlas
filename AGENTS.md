@@ -106,7 +106,9 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
 - vpilot (`src/vpilot.vlt`): Industrial/id_vpilot's local API, v0.3. The
   source polls `list` once a second (`Schedule::spaced`) and appends what
   changed to its own log, which answers `subscribe` and `as_of`; the commands
-  are `send`, `answer`, `stop` and `start`. The default when
+  are `send`, `answer`, `stop`, `start`, `fork` and `retry` (branches: the
+  new session is `forked_from` a turn, its first turn `retries` or `edits` it).
+  The default when
   `$XDG_RUNTIME_DIR/vpilot/api.sock` exists, or with `--vpilot SOCKET`;
 - graph (`src/graph.vlt`): id_effect_graph's Graph service over WebSocket
   (vpilot v0.4+ serves it on `ws://127.0.0.1:7817/rpc/ws`; the mapping follows v0.6.2, bearer in

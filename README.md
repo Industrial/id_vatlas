@@ -59,6 +59,8 @@ Rendered headlessly by `atlas --screenshot`, from the real program.
 | The chat in the node, from vpilot 0.5.1's graph: markdown, code in JetBrains Mono with Copy, tool rows, the meter (0.4) | A request inline (Allow once · Always allow · Deny) and a queued prompt (0.4) |
 | ![The jump palette over a real vpilot 0.5.1 VM session: every message, turn and tool result matching "version"](docs/screenshots/jump-live.png) | ![Three nodes marked, the batch commands they offer, breadcrumbs and the minimap](docs/screenshots/marked.png) |
 | ⌘K jump over every message, from drakkar's live graph; breadcrumbs and ◀ ▶ in the header (0.5) | A marked set (shift-click): batch Allow · Deny · Stop · Send; the minimap (0.5) |
+| ![A fork of s2 hanging under it in the same slot, forked from its first turn](docs/screenshots/fork.png) | ![An open session: fork, retry and edit under its prompt, Fork in the inspector](docs/screenshots/branch-row.png) |
+| A fork hangs under the session it came from, `forked_from` its turn (0.6) | Under every prompt: fork, retry, edit (the composer's text sent instead) (0.6) |
 | ![A saved Datalog lens: sessions and their files](docs/screenshots/lens-saved.png) | ![A finished VM session on drakkar opened by its vpilot id](docs/screenshots/vm-session-live.png) |
 | A saved lens (Datalog, `~/.config/atlas/lenses`) (0.5) | `--open v…` with a vpilot session id: a finished VM turn's messages (0.4) |
 | ![Fleet distance: a session is a dot](docs/screenshots/zoom-fleet.png) | ![Host distance: slots and session pills](docs/screenshots/zoom-hosts.png) |
@@ -95,7 +97,7 @@ screenshots: the sources are in [`docs/mockups/`](docs/mockups/) (`.dc.html`).
 | M2 | Semantic zoom (five levels) and containment layout: host, slot, session, what it spawned (done, see Screenshots) | id_vatlas 0.3 |
 | M3 | The chat in the node: thread, tool rows, diffs, inline permissions, composer with `/` and `@`, interrupt, queue, streaming (done, see Screenshots and [decision 0001](docs/decisions/0001-chat-rendering.md)) | id_vatlas 0.4, id_vpilot 0.5 |
 | M4 | Getting around: back and forward, breadcrumbs, ⌘K, saved lenses, selection sets, minimap, notifications (done, see Screenshots) | id_vatlas 0.5 |
-| M5 | Branching conversations: fork, edit and retry as graph branches | both |
+| M5 | Branching conversations: fork, edit and retry as graph branches (Atlas side done, see Screenshots; needs vpilot's `fork` and `retry`) | id_vatlas 0.6, id_vpilot |
 | M6 | The whole fleet over the mesh: one Atlas sees and steers every host | fleet epic |
 
 ## Backends
@@ -105,7 +107,7 @@ Atlas talks to two capabilities:
 | Capability | Implementations, in the order Atlas picks them |
 |---|---|
 | `AtlasSource`: subscribe to a lens, the graph `as_of` an instant | id_effect_graph's Graph service as [id_vpilot](https://github.com/Industrial/id_vpilot) v0.4 serves it (`ws://127.0.0.1:7817/rpc/ws`, when `$XDG_RUNTIME_DIR/vpilot/graph.token` exists; watched live with resume, rewound by the graph's own `as_of`; `--graph ENDPOINT`, `--graph-token FILE`); vpilot's local API (`list` polled once a second); the scripted demo fleet (`--demo`) |
-| `AtlasCommands`: send a prompt, answer a permission, stop, start | vpilot's `send`, `answer`, `stop`, `start` (graph nodes are addressed through their vpilot session); or the scripted vpilot of the demo |
+| `AtlasCommands`: send a prompt, answer a permission, stop, start, fork, retry | vpilot's `send`, `answer`, `stop`, `start`, `fork`, `retry` (graph nodes are addressed through their vpilot session); or the scripted vpilot of the demo |
 
 ## Run
 
