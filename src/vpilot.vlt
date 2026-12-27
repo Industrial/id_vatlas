@@ -124,7 +124,7 @@ start_line slot branch = rust
 
 -- A session id's serial (`v1798…-3` → `3`), for its label; the inspector
 -- shows the whole id.
-serial_of : &str -> String
+pub serial_of : &str -> String
 serial_of id = (((id.rsplit '-').next ()).unwrap_or id).to_string ()
 
 -- Node ids: what Atlas calls vpilot's things.
@@ -164,7 +164,7 @@ waits_for s =
   | s.starts_with "dialog"     = "a dialog (vpilot screen, vpilot keys)"
   | _                          = ""
 
-basename : &str -> String
+pub basename : &str -> String
 basename p = ((((p.trim_end_matches '/').rsplit '/').next ()).unwrap_or p).to_string ()
 
 pub short : &str -> String

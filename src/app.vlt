@@ -65,7 +65,10 @@ wiring_for o =
 -- The graph source, vpilot's commands (through the graph's sessions).
 graph_wiring : &Options -> String -> String -> Wiring
 graph_wiring o endpoint token =
-  src = graph_source (endpoint.clone ()) token
+  src = crate::graph::GraphSource {
+    token_file = (o.graph_token.clone ()).or (default_token_file ()),
+    ...graph_source (endpoint.clone ()) token
+  }
   now = now_ms ()
   socket = ((o.vpilot.clone ()).or (default_socket ())).unwrap_or_default ()
   initial = with_status (chose_lens (atlas (now - 60000) now 860.0 700.0) o.lens) "graph {endpoint}"
@@ -86,7 +89,10 @@ graph_wiring o endpoint token =
 -- The graph as it is now, for a screenshot: its as_of now, as facts.
 graph_snapshot : &Options -> String -> String -> f64 -> f64 -> Result Wiring String
 graph_snapshot o endpoint token width height =
-  src = graph_source (endpoint.clone ()) token
+  src = crate::graph::GraphSource {
+    token_file = (o.graph_token.clone ()).or (default_token_file ()),
+    ...graph_source (endpoint.clone ()) token
+  }
   g = (((crate::graph::graph_at (src.clone ()) i64::MAX).block_on ()).into_result ()).map_err (\e -> "{endpoint}: {e:?}")
   now = now_ms ()
   base = chose_lens (atlas (now - 60000) now width height) o.lens

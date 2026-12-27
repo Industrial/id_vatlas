@@ -99,8 +99,14 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
   `$XDG_RUNTIME_DIR/vpilot/graph.token`). One Datalog query (every statement
   the caller reads), watched with resume from the last cursor, reconnecting
   every 2 s (`Effect::retry` + `Schedule::spaced`); `as_of` is the same query
-  at a valid time. The default when the token file exists. Commands go to
-  vpilot's socket, addressed through the graph's sessions.
+  at a valid time. The token file is read again at every connect (vpilot
+  writes a new one at each start). The mapping follows vpilot's graph
+  contract (its README, "The graph"): a Session is an Agent, its state read
+  from its open edges (`waits_for`: waiting on you, `working_on`: running,
+  else waiting for a prompt); Atlas shows the live part (no ended sessions,
+  answered requests, finished turns). The default when the token file
+  exists. Commands go to vpilot's socket, addressed through the graph's
+  sessions (`id`; a request's `session` edge).
 
 Tests never touch a real socket other than a path nobody listens on; the graph
 tests serve their own Graph service on loopback.
