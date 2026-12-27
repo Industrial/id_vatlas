@@ -412,29 +412,133 @@ on_tokio eff = rust
           .map_err(|e| format!("{e}"))?
   })
 
+-- One RPC frame is at most 64 KiB (id_effect_rpc's MAX_FRAME_BYTES), and a
+-- query's answer or a watch's first change is one frame: over it, a query is
+-- answered `InternalError` and a watch `ResourceExhausted max_frame`. vpilot's
+-- graph passes that in a day of use, so the whole graph is never asked for in
+-- one answer: it is read in windows of the statements' valid-from time, the
+-- whole span first and the halves of a window whose answer does not fit, and
+-- the watch only follows what changed after a cursor taken before the reading.
+pub over_frame : &str -> bool
+over_frame msg = msg.contains "InternalError" || msg.contains "max_frame"
+
+-- The span of valid-from times the windows split (ms; 2^42 is the year 2109).
+pub whole_span : (i64, i64)
+whole_span = (0, 1 << 42)
+
+-- `everything` whose statements became valid in [lo, hi).
+pub everything_from : i64 -> i64 -> Query
+everything_from lo hi = rust
+  use id_effect_graph::{Value, edge_as, ge, lt, valid_from};
+  Query::find([v("s"), v("p"), v("o")])
+      .when(edge_as(v("st"), v("s"), v("p"), v("o")))
+      .when(valid_from(v("st"), v("t")))
+      .when(ge(v("t"), Value::Time(Timestamp(lo))))
+      .when(lt(v("t"), Value::Time(Timestamp(hi))))
+
+-- The statements of `everything` at `point`, a window at a time: `span` None
+-- is the whole query; a window over the frame is asked again as two halves
+-- (at most 42 times deep, down to one millisecond).
+pub rows_in : GraphClient WsClient -> AsOf -> Option (i64, i64) -> Effect (Vec Stmt) String HNil
+rows_in client point span = rust
+  let q = match span {
+      None => everything(),
+      Some((lo, hi)) => everything_from(lo, hi),
+  };
+  let (c2, p2) = (client.clone(), point.clone());
+  client
+      .query(q.as_of(point))
+      .map(|rows| rows.iter().filter_map(stmt_of).collect::<Vec<Stmt>>())
+      .map_err(|e: RemoteError| format!("query: {e:?}"))
+      .catch(move |msg: String| {
+          let (lo, hi) = span.unwrap_or(whole_span());
+          if !over_frame(&msg) || hi - lo < 2 {
+              return fail(msg);
+          }
+          let mid = lo + (hi - lo) / 2;
+          let (c3, p3) = (c2.clone(), p2.clone());
+          rows_in(c2, p2, Some((lo, mid))).flat_map(move |mut a| {
+              rows_in(c3, p3, Some((mid, hi))).map(move |b| {
+                  a.extend(b);
+                  a
+              })
+          })
+      })
+
+-- The graph log's position now: the cursor of a watch's first change, on a
+-- query that matches nothing.
+pub position : GraphClient WsClient -> Effect u64 String HNil
+position client = rust
+  use id_effect_graph::kind;
+  let seen: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+  let out = seen.clone();
+  client
+      .watch(Query::find([v("s")]).when(kind(v("s"), "atlas:nothing")), None)
+      .map_err(|e: RemoteError| format!("position: {e:?}"))
+      .flat_map(move |changes| {
+          changes.take(1).map_err(|e: RemoteError| format!("position: {e:?}")).run_for_each_effect(move |c| {
+              if let Ok(mut s) = out.lock() {
+                  *s = Some(c.cursor.0);
+              }
+              succeed::<(), String, HNil>(())
+          })
+      })
+      .flat_map(move |()| match seen.lock().ok().and_then(|s| *s) {
+          Some(c) => succeed(c),
+          None => fail("position: the watch ended before its first change".to_string()),
+      })
+
+-- Read the whole graph now (in windows) into the store, as the answer at the
+-- position taken first: what is no longer there goes, and the watch then
+-- resumes after that position.
+loaded : GraphClient WsClient -> GraphSource -> Effect () String HNil
+loaded client s = rust
+  let c2 = client.clone();
+  position(client).flat_map(move |at| {
+      rows_in(c2, AsOf::now(), None).flat_map(move |rows| {
+          let old = s.stmts.lock().map(|g| g.clone()).unwrap_or_default();
+          let now: BTreeSet<Stmt> = rows.iter().cloned().collect();
+          let gone: Vec<Stmt> = old.difference(&now).cloned().collect();
+          received_change(&s, at, rows, gone).map_err(|n: Never| match n {})
+      })
+  })
+
 -- Follow the watch until it fails (or ends, which is a failure too: the
--- caller reconnects).
+-- caller reconnects). Without a cursor the graph is read first; a resume
+-- whose catch-up does not fit in a frame drops the cursor, so the next
+-- connect reads the graph again.
 followed : GraphSource -> Effect () String HNil
 followed s = rust
-  let after = s.cursor.lock().ok().and_then(|c| *c).map(Cursor);
-  let (s1, s2) = (s.clone(), s.clone());
+  let (s1, s2, s3, s4) = (s.clone(), s.clone(), s.clone(), s.clone());
   connected(s.endpoint.clone(), token_now(&s)).flat_map(move |client| {
-      on_tokio(
-          client
-              .watch(everything(), after)
-              .map_err(|e: RemoteError| format!("watch: {e:?}"))
-              .flat_map(move |changes| {
-                  changes
-                      .map_err(|e: RemoteError| format!("watch: {e:?}"))
-                      .run_for_each_effect(move |c| {
-                          received_change(&s1, c.cursor.0, stmts_of(&c.added), stmts_of(&c.removed)).map_err(|n: Never| match n {})
-                      })
-              })
-              .flat_map(move |()| {
-                  let _ = &s2;
-                  fail::<(), String, HNil>("the watch ended".to_string())
-              }),
-      )
+      let c2 = client.clone();
+      let ready = match s1.cursor.lock().ok().and_then(|c| *c) {
+          Some(_) => succeed::<(), String, HNil>(()),
+          None => on_tokio(loaded(client, s1.clone())),
+      };
+      ready.flat_map(move |()| {
+          let after = s2.cursor.lock().ok().and_then(|c| *c).map(Cursor);
+          on_tokio(
+              c2.watch(everything(), after)
+                  .map_err(|e: RemoteError| format!("watch: {e:?}"))
+                  .flat_map(move |changes| {
+                      changes
+                          .map_err(|e: RemoteError| format!("watch: {e:?}"))
+                          .run_for_each_effect(move |c| {
+                              received_change(&s3, c.cursor.0, stmts_of(&c.added), stmts_of(&c.removed)).map_err(|n: Never| match n {})
+                          })
+                  })
+                  .flat_map(|()| fail::<(), String, HNil>("the watch ended".to_string()))
+                  .map_err(move |msg: String| {
+                      if over_frame(&msg) {
+                          if let Ok(mut c) = s4.cursor.lock() {
+                              *c = None;
+                          }
+                      }
+                      msg
+                  }),
+          )
+      })
   })
 
 -- Follow for as long as the window is open: reconnect two seconds after any
@@ -444,26 +548,22 @@ following s = rust
   Effect::retry(move || followed(s.clone()), Schedule::spaced(Duration::from_secs(2)))
       .catch(|_| succeed::<(), Never, HNil>(()))
 
--- The graph at valid time `t`, from the graph itself.
+-- The graph at valid time `t`, from the graph itself (in windows).
 pub graph_at : GraphSource -> i64 -> Effect Graph SourceError HNil
 graph_at s t = rust
   let rows: Arc<Mutex<Vec<Stmt>>> = Arc::new(Mutex::new(Vec::new()));
   let out = rows.clone();
   connected(s.endpoint.clone(), token_now(&s))
       .flat_map(move |client| {
-          on_tokio(
-              client
-                  .query(everything().as_of(AsOf::valid_at(Timestamp(t))))
-                  .map_err(|e: RemoteError| format!("query: {e:?}"))
-                  .map(move |answer| {
-                      if let Ok(mut r) = out.lock() {
-                          *r = answer.iter().filter_map(stmt_of).collect();
-                      }
-                  }),
-          )
+          on_tokio(rows_in(client, AsOf::valid_at(Timestamp(t)), None).map(move |answer| {
+              if let Ok(mut r) = out.lock() {
+                  *r = answer;
+              }
+          }))
       })
       .map(move |()| graph_of_rows(&rows.lock().map(|r| r.clone()).unwrap_or_default(), t))
       .map_err(SourceError::Unreachable)
+
 
 -- vpilot serves long texts beside the graph, on the graph's own address:
 -- `http://HOST:PORT/blobs/HEX`, to the same bearer.
@@ -938,3 +1038,9 @@ test "vpilot 0.6: a subagent's own messages show while its session lives, nested
   assert! \-> g.nodes.contains_key ("m5")
   assert! \-> g.nodes.contains_key ("u6")
   assert! \-> !g.nodes.contains_key ("m9")
+
+test "an answer over one RPC frame is asked again in windows; other failures are not"
+  assert! \-> over_frame "query: Failure(InternalError {{ id: \"x-1\" }})"
+  assert! \-> over_frame "watch: ResourceExhausted {{ what: \"max_frame\" }}"
+  assert! \-> !(over_frame "ws://127.0.0.1:1: connection refused")
+  assert_eq! \-> whole_span () \-> (0, 1 << 42)
