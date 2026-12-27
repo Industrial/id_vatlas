@@ -9,6 +9,7 @@ usage:
   atlas                              open the window on vpilot (its socket exists) or the demo
   atlas --demo                       open the window on the scripted demo fleet
   atlas --screenshot FILE [options]  render to a PNG without a window (same source as the window)
+  atlas --gpu                        the window on the GPU (wgpu); may hang some AMD/radv GPUs
   atlas --help
 
 options:
@@ -39,6 +40,8 @@ pub data Options
   pub vpilot     (Option String)
   pub zoom       (Option f64)
   pub open       (Vec String)
+  -- The window on the GPU (wgpu) instead of the CPU.
+  pub gpu        bool
 
 @derive Debug Clone PartialEq
 pub data Command
@@ -58,6 +61,7 @@ defaults = Options {
   vpilot = None,
   zoom = None,
   open = Vec::new (),
+  gpu = false,
 }
 
 pub lens_named : &str -> Result Lens String
@@ -89,6 +93,10 @@ parsed args o =
   | args.is_empty () = Ok o
   | args[0] == "--demo" = parsed (&args[1..args.len ()]) (Options {
     demo = true,
+    ...o
+  })
+  | args[0] == "--gpu" = parsed (&args[1..args.len ()]) (Options {
+    gpu = true,
     ...o
   })
   | args.len () < 2 = Err "{args[0]}: unknown, or missing its value"

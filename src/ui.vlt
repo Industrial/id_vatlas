@@ -251,11 +251,14 @@ composer w atlas a = rust
   let above = y - 6.0 - 24.0 * hints.len() as f64;
   let w_key = w.clone();
   let s_up = w.shared.clone();
+  let bg = if prompt.is_empty() { "transparent" } else { "#0b1117" };
   rsx! {
       input {
           class: "composer",
           r#type: "text",
-          style: "left: {x}px; top: {y}px; width: {width}px; height: {height}px; font-size: {size}px;",
+          // Empty, it lets the scene's placeholder show through (Blitz draws no
+          // placeholder); typed in, it covers it.
+          style: "left: {x}px; top: {y}px; width: {width}px; height: {height}px; font-size: {size}px; background: {bg};",
           value: "{prompt}",
           placeholder: "Reply, / for commands, @ for anything in the graph",
           oninput: move |e: Event<FormData>| { let next = with_prompt(atlas.read().clone(), e.value()); atlas.set(next); },
@@ -293,11 +296,15 @@ app = rust
   let mut atlas = use_signal(move || w0.initial.clone());
   let shared = wiring.shared.clone();
   let paint_shared = shared.clone();
-  // A headless document (src/shot.vlt) has no window renderer: creating one
-  // probes the GPU, which a CI runner without a display cannot answer. The
-  // answer is fixed for the document's lifetime, so the hook order is too.
-  let windowed = use_hook(|| try_consume_context::<DioxusNativeWindowRenderer>().is_some());
-  let paint_id = if windowed { use_wgpu(move || GraphCanvas::new(paint_shared)) } else { 0 };
+  // On the GPU (`--gpu`) the canvas is a wgpu paint source registered with
+  // Dioxus Native's renderer; otherwise (the CPU window, a headless
+  // document) the CPU painter (src/cpu.vlt) paints it in place. Fixed for the
+  // process, so the hook order is too.
+  let on_gpu = crate::cpu::window_renderer() == Some(crate::cpu::Renderer::Gpu)
+      && try_consume_context::<DioxusNativeWindowRenderer>().is_some();
+  let cpu_shared = shared.clone();
+  use_hook(move || crate::cpu::share(cpu_shared));
+  let paint_id = if on_gpu { use_wgpu(move || GraphCanvas::new(paint_shared)) } else { crate::cpu::canvas_id() };
   let w1 = wiring.clone();
   use_hook(move || {
       if w1.live {
