@@ -24,6 +24,13 @@ font_bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/InterVa
 pub family : &'static str
 family = "Atlas Sans"
 
+-- JetBrains Mono 2.304 (SIL OFL 1.1, assets/OFL-JetBrainsMono.txt), for code.
+pub mono_bytes : &'static [u8]
+mono_bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/JetBrainsMono-Regular.ttf"))
+
+pub mono_family : &'static str
+mono_family = "Atlas Mono"
+
 -- Text layout state: a font collection with only Atlas Sans in it (no system
 -- fonts: the same glyphs everywhere) and parley's scratch space.
 pub data Fonts
@@ -45,6 +52,11 @@ font_context =
     ...FontInfoOverride::default ()
   }
   fc.collection.register_fonts (Blob::new $ Arc::new font_bytes) (Some over)
+  mono_over = FontInfoOverride {
+    family_name = Some mono_family,
+    ...FontInfoOverride::default ()
+  }
+  fc.collection.register_fonts (Blob::new $ Arc::new mono_bytes) (Some mono_over)
   fc
 
 pub fonts : Fonts
@@ -128,8 +140,12 @@ pub weighted : &mut Fonts -> &str -> f32 -> u16 -> Layout u32
 weighted f text size weight =
   mut b = f.layout.ranged_builder (&mut f.fonts) text 1.0 true
   b.push_default (StyleProperty::FontSize size)
-  b.push_default (StyleProperty::FontStack $ FontStack::Source $ Cow::Borrowed family)
-  b.push_default (StyleProperty::FontWeight $ FontWeight::new (f32::from weight))
+  -- Weight `crate::scene::mono` (1) asks for the monospace face.
+  face =
+    | weight == crate::scene::mono () = mono_family
+    | _                               = family
+  b.push_default (StyleProperty::FontStack $ FontStack::Source $ Cow::Borrowed face)
+  b.push_default (StyleProperty::FontWeight $ FontWeight::new (f32::from (weight.max 400)))
   mut l = b.build text
   l.break_all_lines None
   l.align None Alignment::Start (AlignmentOptions::default ())

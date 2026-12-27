@@ -51,6 +51,10 @@ pub data Mark
   -- x, y (vertical centre), size, colour, text, weight, alignment.
   | Text f64 f64 f64 Rgba String u16 Align
 
+-- The text weight that asks the painter for the monospace face (code).
+pub mono : u16
+mono = 1
+
 -- The five levels of detail.
 @derive Debug Clone Copy PartialEq Eq PartialOrd Ord
 pub data Detail
