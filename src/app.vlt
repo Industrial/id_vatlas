@@ -163,14 +163,84 @@ vpilot_snapshot o socket width height =
     live = false,
   }
 
--- Open the window (returns when it closes).
-window : Wiring -> ()
-window w = rust
+-- Open the window (returns when it closes): on the CPU (softbuffer, no GPU
+-- device) unless `--gpu`.
+window : crate::cpu::Renderer -> Wiring -> ()
+window how w = rust
   let attrs = WindowAttributes::default()
       .with_title("Atlas")
       .with_inner_size(LogicalSize::new(1400.0, 900.0));
-  let context: Box<dyn Fn() -> Box<dyn Any> + Send + Sync> = Box::new(move || Box::new(w.clone()) as Box<dyn Any>);
-  dioxus_native::launch_cfg(app, vec![context], vec![Box::new(Config::new().with_window_attributes(attrs))])
+  crate::cpu::set_window_renderer(how);
+  if how == crate::cpu::Renderer::Gpu {
+      let context: Box<dyn Fn() -> Box<dyn Any> + Send + Sync> = Box::new(move || Box::new(w.clone()) as Box<dyn Any>);
+      dioxus_native::launch_cfg(app, vec![context], vec![Box::new(Config::new().with_window_attributes(attrs))]);
+      return;
+  }
+  let event_loop = blitz_shell::create_default_event_loop::<blitz_shell::BlitzShellEvent>();
+  let mut vdom = dioxus::prelude::VirtualDom::new(app);
+  vdom.insert_any_root_context(Box::new(w));
+  let doc = dioxus_native::DioxusDocument::new(
+      vdom,
+      blitz_dom::DocumentConfig { font_ctx: Some(crate::paint::font_context()), ..Default::default() },
+  );
+  let renderer = softbuffer_window_renderer::SoftbufferWindowRenderer::<crate::cpu::AtlasCpu>::new();
+  let config = blitz_shell::WindowConfig::with_attributes(Box::new(doc) as _, renderer, attrs);
+  let proxy = event_loop.create_proxy();
+  let mut application = CpuWindow {
+      pending: Some(config),
+      inner: blitz_shell::BlitzApplication::new(proxy.clone()),
+      proxy,
+  };
+  if let Err(e) = event_loop.run_app(&mut application) {
+      eprintln!("atlas: the window: {e}");
+  }
+
+rust
+  use winit::application::ApplicationHandler;
+  use winit::event::{StartCause, WindowEvent};
+  use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+  use winit::window::WindowId;
+
+  type CpuRenderer = softbuffer_window_renderer::SoftbufferWindowRenderer<crate::cpu::AtlasCpu>;
+
+  /// Blitz's application with our document, on the CPU renderer (Dioxus
+  /// Native's own application is fixed to its wgpu renderer).
+  struct CpuWindow {
+      pending: Option<blitz_shell::WindowConfig<CpuRenderer>>,
+      inner: blitz_shell::BlitzApplication<CpuRenderer>,
+      proxy: EventLoopProxy<blitz_shell::BlitzShellEvent>,
+  }
+
+  impl ApplicationHandler<blitz_shell::BlitzShellEvent> for CpuWindow {
+      fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+          if let Some(config) = self.pending.take() {
+              let mut view = blitz_shell::View::init(config, event_loop, &self.proxy);
+              let id = view.window_id();
+              view.downcast_doc_mut::<dioxus_native::DioxusDocument>().initial_build();
+              view.request_redraw();
+              self.inner.windows.insert(id, view);
+          }
+          self.inner.resumed(event_loop);
+      }
+
+      fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+          self.inner.suspended(event_loop);
+      }
+
+      fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+          self.inner.new_events(event_loop, cause);
+      }
+
+      fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+          self.inner.window_event(event_loop, id, event);
+      }
+
+      fn user_event(&mut self, event_loop: &ActiveEventLoop, event: blitz_shell::BlitzShellEvent) {
+          if !matches!(event, blitz_shell::BlitzShellEvent::Embedder(_)) {
+              self.inner.user_event(event_loop, event);
+          }
+      }
+  }
 
 -- The sessions `--open` names opened, and the camera at `--zoom`, centred on
 -- the first opened (else the selected) node.
@@ -228,7 +298,7 @@ ran : Options -> std::process::ExitCode
 ran o =
   shot_to = o.screenshot.clone ()
   | shot_to is Some path = shot_code $ screenshot (&o) path
-  | _                    = window_code $ wiring_for (&o)
+  | _                    = window_code (crate::cpu::renderer_for (&o)) $ wiring_for (&o)
 
 shot_code : Result () String -> std::process::ExitCode
 shot_code r =
@@ -237,16 +307,16 @@ shot_code r =
     std::process::ExitCode::FAILURE
   | _            = std::process::ExitCode::SUCCESS
 
-window_code : Result Wiring String -> std::process::ExitCode
-window_code r =
-  | r is Ok w   = opened w
+window_code : crate::cpu::Renderer -> Result Wiring String -> std::process::ExitCode
+window_code how r =
+  | r is Ok w   = opened how w
   | r is Err why =
     eprintln! \-> "atlas: {why}"
     std::process::ExitCode::from 2
 
-opened : Wiring -> std::process::ExitCode
-opened w =
-  window w
+opened : crate::cpu::Renderer -> Wiring -> std::process::ExitCode
+opened how w =
+  window how w
   std::process::ExitCode::SUCCESS
 
 @cfg test

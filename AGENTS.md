@@ -30,8 +30,9 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/graph.vlt` | id_effect_graph's Graph service as source (watch with resume, as_of), commands through vpilot |
 | `src/demo.vlt` | The demo fleet's history and live script |
 | `src/ui.vlt` | The Dioxus components (`rsx!`) and the wiring to the effects |
-| `src/canvas.vlt` | The Blitz custom paint source: our Vello renderer into a wgpu texture |
-| `src/shot.vlt` | The headless screenshot (vello_cpu) and its test |
+| `src/cpu.vlt` | The window's renderer: the CPU (default) or `--gpu`; on the CPU one vello_cpu scene for the shell and the canvas (the canvas's custom fill painted as our marks), shown through softbuffer |
+| `src/canvas.vlt` | The Blitz custom paint source for `--gpu`: our Vello renderer into a wgpu texture |
+| `src/shot.vlt` | The headless screenshot (the window's CPU renderer into an image) and its test |
 | `src/cli.vlt` | Options and usage |
 | `src/app.vlt` | `main_code`: the window or a screenshot |
 | `assets/` | The shell's CSS, the Inter font and its licence |
@@ -62,8 +63,10 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
     the source's stream on id_effect's runtime (Dioxus owns the event loop).
   - `src/canvas.vlt`: the `CustomPaintSource` impl and wgpu texture plumbing
     (and `ATLAS_CAPTURE`, which writes the first GPU frame as a PNG).
+  - `src/cpu.vlt`: the CPU image renderer and its painter (anyrender traits).
   - `src/shot.vlt`: building a Blitz document headlessly and compositing.
-  - `src/app.vlt`: `dioxus_native::launch_cfg`.
+  - `src/app.vlt`: the CPU window (Blitz's application on softbuffer) and
+    `dioxus_native::launch_cfg` for `--gpu`.
   - `src/vpilot.vlt`: the Unix socket call, JSON parsing and request lines
     (serde_json), the wall clock for the time a poll saw something.
   - `src/graph.vlt`: the RPC client on its own tokio runtime (tokio-tungstenite
@@ -78,6 +81,11 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
   exactly (`=x.y.z`): they move together. Bump deliberately, run the full gate
   and look at a screenshot.
 - `Cargo.lock` is committed and is what Nix builds from; never hand-edit it.
+- The window renders on the CPU unless `--gpu`: Vello's GPU compute hung
+  amdgpu/radv (a ring timeout, the desktop frozen). Never make the GPU the
+  default again, and never open the GPU window (or `ATLAS_CAPTURE`) on a
+  machine someone works on to test it; use a headless Weston with
+  `--renderer=pixman` (README).
 - Tests must not open a window or need a GPU: the screenshot test renders with
   vello_cpu and the embedded font.
 - Keep the binary name `atlas`.

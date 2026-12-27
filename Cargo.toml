@@ -25,7 +25,7 @@ build = "build.rs"
 # One id_effect version per build (types do not unify across versions): pinned exactly.
 id_effect = "=0.13.0"
 
-# The shell: Dioxus components rendered by Blitz (Dioxus Native) on wgpu. No webview,
+# The shell: Dioxus components rendered by Blitz (Dioxus Native), on the CPU (wgpu with --gpu). No webview,
 # no JavaScript. Pinned exactly: Dioxus Native is young and moves between patches.
 dioxus = { version = "=0.7.10", default-features = false, features = ["macro", "html", "signals", "hooks"] }
 # hot-reload: 0.7.10 reads dioxus_cli_config for the window title without it (a build error).
@@ -36,7 +36,12 @@ dioxus-native = { version = "=0.7.10", default-features = false, features = ["sy
 # dioxus-native 0.7.10's own (anyrender 0.6, vello 0.6, wgpu 26, parley 0.6).
 anyrender = "=0.6.2"
 anyrender_vello = "=0.6.2"
-anyrender_vello_cpu = "=0.8.1"
+anyrender_vello_cpu = { version = "=0.8.1", features = ["softbuffer_window_renderer", "multithreading"] }
+# The default window renderer: vello_cpu into a softbuffer surface (no GPU device at all;
+# Vello's GPU compute hung amdgpu/radv, #19). `--gpu` keeps the wgpu one.
+softbuffer_window_renderer = "=0.1.0"
+blitz-shell = { version = "=0.2.3", default-features = false }
+winit = { version = "=0.30.13", default-features = false }
 vello = "=0.6.0"
 blitz-dom = { version = "=0.2.4", default-features = false, features = ["system_fonts"] }
 blitz-paint = { version = "=0.2.1", default-features = false }

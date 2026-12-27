@@ -7,17 +7,14 @@
 
 import std::sync::{Arc, Mutex}
 
-import anyrender::{ImageRenderer, PaintScene}
-import anyrender_vello_cpu::VelloCpuImageRenderer
+import anyrender::ImageRenderer
 import blitz_dom::DocumentConfig
 import blitz_traits::shell::{ColorScheme, Viewport}
 import dioxus::prelude::VirtualDom
 import dioxus_native::DioxusDocument
-import kurbo::{Affine, Rect}
 
-import crate::paint::{font_context, fonts, paint}
-import crate::scene::canvas_bg
-import crate::state::{Atlas, marks_of, sized}
+import crate::paint::font_context
+import crate::state::{Atlas, sized}
 import crate::ui::{Shared, Wiring, app}
 
 -- What a screenshot produced: its pixels (RGBA8), its size, and where the
@@ -47,9 +44,9 @@ shot wiring width height = rust
   doc.resolve(0.0);
   let canvas = canvas_box(&doc).ok_or_else(|| "the document has no #atlas-canvas".to_string())?;
   let atlas = sized(wiring.initial.clone(), canvas.2, canvas.3);
-  let marks = marks_of(&atlas);
-  let mut f = fonts();
-  let mut renderer = VelloCpuImageRenderer::new(width, height);
+  // The window's CPU renderer: Blitz paints the document, the canvas's custom
+  // fill is our marks (src/cpu.vlt), in document order.
+  let mut renderer = crate::cpu::AtlasCpu::with_shared(width, height, Some(wiring.shared.clone()));
   let mut pixels = Vec::new();
   // blitz-paint 0.2 counts its layers in process-wide statics and resets them
   // per paint: two paints at once (parallel tests) underflow the depth.
@@ -57,13 +54,7 @@ shot wiring width height = rust
   static PAINTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
   let _one = PAINTING.lock().unwrap_or_else(|e| e.into_inner());
   renderer.render_to_vec(
-      |scene| {
-          blitz_paint::paint_scene(scene, &doc, 1.0, width, height);
-          let at = Affine::translate((canvas.0, canvas.1));
-          scene.push_clip_layer(at, &Rect::new(0.0, 0.0, canvas.2, canvas.3));
-          paint(scene, &mut f, &marks, canvas.2, canvas.3, at, canvas_bg());
-          scene.pop_layer();
-      },
+      |scene| blitz_paint::paint_scene(scene, &doc, 1.0, width, height),
       &mut pixels,
   );
   Ok(Shot { width, height, pixels, canvas, atlas })
