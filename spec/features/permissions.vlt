@@ -1,0 +1,51 @@
+-- Area: permissions. A session's permission request: shown on its card and in
+-- its open chat, answered (allow, always, deny with a reason), and what vpilot
+-- and the graph do with the answer.
+
+import id_vbdd::tree::{Feature, Scenario, contains, feature, given_fixture, rule, scenario}
+
+import crate::spec::steps::{clicks, has, lacks_node, sees, settle, vpilot_says}
+
+-- A throwaway vpilot's session waits on a Bash permission prompt: its card
+-- selected, opened in place, the request allowed; vpilot runs the tool and
+-- the session goes back to waiting for a prompt.
+allowed_vpilot : Scenario
+allowed_vpilot =
+  steps = [
+    given_fixture "vpilot",
+    sees "#node:agent:$S",
+    has ".card.agent.waiting",
+    clicks (&["canvas.click@live", "vpilot.state.awaiting-permission"]) "#node:agent:$S",
+    has "#crumb-agent:$S",
+    clicks (&["canvas.open@selected"]) "#node:agent:$S",
+    settle 400,
+    sees "#hot:allow:perm:$S",
+    clicks (&["chat.allow@waiting-answer", "vpilot.state.idle"]) "#hot:allow:perm:$S",
+    lacks_node "#hot:allow:perm:$S",
+    vpilot_says (&["ls"]) (contains "\tidle\t"),
+  ].to_vec ()
+  scenario "vpilot-card" "a waiting session's card opened, its request allowed: vpilot runs the tool" steps
+
+-- The same on the evening demo (a replayed graph whose commands append the
+-- facts vpilot would).
+allowed_demo : Scenario
+allowed_demo =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    has ".card.agent.waiting",
+    clicks (&["canvas.click@live"]) "#node:agent:s2",
+    clicks (&["canvas.open@selected"]) "#node:agent:s2",
+    settle 400,
+    sees "#hot:allow:perm:s2/2",
+    clicks (&["chat.allow@waiting-answer"]) "#hot:allow:perm:s2/2",
+    lacks_node "#hot:allow:perm:s2/2",
+  ].to_vec ()
+  scenario "demo-card" "the demo's waiting session opened, its request allowed" steps
+
+pub area : Feature
+area =
+  rules = [
+    rule "allow" "Allow once answers the request; it leaves the card" ([allowed_vpilot (), allowed_demo ()].to_vec ()),
+  ].to_vec ()
+  feature "permissions" "A session's permission request, shown and answered" rules

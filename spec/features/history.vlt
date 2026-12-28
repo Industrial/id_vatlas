@@ -1,0 +1,7 @@
+-- Area: history. History: the drawer, its spans, rewinding and back to live.
+-- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+
+import id_vbdd::tree::{Feature, feature}
+
+pub area : Feature
+area = feature "history" "History: the drawer, its spans, rewinding and back to live" (Vec::new ())

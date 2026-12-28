@@ -1,0 +1,7 @@
+-- Area: fleet. The fleet: several hosts as one, their links.
+-- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+
+import id_vbdd::tree::{Feature, feature}
+
+pub area : Feature
+area = feature "fleet" "The fleet: several hosts as one, their links" (Vec::new ())

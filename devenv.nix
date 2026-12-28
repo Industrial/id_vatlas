@@ -19,24 +19,31 @@
     # Line coverage (`coverage`): nixpkgs' rustc has the profiler runtime, and
     # llvm-cov/llvm-profdata must come from its own LLVM.
     pkgs.cargo-llvm-cov
+    # The BDD scenarios' window mode (`bdd run --mode window`): vatlas's real
+    # window on an X server of its own, never the person's display.
+    pkgs.xorg.xvfb
   ];
 
   env.LLVM_COV = "${pkgs.rustc.llvm}/bin/llvm-cov";
   env.LLVM_PROFDATA = "${pkgs.rustc.llvm}/bin/llvm-profdata";
 
-  # `cargo run` opens a window: winit and wgpu dlopen these.
+  # `cargo run` opens a window: winit and wgpu dlopen these (X11's for Xvfb).
   env.LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
     pkgs.wayland
     pkgs.libxkbcommon
     pkgs.vulkan-loader
     pkgs.libGL
+    pkgs.xorg.libX11
+    pkgs.xorg.libXcursor
+    pkgs.xorg.libXi
+    pkgs.xorg.libXrandr
   ];
 
   scripts = {
     check.exec = ''
       set -euo pipefail
       cargo fmt --check
-      cargo clippy --locked --all-targets -- -D warnings
+      cargo clippy --locked --all-targets --features bdd -- -D warnings
       # The tests, run once: under coverage with its gate (bin/coverage), or
       # plain with CHECK_COVERAGE=0 (CI, where the coverage job is the gate).
       if [ "''${CHECK_COVERAGE:-1}" = 0 ]; then
@@ -47,6 +54,11 @@
       # The test driver end to end: the binary, over its JSON lines (headless).
       cargo build --locked --bin vatlas
       e2e/driver-smoke.sh "''${CARGO_TARGET_DIR:-target}/debug/vatlas"
+      # The BDD scenarios (fails on a FAIL or an XPASS; coverage printed);
+      # CI runs them in a job of their own (CHECK_BDD=0 here).
+      if [ "''${CHECK_BDD:-1}" = 1 ]; then
+        bdd
+      fi
       # crates.io takes no git dependencies: while id_effect_graph is one (until
       # id_effect 0.14), there is no .crate to check, and releases are GitHub-only.
       if grep -q 'git = "' Cargo.toml; then
@@ -59,6 +71,23 @@
     coverage.exec = ''
       cd "$DEVENV_ROOT"
       exec bin/coverage "$@"
+    '';
+    # The BDD scenarios (tests/vbdd.rs, spec/suite.vlt) on the vatlas and the
+    # vpilot (id_vpilot's, as Cargo.lock pins it) cargo builds here. With no
+    # arguments the whole tree: the report, the model's coverage, the JUnit
+    # file (target/vbdd/junit.xml); it fails on a problem in the suite, a
+    # failure or an unexpected pass (coverage is gated in Phase C). With
+    # arguments, id_vbdd's `vbdd ARGS` (run [--filter ID] [--mode window],
+    # coverage, tree, change new SLUG, change status).
+    bdd.exec = ''
+      set -euo pipefail
+      cd "$DEVENV_ROOT"
+      cargo build --locked --bin vatlas
+      cargo build --locked -p id_vpilot --bin vpilot
+      if [ $# -eq 0 ]; then
+        exec cargo test --locked --features bdd --test vbdd
+      fi
+      exec cargo test --locked --features bdd --test vbdd -- vbdd "$@"
     '';
     check-nix.exec = ''
       set -euo pipefail

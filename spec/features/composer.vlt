@@ -1,0 +1,7 @@
+-- Area: composer. An open card's composer: typing, sending, suggestions, mentions.
+-- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+
+import id_vbdd::tree::{Feature, feature}
+
+pub area : Feature
+area = feature "composer" "An open card's composer: typing, sending, suggestions, mentions" (Vec::new ())

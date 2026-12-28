@@ -1,0 +1,9 @@
+-- "Start a session in slot N" is drawn on an empty slot (src/scene.vlt,
+-- container_marks: `hot start`), but a click on it runs nothing (A3's model:
+-- slot.start). It should start a session in that slot, as the popover's Start
+-- does for a selected slot (`--act start`).
+
+import id_vbdd::change::{Change, adds, proposed}
+
+pub change : Change
+change = adds (proposed "0001-slot-start" "Start a session in slot N starts one" "The empty slot's button is drawn and looks like a button, but a click on it does nothing; the only way to start there is to select the slot and use its popover.") (&["session-acts/slot/start"])

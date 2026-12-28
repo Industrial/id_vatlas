@@ -1,6 +1,5 @@
 -- The interaction model: every way into vatlas, one entry each
--- (docs: /home/tom/.dotfiles/.tmp/bdd/DESIGN.md §1; until id_vbdd v0.1.0
--- exists the types are plain Voltaic data of that shape, here).
+-- (DESIGN §1 of the BDD plan), as id_vbdd's `Model` of `Entry`s.
 --
 --   handler    a click, key, wheel, drag, drop or input in the window (the
 --              DOM shell, the canvas's hotspots, winit's wheel and pinch)
@@ -17,27 +16,12 @@
 -- value it takes), keyframes for an animation, and what it does.
 --
 -- e2e coverage is the share of (entry, state) pairs (an entry without
--- states is one) and keyframes a passing scenario covers. The lint fails
--- the build when the source has a way in this model misses, or the model
--- names one that is gone: change both together.
+-- states is one) and keyframes a passing scenario covers (id_vbdd's
+-- coverage, spec/suite.vlt). The lint fails the build when the source has
+-- a way in this model misses, or the model names one that is gone: change
+-- both together.
 
-@derive Debug Clone Copy PartialEq Eq PartialOrd Ord
-pub data Kind
-  = Handler
-  | Event
-  | Timer
-  | Animation
-  | Cli
-
-@derive Debug Clone PartialEq
-pub data Entry
-  pub id        String
-  pub kind      Kind
-  pub source    String
-  pub hook      String
-  pub states    (Vec String)
-  pub keyframes (Vec String)
-  pub what      String
+import id_vbdd::model::{Entry, Kind, Model, model_of}
 
 -- The states an entry can apply in.
 pub states : Vec (&'static str, &'static str)
@@ -116,8 +100,12 @@ animation id source hook st frames what = Entry {
 lens_values : Vec (&'static str)
 lens_values = ["=all", "=waiting", "=running", "=today", "=repo", "=ticket"].to_vec ()
 
-pub model : Vec Entry
-model = [handlers (), hotspots (), events (), timers (), animations (), clis ()].concat ()
+-- Every entry, in the model's order.
+pub entries : Vec Entry
+entries = [handlers (), hotspots (), events (), timers (), animations (), clis ()].concat ()
+
+pub model : Model
+model = model_of (entries ())
 
 -- The DOM shell (src/ui.vlt) and the window (src/app.vlt).
 handlers : Vec Entry

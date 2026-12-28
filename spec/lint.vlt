@@ -33,7 +33,7 @@
 
 import std::collections::BTreeSet
 
-import crate::spec::model::{Entry, Kind}
+import id_vbdd::model::{Entry, Kind}
 
 -- A way into the app found in the source.
 @derive Debug Clone PartialEq Eq PartialOrd Ord
@@ -420,7 +420,7 @@ sources = rust
       .collect()
 
 @cfg test
-import crate::spec::model::{model, states}
+import crate::spec::model::{entries, states}
 
 @cfg test
 counted : &[Entry] -> String
@@ -431,7 +431,7 @@ test "the interaction model names every way into the app, and nothing that is go
   found = ((files.iter ()).flat_map (\f -> found_in (&f.0) (&f.1))).collect () : Vec Found
   defs = ((files.iter ()).flat_map (\f -> defined_in (&f.0) (&f.1))).collect () : Vec (String, String)
   vocabulary = ((states ()).iter ().map (\s -> s.0.to_string ())).collect () : Vec String
-  m = model ()
+  m = entries ()
   wrong = problems (&m) (&found) (&defs) (&vocabulary)
   report = wrong.join "\n"
   println! \-> "the interaction model: {m.len ()} entries, {pairs (&m)} (entry, state) pairs and keyframes\n{counted (&m)}"

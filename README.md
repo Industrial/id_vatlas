@@ -310,6 +310,13 @@ selectors and answers: [spec/ids.md](spec/ids.md). `e2e/driver-smoke.sh` opens
 a session, allows its request and stops it that way; `e2e/vpilot-smoke.sh`
 does the same against a throwaway vpilot.
 
+The behaviour is specified as a BDD tree on [id_vbdd](https://github.com/Industrial/id_vbdd):
+the interaction model ([spec/model.vlt](spec/model.vlt), every way into the app, checked
+against the source by its lint), scenarios per area ([spec/features/](spec/features/)), change
+files ([changes/](changes/)), and a Driver ([spec/driver.vlt](spec/driver.vlt)) that runs
+`vatlas --test-driver` on the demos or on a throwaway vpilot daemon with a stand-in claude.
+`devenv shell -- bdd` runs it and prints the model's coverage.
+
 The Inter font (`assets/InterVariable.ttf`, SIL Open Font License,
 `assets/OFL.txt`) is embedded, so the picture is the same on every machine.
 

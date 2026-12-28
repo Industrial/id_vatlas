@@ -1,0 +1,7 @@
+-- Area: lenses. Lenses: the rail, the drawer, saved lenses.
+-- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+
+import id_vbdd::tree::{Feature, feature}
+
+pub area : Feature
+area = feature "lenses" "Lenses: the rail, the drawer, saved lenses" (Vec::new ())

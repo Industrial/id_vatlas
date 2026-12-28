@@ -1,0 +1,27 @@
+-- Area: session-acts. What a person does to sessions: start, stop (armed,
+-- confirmed), fork, retry, edit, interrupt; the popover's and the marked
+-- set's actions.
+
+import id_vbdd::tree::{Feature, Scenario, feature, given_fixture, rule, scenario}
+
+import crate::spec::steps::{clicks, lacks_node, sees}
+
+-- changes/0001-slot-start.vlt (proposed): "Start a session in slot N" starts
+-- a session there, so the slot is no longer empty and the button goes. Today
+-- the click runs nothing, so this runs expected-fail.
+slot_start : Scenario
+slot_start =
+  steps = [
+    given_fixture "target",
+    sees "#hot:start:slot:muninn/agent-2",
+    clicks (&["slot.start"]) "#hot:start:slot:muninn/agent-2",
+    lacks_node "#hot:start:slot:muninn/agent-2",
+  ].to_vec ()
+  scenario "start" "Start a session in an empty slot starts one there" steps
+
+pub area : Feature
+area =
+  rules = [
+    rule "slot" "An empty slot's button starts a session in it" ([slot_start ()].to_vec ()),
+  ].to_vec ()
+  feature "session-acts" "What a person does to sessions" rules

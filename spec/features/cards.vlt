@@ -1,0 +1,29 @@
+-- Area: cards. Session cards and an open card's chat: the thread, its folds,
+-- its tool call rows, its scroll, copy.
+
+import id_vbdd::tree::{Feature, Scenario, feature, given_fixture, rule, scenario}
+
+import crate::spec::steps::{clicks, has, sees, settle}
+
+-- changes/0002-tool-row.vlt (proposed): a click on a tool call's row selects
+-- the call (its breadcrumb shows) and unfolds its output. Today the click is
+-- taken and changes nothing, so this runs expected-fail.
+tool_row : Scenario
+tool_row =
+  steps = [
+    given_fixture "evening",
+    clicks (&["canvas.click@live"]) "#node:agent:s2",
+    clicks (&["canvas.open@selected"]) "#node:agent:s2",
+    settle 400,
+    sees "#hot:row:tool:s2/1",
+    clicks (&["chat.tool-row@open"]) "#hot:row:tool:s2/1",
+    has "#crumb-tool:s2/1",
+  ].to_vec ()
+  scenario "select" "a click on a tool call's row selects the call" steps
+
+pub area : Feature
+area =
+  rules = [
+    rule "tool-row" "A tool call's row is a way to the call" ([tool_row ()].to_vec ()),
+  ].to_vec ()
+  feature "cards" "Session cards and an open card's chat" rules
