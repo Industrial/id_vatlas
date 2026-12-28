@@ -12,7 +12,7 @@ import crate::query::Saved
 import crate::nav::{Place, minimap_jump, visited}
 import crate::model::{Delta, Graph, Node, apply_all, empty, kind_name}
 import crate::actions::Action
-import crate::chat::{Chat, closed_reason, mentioned, opened_reason, scrolled, toggled_thought, wanted, with_reason}
+import crate::chat::{Chat, armed_stop, closed_reason, disarmed, mentioned, opened_reason, scrolled, toggled_thought, wanted, with_reason}
 import crate::scene::{Mark, detail_at, detail_name, marks}
 import crate::view::{Camera, camera, centred_on, fitted, hit_test, panned, resized, zoomed_at}
 import crate::motion::{Motion, camera_shown, carried, drawer_shown, moving, moving_on, pulse_shown, pulsed, settled, stopped_at, ticked}
@@ -141,7 +141,11 @@ received a batch =
   | batch.is_empty () = a
   | _                 =
     latest = (((batch.iter ()).map (\d -> d.at)).max ().unwrap_or a.latest).max a.latest
+    -- A selected or opened session that goes (stopped) leaves a hole where
+    -- the camera was: fit what is left.
+    there = ((((a.selected.iter ()).chain (a.opened.iter ())).filter (\id -> a.graph.nodes.contains_key (id.as_str ()))).cloned ()).collect () : Vec String
     g = apply_all a.graph (&batch)
+    gone = (there.iter ()).any (\id -> !g.nodes.contains_key (id.as_str ()))
     status = "{batch.len ()} new facts, cursor {g.cursor}"
     log = kept_log (&a.log) (&batch)
     next = Atlas {
@@ -149,6 +153,7 @@ received a batch =
       latest,
       status,
       log,
+      follow = a.follow || gone,
       ...a
     }
     | next.past.is_some () = next
@@ -273,6 +278,16 @@ hotted a h x y =
     chat = scrolled (a.chat.clone ()) (id.to_string ()) (-240.0),
     ...a
   }
+  -- Stop asks first: the icon arms it (or, again, disarms it); Stop session
+  -- beside it is the command (the shell's), and disarms.
+  | (h.strip_prefix "stop:") is Some id = Atlas {
+    chat = armed_stop (a.chat.clone ()) (id.to_string ()),
+    ...a
+  }
+  | h.starts_with ("stop!:") = Atlas {
+    chat = disarmed (a.chat.clone ()),
+    ...a
+  }
   -- "Deny with a reason" opens the request's one-line reason field; Enter
   -- there denies with it (the shell), Esc closes it.
   | (h.strip_prefix "deny:") is Some id = Atlas {
@@ -306,7 +321,7 @@ hot_command a h =
     | parts.0 == "fork"   = Some Action::Fork
     | parts.0 == "retry"  = Some Action::Retry
     | parts.0 == "edit"   = Some Action::Edit
-    | parts.0 == "stop"   = Some Action::Stop
+    | parts.0 == "stop!"  = Some Action::Stop
     | _                   = None
   node = (((shown a).nodes.get (parts.1)).cloned ()).map (\n -> with_session a n)
   node.zip action
@@ -951,9 +966,31 @@ test "a prompt's fork, retry and edit go to the session whose card holds the tur
   assert_eq! \-> ((hot_command (&a) "retry:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Retry)
   assert_eq! \-> ((hot_command (&a) "edit:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Edit)
 
-test "the open card's Stop button stops its session"
+test "the open card's Stop asks first: Stop arms it, Stop session stops, Stop again or a double-click does not"
   a = toggled_open (demo ()) ("agent:s2".to_string ())
   spot = hot_spot (&a) "stop:agent:s2"
   assert_eq! \-> hot_under (&a) spot.0 spot.1 \-> Some ("stop:agent:s2".to_string ())
-  c = (hot_command (&a) "stop:agent:s2").expect "a stop"
+  -- The icon is not the command.
+  assert! \-> (hot_command (&a) "stop:agent:s2").is_none ()
+  armed = clicked a spot.0 spot.1
+  assert_eq! \-> armed.chat.stopping \-> Some ("agent:s2".to_string ())
+  -- The confirmation sits elsewhere, so a second click on the icon is no stop.
+  confirm = hot_spot (&armed) "stop!:agent:s2"
+  assert! \-> (confirm.0 - spot.0).abs () > 20.0
+  assert_eq! \-> hot_under (&armed) spot.0 spot.1 \-> Some ("stop:agent:s2".to_string ())
+  c = (hot_command (&armed) "stop!:agent:s2").expect "a stop"
   assert_eq! \-> (c.0.id.clone (), c.1) \-> ("agent:s2".to_string (), Action::Stop)
+  -- Stop again: disarmed.
+  assert_eq! \-> (clicked (armed.clone ()) spot.0 spot.1).chat.stopping \-> None
+  -- Stopping disarms too.
+  assert_eq! \-> (clicked armed confirm.0 confirm.1).chat.stopping \-> None
+
+test "when the selected session goes (stopped), the camera fits what is left"
+  a0 = toggled_open (demo ()) ("agent:s2".to_string ())
+  a = Atlas { follow = false, camera = Camera { x = a0.camera.x + 900.0, ...a0.camera }, ...a0 }
+  assert_eq! \-> a.selected \-> Some ("agent:s2".to_string ())
+  next = (a.graph.cursor + 1, a.latest + 1)
+  gone = received a ([crate::model::delta next.0 next.1 (crate::model::Change::Gone ("agent:s2".to_string ()))].to_vec ())
+  assert! \-> gone.follow
+  assert_eq! \-> gone.camera \-> fitted gone.camera (&gone.layout)
+
