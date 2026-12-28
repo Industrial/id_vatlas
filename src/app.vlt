@@ -312,6 +312,27 @@ begun o start latest width height =
   | (o.lens_name).is_some () = with_status (chose_lens a o.lens) "no lens {(o.lens_name.clone ()).unwrap_or_default ()}"
   | _ = chose_lens a o.lens
 
+-- Whether the window paints at a redraw request. Blitz 0.2 asks for the next
+-- frame after every frame while the document has a `canvas` (its
+-- `is_animating`), so on its own the window repaints forever: about two
+-- cores and a growing heap with nothing happening. That request is the
+-- echo of the frame just painted: it paints only when something happened
+-- since (an input, a resize, the app rendered again: `touched`, `changed`).
+-- A request that is no echo (the window was exposed, the first frame) always
+-- paints.
+pub paints : bool -> bool -> bool -> bool
+paints echo touched changed = !echo || touched || changed
+
+test "the window paints when something happened, not on the echo of its own last frame"
+  -- Idle: the echo of the last frame, nothing since: no paint.
+  assert! \-> !(paints true false false)
+  -- An input or a resize since the last frame.
+  assert! \-> paints true true false
+  -- The app rendered again (a new state: motion, a batch from the source).
+  assert! \-> paints true false true
+  -- Not an echo: the window was exposed, or the first frame.
+  assert! \-> paints false false false
+
 -- Open the window (returns when it closes): on the CPU (softbuffer, no GPU
 -- device) unless `--gpu`.
 window : crate::cpu::Renderer -> Wiring -> ()
@@ -339,6 +360,9 @@ window how w = rust
       pending: Some(config),
       inner: blitz_shell::BlitzApplication::new(proxy.clone()),
       proxy,
+      echo: false,
+      touched: false,
+      painted: 0,
   };
   if let Err(e) = event_loop.run_app(&mut application) {
       eprintln!("atlas: the window: {e}");
@@ -358,6 +382,13 @@ rust
       pending: Option<blitz_shell::WindowConfig<CpuRenderer>>,
       inner: blitz_shell::BlitzApplication<CpuRenderer>,
       proxy: EventLoopProxy<blitz_shell::BlitzShellEvent>,
+      /// The next redraw request may be the echo of the frame just painted
+      /// (see `paints`).
+      echo: bool,
+      /// A window event other than a redraw came since the last frame.
+      touched: bool,
+      /// The app's render count (`Shared.frame`) at the last frame.
+      painted: u64,
   }
 
   /// A text input (or text in one) that is still in the document.
@@ -426,6 +457,18 @@ rust
               if let Some(view) = self.inner.windows.get_mut(&id) {
                   focus_kept(view.downcast_doc_mut::<dioxus_native::DioxusDocument>(), press);
               }
+          }
+          if matches!(event, WindowEvent::RedrawRequested) {
+              let frame = crate::cpu::shared_frame();
+              if !paints(self.echo, self.touched, frame != self.painted) {
+                  self.echo = false;
+                  return;
+              }
+              self.echo = true;
+              self.touched = false;
+              self.painted = frame;
+          } else {
+              self.touched = true;
           }
           self.inner.window_event(event_loop, id, event);
       }

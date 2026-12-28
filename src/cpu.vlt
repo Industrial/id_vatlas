@@ -62,6 +62,11 @@ rust
       SHARED.with(|c| *c.borrow_mut() = Some(shared));
   }
 
+  /// How many times the app has rendered (`Shared.frame`), 0 before it shares.
+  pub fn shared_frame() -> u64 {
+      SHARED.with(|c| c.borrow().as_ref().and_then(|s| s.lock().ok().map(|s| s.frame)).unwrap_or(0))
+  }
+
   /// vello_cpu with the canvas painted in: the image renderer the softbuffer
   /// window renderer drives, and the screenshot's.
   pub struct AtlasCpu {
