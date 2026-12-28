@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.0
+
+### Features
+
+- feat: branch edges point at their turn, a composer per open card, wheel and pinch zoom; the program is vatlas (#52) (1ad4a9e)
+
+### Fixes and other changes
+
+- chore(deps): bump id_vpilot to v0.8.4 (#54) (e025671)
+
 ## 0.9.3
 
 ### Idle and memory, Stop
