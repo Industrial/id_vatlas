@@ -25,7 +25,7 @@ import crate::lens::{Lens, lens_count, lens_name, lens_query, lenses}
 import crate::model::{Delta, Node, clock}
 import crate::source::{DriverTool, SourceTool}
 import crate::chat::{asked_for, stream_ended, suggestions, to_watch, watched, with_blob, with_partial_at}
-import crate::state::{Atlas, Drawer, blobs_wanted, composer_box, dragged, esc_interrupts, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pressed, reason_box, reason_closed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, prompt_for, reply_of, with_reply, with_reason_text, with_span, with_status, zoomed}
+import crate::state::{Atlas, Drawer, blobs_wanted, dragged, esc_interrupts, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pressed, reason_box, reason_closed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, prompt_for, reply_of, with_reply, with_reason_text, with_span, with_status, zoomed}
 
 -- The canvas's origin in the window: the rail's width, the top bar's height
 -- (theme.vlt, which the CSS reads too).
@@ -337,8 +337,14 @@ copied atlas text = rust
 composer : Wiring -> Signal Atlas -> &Atlas -> Element
 composer w atlas a = rust
   let reason = reason_input(w.clone(), atlas, a);
-  let main = composer_input(w, atlas, a);
-  rsx! { {main} {reason} }
+  // One per open card on screen, each its own session's.
+  let boxes = crate::state::composer_boxes(a);
+  rsx! {
+      for b in boxes {
+          Fragment { key: "{b.0}", {composer_input(w.clone(), atlas, a, b)} }
+      }
+      {reason}
+  }
 
 -- A request's reason field (after "Deny with a reason"): a text box laid
 -- over the painted field. Enter denies with what is typed (empty: a plain
@@ -388,12 +394,10 @@ reason_input w atlas a = rust
       }
   }
 
-composer_input : Wiring -> Signal Atlas -> &Atlas -> Element
-composer_input w atlas a = rust
+composer_input : Wiring -> Signal Atlas -> &Atlas -> (String, f64, f64, f64, f64) -> Element
+composer_input w atlas a b = rust
   let mut atlas = atlas;
-  let Some((card, x, y, width, height)) = composer_box(a) else {
-      return rsx! {};
-  };
+  let (card, x, y, width, height) = b;
   if a.as_of.is_some() {
       return rsx! {};
   }
@@ -591,6 +595,47 @@ test "the same failure twice is shown and logged twice; a status seen once is no
   assert_eq! \-> fresh_error (&seen) two.said (&two.status) \-> Some (failed)
   ok = with_status two ("Send prompt on s1: sent".to_string ())
   assert_eq! \-> fresh_error (&seen) ok.said (&ok.status) \-> None
+
+-- A wheel turned or a pinch over the canvas. Blitz 0.2 gives the page no
+-- wheel data (`onwheel` panics), so the window (src/app.vlt) takes it from
+-- winit before Blitz does and offers it here: where (canvas px), how many
+-- notches (up is positive; a pinch as the notches of its factor), and
+-- whether it only zooms (Ctrl held, a pinch).
+@derive Debug Clone Copy PartialEq
+pub data Wheel
+  pub x       f64
+  pub y       f64
+  pub notches f64
+  pub zoom    bool
+
+-- The window offers a wheel; `wheeled_in` takes it.
+pub wheel_turned : Wheel -> ()
+wheel_turned w = rust
+  let _ = wheel_queue().try_offer::<id_effect::Never, HNil>(w).try_block_on()
+
+rust
+  static WHEELS: std::sync::OnceLock<id_effect::Queue<Wheel>> = std::sync::OnceLock::new();
+
+  /// The wheels the window saw and the app has not applied yet.
+  pub fn wheel_queue() -> id_effect::Queue<Wheel> {
+      WHEELS.get_or_init(id_effect::Queue::unbounded).clone()
+  }
+
+-- The wheels the window saw, applied to the state as they come (pulled
+-- from the queue as an id_effect stream on its runtime; several at once are
+-- applied in order, one render).
+wheeled_in : Signal Atlas -> Arc (Mutex Shared) -> ()
+wheeled_in atlas shared = rust
+  let mut atlas = atlas;
+  let wheels: Stream<Wheel, id_effect::Never, HNil> = Stream::from_queue(wheel_queue());
+  spawn(async move {
+      let mut wheels = wheels;
+      while let Exit::Success(Some((chunk, rest))) = Runtime::global().run(wheels.next_chunk()).await {
+          let next = chunk.into_vec().into_iter().fold(current(atlas, &shared), |a, w| crate::state::wheeled(a, w.x, w.y, w.notches, w.zoom));
+          atlas.set(next);
+          wheels = rest;
+      }
+  })
 
 -- Keep the state's camera the size of the canvas the painter last painted
 -- (the window starts at one size and is resized; the DOM overlays, the
@@ -838,10 +883,15 @@ app = rust
   let paint_id = if on_gpu { use_wgpu(move || GraphCanvas::new(paint_shared)) } else { crate::cpu::canvas_id() };
   let w1 = wiring.clone();
   let s_sync = shared.clone();
+  let s_wheel = shared.clone();
   use_hook(move || {
       if w1.live {
           feed(w1.clone(), atlas);
           synced(atlas, s_sync);
+      }
+      // Only the CPU window takes wheels from winit (src/app.vlt).
+      if crate::cpu::window_renderer() == Some(crate::cpu::Renderer::Cpu) {
+          wheeled_in(atlas, s_wheel);
       }
   });
   // The open chats' long texts and partial text: asked for once each, as

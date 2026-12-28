@@ -148,7 +148,7 @@ dialled_to m = rust
       let quic = Arc::new(QuicTransport::try_new(config).map_err(|e| format!("the mesh's QUIC: {e}"))?);
       let mut registry = BehaviorRegistry::new();
       MeshRpc::register_behavior(&mut registry);
-      let name = format!("atlas-{}@{}", std::process::id(), crate::vpilot::host_name());
+      let name = format!("vatlas-{}@{}", std::process::id(), crate::vpilot::host_name());
       let id = NodeId::fresh(&NodeName::new(name.as_str()));
       let mesh = Mesh::new(id.clone(), ProcessNode::new(NodeName::new(id.name())), registry);
       let rpc = MeshRpc::new(id.clone(), mesh).map_err(|e| format!("the mesh's RPC: {e}"))?;

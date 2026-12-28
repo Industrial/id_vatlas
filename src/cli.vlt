@@ -3,16 +3,16 @@
 import crate::lens::Lens
 
 pub usage : &'static str
-usage = """atlas: a graph browser for everything your coding agents do
+usage = """vatlas: a graph browser for everything your coding agents do
 
 usage:
-  atlas                              open the window on vpilot (its socket exists) or the demo
-  atlas --remote NAME=HOST[:PORT]    and other hosts' vpilot over the mesh, merged into one picture (repeatable)
-  atlas --demo [evening|fleet|target]  the scripted demo (fleet: two hosts, one over the mesh; target: the design's morning)
-  atlas --screenshot FILE [options]  render to a PNG without a window (same source as the window)
-  atlas --act ACTION --on ID [--text T]  one action through the same sources, then exit (the result on stdout)
-  atlas --gpu                        the window on the GPU (wgpu); may hang some AMD/radv GPUs
-  atlas --help
+  vatlas                             open the window on vpilot (its socket exists) or the demo
+  vatlas --remote NAME=HOST[:PORT]   and other hosts' vpilot over the mesh, merged into one picture (repeatable)
+  vatlas --demo [evening|fleet|target]  the scripted demo (fleet: two hosts, one over the mesh; target: the design's morning)
+  vatlas --screenshot FILE [options] render to a PNG without a window (same source as the window)
+  vatlas --act ACTION --on ID [--text T]  one action through the same sources, then exit (the result on stdout)
+  vatlas --gpu                       the window on the GPU (wgpu); may hang some AMD/radv GPUs
+  vatlas --help
 
 options:
   --lens all|waiting|running|today|repo|ticket|fleet|NAME  the lens to open with (default: all, no filter; NAME: a saved lens)
@@ -29,7 +29,7 @@ options:
   --remote NAME=HOST[:PORT]          another host's vpilot daemon over the mesh (vpilot 0.8 --mesh-listen; port 7818)
   --mesh-dir DIR                     this node's certificate, the pinned peers and the cookie (default vpilot's: STATE/vpilot/mesh)
   --key FILE                         the SSH key acts on other hosts are signed with (default vpilot's; an ssh-agent key works)
-  --fleet FILE                       the fleet file (default $XDG_CONFIG_HOME/atlas/fleet, when it exists)
+  --fleet FILE                       the fleet file (default $XDG_CONFIG_HOME/vatlas/fleet, when it exists; atlas/fleet before 0.9.4)
   --act ACTION                       allow, always, deny, send, interrupt, stop, start, fork, retry or edit
   --on ID                            the node it acts on: a node id, vpilot's session id, or HOST/ID
   --text T                           the prompt (send, edit) or the reason (deny)
@@ -265,7 +265,7 @@ parsed args o =
     | _                      = Err "{flag}: unknown option"
 
 
--- The fleet file ($XDG_CONFIG_HOME/atlas/fleet): one setting per line,
+-- The fleet file ($XDG_CONFIG_HOME/vatlas/fleet): one setting per line,
 --   remote NAME HOST[:PORT]
 --   mesh-dir DIR
 --   key FILE

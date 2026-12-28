@@ -49,5 +49,19 @@ for the zoom was not measured.
   arboard) instead.
 - The markdown is a subset (paragraphs, headings, bullets, fenced code;
   bold and code ticks dropped), in `chat.vlt`, pure and tested.
-- The thread scrolls by its ▲/▼ buttons until Blitz has wheel events (#4).
-- A second open card's composer is not overlaid: the first one on screen is.
+- The thread scrolls by its ▲/▼ buttons, and (0.9.4) by the wheel.
+- (Until 0.9.4) a second open card's composer was not overlaid: only the first one on screen was.
+
+## Since
+
+- id_vatlas 0.9.4 (#23): every open card on screen gets its own `input`
+  over its `compose:` hotspot (`state::composer_boxes`); a chip dropped on
+  any of them is mentioned in that session's draft.
+- id_vatlas 0.9.4 (#4): the CPU window takes the wheel and the pinch from
+  winit before Blitz does (`src/app.vlt`), when the pointer is over the
+  canvas, and hands them to the app through an id_effect queue
+  (`ui::Wheel`). Over an open chat longer than its card the wheel scrolls
+  the thread; elsewhere, with Ctrl, or as a pinch it zooms about the
+  pointer. Blitz 0.2 still has no wheel data for the page and still panics
+  on `element_coordinates`, so `onwheel` stays unused and pointer positions
+  keep the fixed canvas origin.

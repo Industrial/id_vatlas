@@ -79,12 +79,44 @@ single_wiring o =
       live = true,
     }
 
--- The fleet file: `--fleet`, else `$XDG_CONFIG_HOME/atlas/fleet` (or
--- ~/.config) when it exists.
+-- The config directory's parent: `$XDG_CONFIG_HOME`, else ~/.config.
+config_base : Option String
+config_base = ((std::env::var "XDG_CONFIG_HOME").ok ()).or (((std::env::var "HOME").ok ()).map (\h -> "{h}/.config"))
+
+-- A file of vatlas's configuration in a config base: `BASE/vatlas/NAME`,
+-- or, while only the old one is there, `BASE/atlas/NAME` (before 0.9.4 the
+-- program was called atlas). Read and appended to where it is found; a new
+-- file goes under vatlas.
+pub config_in : &str -> &str -> String
+config_in base name =
+  new = "{base}/vatlas/{name}"
+  old = "{base}/atlas/{name}"
+  | !(std::path::Path::new (&new)).exists () && (std::path::Path::new (&old)).exists () = old
+  | _ = new
+
+test "the config is under vatlas, the old atlas directory read while it is the only one"
+  pid = std::process::id ()
+  base = (std::env::temp_dir ()).join "vatlas-config-test-{pid}"
+  b = base.to_string_lossy ().to_string ()
+  new_fleet = "{b}/vatlas/fleet"
+  old_fleet = "{b}/atlas/fleet"
+  new_lenses = "{b}/vatlas/lenses"
+  _ = std::fs::remove_dir_all (&base)
+  assert_eq! \-> config_in (&b) "fleet" \-> new_fleet.clone ()
+  _ = std::fs::create_dir_all (base.join "atlas")
+  _ = std::fs::write (base.join "atlas/fleet") "remote muninn 100.64.0.7:7818\n"
+  assert_eq! \-> config_in (&b) "fleet" \-> old_fleet
+  assert_eq! \-> config_in (&b) "lenses" \-> new_lenses
+  _ = std::fs::create_dir_all (base.join "vatlas")
+  _ = std::fs::write (base.join "vatlas/fleet") "remote mimir 100.64.0.8:7818\n"
+  assert_eq! \-> config_in (&b) "fleet" \-> new_fleet
+  _ = std::fs::remove_dir_all (&base)
+
+-- The fleet file: `--fleet`, else `$XDG_CONFIG_HOME/vatlas/fleet` (or
+-- ~/.config; `atlas/fleet` while that is the only one) when it exists.
 pub fleet_file : &Options -> Result FleetFile String
 fleet_file o =
-  base = ((std::env::var "XDG_CONFIG_HOME").ok ()).or (((std::env::var "HOME").ok ()).map (\h -> "{h}/.config"))
-  usual = base.map (\b -> "{b}/atlas/fleet")
+  usual = (config_base ()).map (\b -> config_in (&b) "fleet")
   | o.fleet.clone () is Some f = fleet_read (&f)
   | usual.clone () is Some f && (std::path::Path::new (&f)).exists () = fleet_read (&f)
   | _ = Ok (FleetFile::default ())
@@ -293,11 +325,10 @@ vpilot_snapshot o socket width height =
     live = false,
   }
 
--- The saved lenses' file: `$XDG_CONFIG_HOME/atlas/lenses` (or ~/.config).
+-- The saved lenses' file: `$XDG_CONFIG_HOME/vatlas/lenses` (or ~/.config;
+-- `atlas/lenses` while that is the only one).
 pub lenses_file : Option String
-lenses_file =
-  base = ((std::env::var "XDG_CONFIG_HOME").ok ()).or (((std::env::var "HOME").ok ()).map (\h -> "{h}/.config"))
-  base.map (\b -> "{b}/atlas/lenses")
+lenses_file = (config_base ()).map (\b -> config_in (&b) "lenses")
 
 -- The saved lenses, read once at start (none when there is no file).
 pub saved_lenses : Vec crate::query::Saved
@@ -333,13 +364,20 @@ test "the window paints when something happened, not on the echo of its own last
   -- Not an echo: the window was exposed, or the first frame.
   assert! \-> paints false false false
 
+-- The program's name: the binary, the window's title and its app id.
+pub app_name : &'static str
+app_name = "vatlas"
+
 -- Open the window (returns when it closes): on the CPU (softbuffer, no GPU
 -- device) unless `--gpu`.
 window : crate::cpu::Renderer -> Wiring -> ()
 window how w = rust
   let attrs = WindowAttributes::default()
-      .with_title("Atlas")
+      .with_title(app_name())
       .with_inner_size(LogicalSize::new(1400.0, 900.0));
+  // The app id: Wayland's app_id, X11's WM_CLASS.
+  let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, app_name(), app_name());
+  let attrs = winit::platform::x11::WindowAttributesExtX11::with_name(attrs, app_name(), app_name());
   crate::cpu::set_window_renderer(how);
   if how == crate::cpu::Renderer::Gpu {
       let context: Box<dyn Fn() -> Box<dyn Any> + Send + Sync> = Box::new(move || Box::new(w.clone()) as Box<dyn Any>);
@@ -365,7 +403,7 @@ window how w = rust
       painted: 0,
   };
   if let Err(e) = event_loop.run_app(&mut application) {
-      eprintln!("atlas: the window: {e}");
+      eprintln!("vatlas: the window: {e}");
   }
 
 rust
@@ -425,6 +463,34 @@ rust
       }
   }
 
+  /// A wheel turned or a pinch with the pointer over the canvas, as a
+  /// `Wheel` in canvas pixels; `None` for any other event or place.
+  fn on_canvas(view: &mut blitz_shell::View<CpuRenderer>, event: &WindowEvent) -> Option<crate::ui::Wheel> {
+      let ctrl = view.keyboard_modifiers.state().control_key();
+      let (notches, zoom) = match event {
+          WindowEvent::MouseWheel { delta: winit::event::MouseScrollDelta::LineDelta(_, y), .. } => (*y as f64, ctrl),
+          WindowEvent::MouseWheel { delta: winit::event::MouseScrollDelta::PixelDelta(p), .. } => {
+              (crate::state::pixel_notches(p.to_logical::<f64>(view.window.scale_factor()).y), ctrl)
+          }
+          WindowEvent::PinchGesture { delta, .. } => (crate::state::pinch_notches(*delta), true),
+          _ => return None,
+      };
+      let (x, y) = view.mouse_pos;
+      let doc = view.downcast_doc_mut::<dioxus_native::DioxusDocument>();
+      let hover = doc.get_hover_node_id()?;
+      let canvas = doc.get_element_by_id("atlas-canvas");
+      let canvas_box = doc.get_element_by_id("atlas-canvas-box");
+      if Some(hover) != canvas && Some(hover) != canvas_box {
+          return None;
+      }
+      Some(crate::ui::Wheel {
+          x: x as f64 - crate::ui::canvas_left(),
+          y: y as f64 - crate::ui::canvas_top(),
+          notches,
+          zoom,
+      })
+  }
+
   impl ApplicationHandler<blitz_shell::BlitzShellEvent> for CpuWindow {
       fn resumed(&mut self, event_loop: &ActiveEventLoop) {
           if let Some(config) = self.pending.take() {
@@ -457,6 +523,14 @@ rust
               if let Some(view) = self.inner.windows.get_mut(&id) {
                   focus_kept(view.downcast_doc_mut::<dioxus_native::DioxusDocument>(), press);
               }
+          }
+          // A wheel or a pinch over the canvas zooms or scrolls the graph
+          // (src/ui.vlt's `Wheel`); over anything else (a drawer, the
+          // palette) Blitz scrolls the page as before.
+          if let Some(w) = self.inner.windows.get_mut(&id).and_then(|view| on_canvas(view, &event)) {
+              crate::ui::wheel_turned(w);
+              self.touched = true;
+              return;
           }
           if matches!(event, WindowEvent::RedrawRequested) {
               let frame = crate::cpu::shared_frame();
@@ -590,7 +664,7 @@ screenshot o path =
   }
   s = (crate::shot::shot framed_w o.width o.height)?
   (crate::shot::write_png (&s) (&path))?
-  eprintln! \-> "atlas: wrote {path} ({o.width}x{o.height}, {s.atlas.layout.bodies.len ()} nodes, canvas {s.canvas | ?})"
+  eprintln! \-> "vatlas: wrote {path} ({o.width}x{o.height}, {s.atlas.layout.bodies.len ()} nodes, canvas {s.canvas | ?})"
   Ok ()
 
 
@@ -653,12 +727,12 @@ act_code : &Options -> std::process::ExitCode
 act_code o =
   a = ((o.act.as_ref ()).and_then (\s -> action_named s))
   | o.on.is_none () || a.is_none () =
-    eprintln! \-> "atlas: --act ACTION --on ID\n\n{usage ()}"
+    eprintln! \-> "vatlas: --act ACTION --on ID\n\n{usage ()}"
     std::process::ExitCode::from 2
   | _ =
     w = wiring_for o
     | w is Err why =
-      eprintln! \-> "atlas: {why}"
+      eprintln! \-> "vatlas: {why}"
       std::process::ExitCode::from 2
     | w is Ok wiring =
       r = act_now wiring ((o.on.clone ()).unwrap_or_default ()) (a.unwrap_or (crate::actions::Action::Stop)) ((o.text.clone ()).unwrap_or_default ())
@@ -666,7 +740,7 @@ act_code o =
         println! \-> "{r.1}"
         std::process::ExitCode::SUCCESS
       | _ =
-        eprintln! \-> "atlas: {r.1}"
+        eprintln! \-> "vatlas: {r.1}"
         std::process::ExitCode::FAILURE
 
 -- Drive the sources, wait for the node, perform the action: whether it was
@@ -730,7 +804,7 @@ main_code =
     println! \-> "{usage ()}"
     std::process::ExitCode::SUCCESS
   | parsed is Err why =
-    eprintln! \-> "atlas: {why}\n\n{usage ()}"
+    eprintln! \-> "vatlas: {why}\n\n{usage ()}"
     std::process::ExitCode::from 2
   | parsed is Ok (Command::Run o) = ran o
 
@@ -744,7 +818,7 @@ ran o =
 shot_code : Result () String -> std::process::ExitCode
 shot_code r =
   | r is Err why =
-    eprintln! \-> "atlas: {why}"
+    eprintln! \-> "vatlas: {why}"
     std::process::ExitCode::FAILURE
   | _            = std::process::ExitCode::SUCCESS
 
@@ -752,7 +826,7 @@ window_code : crate::cpu::Renderer -> Result Wiring String -> std::process::Exit
 window_code how r =
   | r is Ok w   = opened how w
   | r is Err why =
-    eprintln! \-> "atlas: {why}"
+    eprintln! \-> "vatlas: {why}"
     std::process::ExitCode::from 2
 
 opened : crate::cpu::Renderer -> Wiring -> std::process::ExitCode

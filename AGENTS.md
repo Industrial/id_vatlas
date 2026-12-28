@@ -1,7 +1,7 @@
 # Agent instructions
 
 id_vatlas is one program in its own repository: a crate (`id_vatlas`, binary
-`atlas`) and a flake (package, overlay, checks). It is part of a set of `id_v*`
+`vatlas`) and a flake (package, overlay, checks). It is part of a set of `id_v*`
 tools kept on each other's latest releases by
 [equilibrium](https://github.com/Industrial/equilibrium).
 
@@ -60,7 +60,7 @@ Run everything through devenv; nothing else is assumed on PATH.
 devenv shell -- check       # fmt, clippy -D warnings, tests, cargo package
 devenv shell -- check-nix   # alejandra, nix flake check (the package with its tests)
 devenv test                 # both: the CI gate
-devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
+devenv shell -- cargo run -- --screenshot /tmp/vatlas.png   # look at it
 ```
 
 ## Rules
@@ -91,7 +91,10 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
 - No hand-rolled threads, loops or retries: use id_effect's streams, queues
   and effects.
 - Never attach `onwheel` or read element coordinates: Blitz 0.2 leaves wheel
-  data and `element_coordinates` unimplemented (they panic). Pointer positions
+  data and `element_coordinates` unimplemented (they panic). The wheel and
+  the pinch come from winit instead: the CPU window (`src/app.vlt`) takes
+  them while the pointer is over the canvas and offers a `ui::Wheel` to an
+  id_effect queue the app reads (`--gpu` has no wheel zoom). Pointer positions
   are client coordinates minus the canvas origin (`canvas_left`/`canvas_top`
   in `src/ui.vlt`, read from `src/theme.vlt`'s `rail_w` and `top_h`, which the
   CSS gets as `--rail-w`/`--top-h`): change sizes in `theme.vlt` only.
@@ -106,7 +109,7 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
   `--renderer=pixman` (README).
 - Tests must not open a window or need a GPU: the screenshot test renders with
   vello_cpu and the embedded font.
-- Keep the binary name `atlas`.
+- Keep the binary name `vatlas` (it was `atlas` before 0.9.4; nixpkgs has another `atlas`, so there is no alias).
 - Commits are conventional (`feat:`, `fix:`, `chore:` …): equilibrium picks the
   next release version from them.
 

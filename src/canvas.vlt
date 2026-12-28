@@ -106,7 +106,7 @@ instance CustomPaintSource GraphCanvas
       gpu.renderer.render_to_texture(&gpu.device, &gpu.queue, &scene, &view, &params).ok()?;
       if let Some(path) = self.capture.take_if(|_| marks.len() > 10) {
           let written = captured(&gpu.device, &gpu.queue, texture, width, height, &path);
-          eprintln!("atlas: capture {path}: {written:?}");
+          eprintln!("vatlas: capture {path}: {written:?}");
       }
       Some(handle.clone())
 
