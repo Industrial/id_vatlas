@@ -357,7 +357,7 @@ link_down l why =
   }
   | _ = Link {
     state = "offline".to_string (),
-    why = "Not reachable: {why}. Atlas tries again every 2 s.",
+    why = "Not reachable: {why}. Trying again every 2\u{a0}s.",
     fails,
     ...l.clone ()
   }

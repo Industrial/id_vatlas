@@ -90,7 +90,7 @@ mesh_source to = MeshSource {
   to = to.clone (),
   mirror = GraphSource {
     host = to.name.clone (),
-    place = "over the mesh · {to.at}",
+    place = "over the mesh".to_string (),
     ...graph_source ("mesh:{to.name}".to_string ()) (String::new ())
   },
 }
@@ -436,7 +436,7 @@ test "a remote is NAME=HOST[:PORT] or a bare host"
 test "a remote's source mirrors a graph that says where it lives"
   s = mesh_source (a_remote ())
   assert_eq! \-> s.mirror.host \-> "muninn"
-  assert_eq! \-> s.mirror.place \-> "over the mesh · 127.0.0.1:9"
+  assert_eq! \-> s.mirror.place \-> "over the mesh"
   assert_eq! \-> remote_of (&s.to) \-> id_vpilot::mesh::Remote { at = "127.0.0.1:9".to_string (), dir = "/nowhere".to_string (), key = "/nowhere/key".to_string () }
   c = mesh_commands (&s)
   assert_eq! \-> c.vpilot.mesh \-> Some (a_remote ())

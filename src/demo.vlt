@@ -326,7 +326,7 @@ in_part host c =
 -- A host as the fleet shows it: online, and where it lives.
 fleet_host : Change -> Change
 fleet_host c =
-  | &c is NodeUp h && h.id == "host:muninn" = n "host:muninn" Host "muninn" (&[("role", "laptop · over the mesh · 100.64.0.7:7818"), ("state", "online")]) h.since
+  | &c is NodeUp h && h.id == "host:muninn" = n "host:muninn" Host "muninn" (&[("role", "laptop · over the mesh"), ("state", "online")]) h.since
   | &c is NodeUp h && h.id == "host:drakkar" = n "host:drakkar" Host "drakkar" (&[("role", "desktop · 2 slots · here"), ("state", "online")]) h.since
   | _ = c
 
