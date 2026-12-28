@@ -2,6 +2,38 @@
 
 ## 0.10.0
 
+### Breaking: the program is `vatlas`
+
+The binary is now `vatlas`, not `atlas`. Scripts, launchers and keybindings
+that call `atlas` must call `vatlas`. There is no `atlas` alias, because
+nixpkgs already has an `atlas` (Ariga's schema tool).
+
+- The window title, the app id (Wayland app_id, X11 WM_CLASS) and `--help`
+  say vatlas. Log lines start with `vatlas:`.
+- The config is in `$XDG_CONFIG_HOME/vatlas/` (`fleet`, `lenses`). While a
+  file is only in `~/.config/atlas/`, it is read from there, and lenses are
+  added to it.
+- Sessions started from vatlas get branches named `vatlas/<ms>`. Its mesh
+  node is `vatlas-<pid>@<host>`.
+- The release binary is `vatlas-vX.Y.Z-x86_64-linux`.
+
+### Branch edges, composers, zoom
+
+- **Branch edges point at their turn** (#30). A fork, retry or edit leaves
+  its card with its label just above it. In an open chat it ends at the row
+  of the turn it forked at or redoes, with an arrow. On a closed card the
+  ends spread down its side. The branch column stands 56 px clear of the
+  session, and the curves draw over the region fill.
+- **A composer for every open card** (#23). Each open card on screen takes
+  its own text. A chip dropped on any composer is mentioned in that draft.
+- **Wheel and pinch zoom** (#4). The wheel zooms about the pointer. Over an
+  open chat that is longer than its card, it scrolls the thread instead.
+  Ctrl+wheel and a pinch always zoom. Pinch comes through winit on macOS
+  only. `--gpu` has no wheel zoom.
+
+The boards still differ from the target by 0.31 %, 0.27 % and 0.43 %. Idle
+stays at 0.18 % CPU with flat memory.
+
 ### Features
 
 - feat: branch edges point at their turn, a composer per open card, wheel and pinch zoom; the program is vatlas (#52) (1ad4a9e)
