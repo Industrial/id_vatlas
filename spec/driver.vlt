@@ -16,7 +16,11 @@
 --                            `permission`), with one session ($S) in the
 --                            state the play leads to (permission: waiting on a
 --                            Bash permission prompt; idle: at its input box);
---                            vatlas on `--vpilot SOCKET`
+--                            vatlas on `--vpilot SOCKET`. The permission-*
+--                            plays wait on the same prompt and take another
+--                            answer (always, deny, reason, noreason: a prompt
+--                            with no No); `ask` is permission's play left idle
+--                            for the scenario to send its prompt
 --   graph[:PLAY]             the same daemon; vatlas on its Graph service
 --                            (`--graph ws://…/rpc/ws --graph-token FILE`)
 --   none                     no vatlas running: only CLI acts
