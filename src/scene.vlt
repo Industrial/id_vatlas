@@ -463,7 +463,7 @@ chip_marks out g id b c d =
     y1 = s.1 + 18.0 * z
     icon_at out icon (s.0 + 12.0 * z) (y1 - 7.0 * z) (14.0 * z) col
     parts = (n.map (\n -> outside_parts n)).unwrap_or ((b.label.clone (), String::new ()))
-    text_at out (s.0 + 33.0 * z) y1 (12.0 * z) (fg ()) (&parts.0) 600 (s.2 * 0.5)
+    text_at out (s.0 + 33.0 * z) y1 (legible (12.0 * z) s.3) (fg ()) (&parts.0) 600 (s.2 * 0.5)
     note_right out (&note) (s.0 + s.2 - 12.0 * z) y1 (11.0 * z) z
     text_at out (s.0 + 12.0 * z) (s.1 + 38.0 * z) (12.0 * z) (mute ()) (&parts.1) 400 (s.2 - 24.0 * z)
   | _ =
@@ -472,9 +472,17 @@ chip_marks out g id b c d =
     icon_at out icon (s.0 + 10.0 * z) (cy - 7.0 * z) (14.0 * z) col
     name = chip_name n (&b.label)
     note_w = diff_width (&note) (11.0 * z)
-    text_at out (s.0 + 32.0 * z) cy (12.0 * z) (fg ()) (&name) mono (s.2 - 52.0 * z - note_w)
+    text_at out (s.0 + 32.0 * z) cy (legible (12.0 * z) s.3) (fg ()) (&name) mono (s.2 - 52.0 * z - note_w)
     diff_right out (&note) (s.0 + s.2 - 10.0 * z) cy (11.0 * z) (faint ())
   ()
+
+-- A chip's text size: as drawn, else 9 px (the smallest drawn) while the
+-- chip is tall enough to hold it, so names stay from 75 % down to the fleet.
+legible : f64 -> f64 -> f64
+legible size room =
+  | size >= 9.0  = size
+  | room >= 16.0 = 9.0
+  | _            = size
 
 -- A chip's name: a file's base name, else its label.
 chip_name : Option (&Node) -> &str -> String
@@ -794,6 +802,7 @@ open_marks out g n content s c st now deep chat =
   text_at out (px + 8.0 * z) y1 (14.5 * z) (fg ()) (&title) 600 (fork_x - px - 16.0 * z)
   icon_button out fork_x (y1 - 15.0 * z) z Icon::Fork (mute ()) (&"fork:{n.id}")
   icon_button out stop_x (y1 - 15.0 * z) z Icon::Stop (red ()) (&"stop:{n.id}")
+  stop_confirm out (fork_x - 6.0 * z) (y1 - 15.0 * z) z (&n.id) (chat.stopping == Some (n.id.clone ()))
   -- Row 2: model and effort, branch, repository; tokens and cost.
   y2 = s.1 + 63.0 * z
   used = ((content.iter ().rev ()).find (\m -> kind_name (&m.kind) == "Usage")).and_then (\u -> node_prop u "model")
@@ -878,6 +887,20 @@ pill_marks out x y z text st =
   x + w
 
 -- A 30 px square button with an icon, and its hotspot.
+-- Stop, pressed once: "Stop session" in red, ending at `right` (left of
+-- Fork, away from the Stop icon a double-click lands on); it stops.
+stop_confirm : &mut Vec Mark -> f64 -> f64 -> f64 -> &String -> bool -> ()
+stop_confirm out right y z id armed =
+  size = 12.0 * z
+  w = tw "Stop session" size 600 + 24.0 * z
+  x = right - w
+  | armed =
+    out.push (Rect (x - 6.0 * z) y (w + 6.0 * z) (30.0 * z) (7.0 * z) (panel ()) 0x00000000 0.0 false)
+    out.push (Rect x y w (30.0 * z) (7.0 * z) (alpha (red ()) 0x2e) (red ()) 1.0 false)
+    text_at out (x + 12.0 * z) (y + 15.0 * z) size (red ()) "Stop session" 600 (w)
+    out.push (Hot x y w (30.0 * z) "stop!:{id}")
+  ()
+
 icon_button : &mut Vec Mark -> f64 -> f64 -> f64 -> Icon -> Rgba -> &str -> ()
 icon_button out x y z icon col action =
   out.push (Rect x y (30.0 * z) (30.0 * z) (7.0 * z) (raised ()) (line ()) 1.0 false)
@@ -2444,3 +2467,8 @@ test "a long draft scrolls its text box so its end and the cursor stay in view"
   assert! \-> input_width long 13.0 + 4.0 - s <= 400.0 + 0.01
   -- And no further than that: the start of what shows is filled.
   assert! \-> input_width long 13.0 + 4.0 - s >= 400.0 - 0.01
+
+test "a chip keeps its name below 75 %, as long as it is tall enough to hold 9 px text"
+  [0.7, 0.72, 0.74, 0.75, 1.0].iter ().for_each (\z -> assert! \-> (texts (&small_at (*z))).iter ().any (\t -> t.starts_with ("atlas-remote")))
+  -- Far out (fleet), a chip is its icon.
+  assert! \-> !((texts (&small_at 0.2)).iter ().any (\t -> t.starts_with ("atlas-remote")))

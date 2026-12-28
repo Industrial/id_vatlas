@@ -315,7 +315,9 @@ laid_out g v opened =
   -- or none: then the card goes elsewhere).
   slot_host = ((slots.iter ()).map (\s -> (s.clone (), host_of_container g (&ix) s))).collect () : BTreeMap String (Option String)
   card_group = ((cards.iter ()).map (\c -> (c.clone (), group_for g (&ix) (&ids) c))).collect () : BTreeMap String String
-  chip_place = ((chips.iter ()).map (\c -> (c.clone (), chip_place g (&ix) (&card_group) (&slot_host) (&hosts) c))).collect () : BTreeMap String (String, Option String)
+  -- A chip with no card and no host (a file a session that went had touched)
+  -- is left out; only the outside world (PRs, issues, tasks) is elsewhere.
+  chip_place = (((chips.iter ()).map (\c -> (c.clone (), chip_place g (&ix) (&card_group) (&slot_host) (&hosts) c))).filter (\p -> !(stray g p))).collect () : BTreeMap String (String, Option String)
   ranked = ranked_hosts g (&hosts) (&card_group) (&slot_host)
   regions = ((ranked.into_iter ()).chain (region_needed (&card_group) (&chip_place))).collect () : Vec String
   placed = regions.iter ().fold (Vec::new ()) (\acc r -> acc_region acc g (&ix) r (&slots) (&slot_host) (&card_group) (&chip_place) opened)
@@ -365,6 +367,13 @@ chip_place g ix card_group slot_host hosts c =
   | region is Some r                           = (r, card)
   | card.is_none () && (host_up ix hosts c 2).is_some () = ((host_up ix hosts c 2).unwrap_or_default (), card)
   | _                                          = (elsewhere (), card)
+
+-- A chip placed elsewhere with no card beside it that is not of the outside
+-- world: left behind by a session that went.
+stray : &Graph -> &(String, (String, Option String)) -> bool
+stray g p =
+  kind = ((g.nodes.get (p.0.as_str ())).map (\n -> kind_name (&n.kind))).unwrap_or_default ()
+  p.1.0 == elsewhere () && p.1.1.is_none () && !(outside_kinds ().contains (&kind.as_str ()))
 
 -- A laid-out host an artifact belongs to, by its own edges (a repository
 -- part_of a host, a branch part_of that repository).
@@ -1155,3 +1164,20 @@ test "a reconnecting host keeps what it showed, below why, as an offline one doe
   again = laid_out (&g) (&v) (&BTreeSet::new ())
   dy = again.bodies["agent:s2"].y - again.bodies["host:drakkar"].y - (t.1.bodies["agent:s2"].y - t.1.bodies["host:drakkar"].y)
   assert! \-> (dy - why_h).abs () < 0.01
+
+test "a file or a commit left behind by a session that went is not drawn elsewhere; a PR still is"
+  cs = [ Change::NodeUp (node "host:d" Kind::Host 1)
+       , Change::NodeUp (node "file:Cargo.toml" (crate::model::kind_of "File") 1)
+       , Change::NodeUp (node "commit:8758933" (crate::model::kind_of "Commit") 1)
+       ].to_vec ()
+  ds = ((cs.into_iter ().enumerate ()).map (\p -> delta ((p.0 as u64) + 1) 1 p.1)).collect () : Vec Delta
+  g = apply_all empty (&ds)
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  assert! \-> !l.bodies.contains_key ("file:Cargo.toml")
+  assert! \-> !l.bodies.contains_key ("commit:8758933")
+  assert! \-> !l.bodies.contains_key (elsewhere ().as_str ())
+  pr = apply_all g (&[delta 9 1 (Change::NodeUp (node "pr:2" Kind::PullRequest 1))].to_vec ())
+  lp = laid_out (&pr) (&view_of (&pr) Lens::Everything (&BTreeSet::new ())) (&BTreeSet::new ())
+  assert! \-> lp.bodies.contains_key ("pr:2")
+  assert! \-> lp.bodies.contains_key (elsewhere ().as_str ())

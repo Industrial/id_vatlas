@@ -22,6 +22,8 @@ pub data Chat
   pub cut      (BTreeMap String String)
   -- The cards whose partial text is being followed.
   pub watching (BTreeSet String)
+  -- The live graph's cursor when each card's partial stream last ended.
+  pub ended    (BTreeMap String u64)
   -- Thoughts unfolded.
   pub unfolded (BTreeSet String)
   -- How far each thread is scrolled up from its latest line, in world px.
@@ -37,6 +39,22 @@ pub data Chat
   -- What the person has typed in each session's composer (by card id),
   -- kept while they look at another session.
   pub drafts   (BTreeMap String String)
+  -- The session whose Stop was pressed once: Stop session (beside it) stops it.
+  pub stopping (Option String)
+
+-- Stop pressed on a session: armed, or (pressed again) disarmed.
+pub armed_stop : Chat -> String -> Chat
+armed_stop chat id =
+  again = chat.stopping == Some (id.clone ())
+  | again = Chat { stopping = None, ...chat }
+  | _     = Chat { stopping = Some id, ...chat }
+
+-- Stop disarmed (the session was stopped).
+pub disarmed : Chat -> Chat
+disarmed chat = Chat {
+  stopping = None,
+  ...chat
+}
 
 -- A session's composer draft written (an empty one is forgotten).
 pub with_draft : Chat -> String -> String -> Chat
@@ -142,10 +160,20 @@ vpilot_id n =
   ((node_prop n "id").or (node_prop n "session")).or own
 
 -- The open sessions whose partial text is not followed yet: live ones with a
--- vpilot id.
-pub to_watch : &Graph -> &BTreeSet String -> &Chat -> Vec (String, String)
-to_watch g opened chat =
-  ((opened.iter ().filter (\id -> !chat.watching.contains (*id))).filter_map (\id -> ((g.nodes.get (id.as_str ())).filter (\n -> live_agent n)).and_then (\n -> (vpilot_id n).map (\v -> (id.clone (), v))))).collect ()
+-- vpilot id, unless their last stream ended with the graph where it is now
+-- (`cursor`, the live graph's): a stream that ends at once (no `watch` on
+-- this source, a refused socket) is tried again when the graph has moved,
+-- not at every render.
+pub to_watch : &Graph -> &BTreeSet String -> &Chat -> u64 -> Vec (String, String)
+to_watch g opened chat cursor =
+  ((opened.iter ().filter (\id -> !chat.watching.contains (*id) && chat.ended.get (id.as_str ()) != Some (&cursor))).filter_map (\id -> ((g.nodes.get (id.as_str ())).filter (\n -> live_agent n)).and_then (\n -> (vpilot_id n).map (\v -> (id.clone (), v))))).collect ()
+
+-- A card's partial stream ended with the live graph at `cursor`.
+pub stream_ended : Chat -> String -> u64 -> Chat
+stream_ended chat card cursor =
+  mut out = watched chat (card.clone ()) false
+  out.ended.insert card cursor
+  out
 
 live_agent : &Node -> bool
 live_agent n = n.kind == Kind::Agent && state_of n != "stopped" && state_of n != "ended"
@@ -388,3 +416,28 @@ test "what a turn was writing is kept as its own once the stream ends (an interr
   g.edges.remove ("e3")
   c3 = with_partial_at (Chat::default ()) (&g) ("s".to_string ()) ("Hi".to_string ())
   assert_eq! \-> ((c3.cut.get ("t2")).cloned ()) \-> Some ("Hi".to_string ())
+
+-- The shell's partials effect, `n` times with nothing new in the graph: what
+-- it would follow each time, each stream ending at once (a source with no
+-- `watch`). Says the chat and how many followers it started.
+@cfg test
+idle_effect : Chat -> &Graph -> &BTreeSet String -> u64 -> u32 -> usize -> (Chat, usize)
+idle_effect chat g opened cursor n started =
+  follow = to_watch g opened (&chat) cursor
+  next =
+    | follow.first () is Some f = stream_ended (watched chat (f.0.clone ()) true) (f.0.clone ()) cursor
+    | _                         = chat
+  | n == 0 = (next, started)
+  | _      = idle_effect next g opened cursor (n - 1) (started + follow.len ())
+
+test "a partial stream that ends at once is followed again when the graph moves, not at every render"
+  mut g = crate::model::empty ()
+  g.nodes.insert ("agent:s".to_string ()) (node "agent:s" Kind::Agent ([].to_vec ()))
+  opened = (["agent:s".to_string ()].into_iter ()).collect () : BTreeSet String
+  -- Idle for a thousand renders: one follower, not a thousand.
+  (c, started) = idle_effect (Chat::default ()) (&g) (&opened) 7 1000 0
+  assert_eq! \-> started \-> 1
+  assert! \-> c.watching.is_empty ()
+  -- The graph moved: followed once more.
+  assert_eq! \-> (to_watch (&g) (&opened) (&c) 8).len () \-> 1
+  assert! \-> (to_watch (&g) (&opened) (&c) 7).is_empty ()
