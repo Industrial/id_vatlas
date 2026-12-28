@@ -2,6 +2,13 @@
 
 ## 0.9.2
 
+### Fixes and other changes
+
+- chore(deps): bump id_vpilot to v0.8.2 (#45) (eff65d2)
+- fix: the 0.9.0 live-test follow-ups (#39) (#43) (9a46dd5)
+
+## 0.9.2
+
 The follow-ups from 0.9.0's live test (#39). They missed 0.9.1, which
 carried only the vpilot 0.8.1 bump. They were checked in a real window and
 against throwaway vpilot 0.8.1 daemons. The three boards still differ from
