@@ -919,7 +919,8 @@ composer_marks out n s z st draft =
   | draft.is_empty () =
     text_at out (bx + 35.0 * z) (by + bh / 2.0) (13.0 * z) (faint ()) "Reply, / for commands, @ for anything in the graph" 400 (bw - 80.0 * z)
   | _ =
-    text_at out (bx + 35.0 * z) (by + bh / 2.0) (13.0 * z) (fg ()) (draft.as_str ()) 400 (bw - 80.0 * z)
+    -- Under the shell's text box (which covers it): kept well inside it.
+    text_at out (bx + 35.0 * z) (by + bh / 2.0) (13.0 * z) (fg ()) (draft.as_str ()) 400 (bw - 100.0 * z)
   out.push (Hot bx by (bw - 40.0 * z) bh "compose:{n.id}")
   sx = bx + bw - 7.0 * z - 28.0 * z
   sy = by + 6.0 * z
@@ -944,6 +945,18 @@ composer_marks out n s z st draft =
     text_end out mx hy (11.0 * z) (faint ()) (&model) 400
     icon_at out Icon::AgentIcon (mx - tw (&model) (11.0 * z) 400 - 18.0 * z) (hy - 7.0 * z) (14.0 * z) (faint ())
   ()
+
+-- How far a text box's text is scrolled left so the end of `text` (at
+-- `size` px) and the cursor after it stay inside `room` px. Blitz 0.2's
+-- input neither wraps nor scrolls, so the shell moves the input inside a
+-- clipping box by this much (the cursor is where typing leaves it, at the end).
+pub composer_shift : &str -> f64 -> f64 -> f64
+composer_shift text size room = (input_width text size + 4.0 - room).max 0.0
+
+-- How wide Blitz's input draws a text: its advances are snapped, about
+-- 0.85 % wider than Inter's own (measured in a real window, the harness).
+pub input_width : &str -> f64 -> f64
+input_width text size = tw text size 400 * 1.0085
 
 -- The model tag: the session's model (vpilot 0.6, else its latest usage's)
 -- and its effort.
@@ -2421,3 +2434,13 @@ test "an opened fork draws the inherited turns first, under their mark, then whe
 @cfg test
 fmsg : &str -> &str -> &str -> &str -> crate::model::Change
 fmsg id role text at = crate::demo::n id (crate::model::kind_of "Message") id (&[("role", role), ("text", text), ("at", at)]) 0
+
+test "a long draft scrolls its text box so its end and the cursor stay in view"
+  assert_eq! \-> composer_shift "fix the proxy" 13.0 400.0 \-> 0.0
+  long = "Use a shell command to append the line Remote test from Atlas. to README.md, then show me the last three lines and commit it"
+  s = composer_shift long 13.0 400.0
+  assert! \-> s > 0.0
+  -- The end, and 4 px for the cursor after it, are inside the box.
+  assert! \-> input_width long 13.0 + 4.0 - s <= 400.0 + 0.01
+  -- And no further than that: the start of what shows is filled.
+  assert! \-> input_width long 13.0 + 4.0 - s >= 400.0 - 0.01
