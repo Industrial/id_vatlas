@@ -617,6 +617,7 @@ state_words n st now =
   sub = (node_prop n "subagent").unwrap_or_default ()
   | !sub.is_empty () && st != "running" && st != "waiting" = "subagent · {sub}"
   | st == "waiting" && now > n.since = "waiting · {age (now - n.since)}"
+  | st == "waiting" && now < n.since = "waiting · {age 0}"
   | st == "waiting"                  = "waiting".to_string ()
   | st == "running" && !turns.is_empty () = "running · turn {turns}"
   | !turns.is_empty ()               = "{st} · {turns} turns"
@@ -800,10 +801,13 @@ detail_line out k v x y w z =
   out.push (Text (x + 18.0 * z) (y + lh / 2.0) (11.0 * z) (faint ()) k.clone () mono Align::Start)
   text_at out (x + 130.0 * z) (y + lh / 2.0) (12.0 * z) (mute ()) v 400 (w - 130.0 * z)
   y + lh
--- The wait pill's words: "waiting on you · 2m", or the state's.
+-- The wait pill's words: "waiting on you · 2m", or the state's. Rewound to
+-- before the time it says it started waiting (its fact was recorded
+-- earlier), it has just started: 0s.
 open_pill : &Node -> &str -> i64 -> String
 open_pill n st now =
   | st == "waiting" && now > n.since = "waiting on you · {age (now - n.since)}"
+  | st == "waiting" && now < n.since = "waiting on you · {age 0}"
   | st == "waiting"                  = "waiting on you".to_string ()
   | _                                = state_words n st now
 
@@ -1602,6 +1606,13 @@ test "close up a card shows its state, title and what it waits for"
   ts = texts (&ms)
   assert! \-> ts.iter ().any (\t -> t.starts_with "waiting · ")
   assert! \-> ts.iter ().any (\t -> t.starts_with "Bash wants: git push")
+
+test "a wait's age: since it started, 0s when rewound to before that, none when it starts now"
+  n = crate::model::node "agent:s" crate::model::Kind::Agent 120000
+  assert_eq! \-> open_pill (&n) "waiting" 240000 \-> "waiting on you · 2m"
+  assert_eq! \-> open_pill (&n) "waiting" 60000 \-> "waiting on you · 0s"
+  assert_eq! \-> open_pill (&n) "waiting" 120000 \-> "waiting on you"
+  assert_eq! \-> state_words (&n) "waiting" 60000 \-> "waiting · 0s"
 
 test "text is cut to its box with an ellipsis"
   assert_eq! \-> fitted_text "abcdefghij" 1000.0 10.0 \-> "abcdefghij"
