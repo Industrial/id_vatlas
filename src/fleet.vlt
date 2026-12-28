@@ -19,6 +19,7 @@ import std::sync::{Arc, Mutex}
 import id_effect::{Effect, HNil, Never, Stream, fail, succeed}
 
 import crate::commands::{Answer, AtlasCommands, CommandsTool}
+import crate::clock::ClockTool
 import crate::common::{CommandError, SourceError}
 import crate::model::{Change, Delta, Graph, Kind, apply_all, empty, node_prop}
 import crate::source::{AtlasSource, Driver, DriverTool, Scripted, SourceTool, append_timed, log_of, scripted_with, subscribed}
@@ -103,12 +104,12 @@ forwarded f i = rust
       .catch(|_e: SourceError| succeed::<(), Never, HNil>(()))
 
 -- Every member's driver and its forwarding, side by side.
-pub driven : Fleet -> Effect () Never HNil
-driven f = rust
+pub driven : Fleet -> ClockTool -> Effect () Never HNil
+driven f clock = rust
   let mut all: Vec<Effect<(), Never, HNil>> = Vec::new();
   for (i, m) in f.members.iter().enumerate() {
       if let Some(d) = &m.driver {
-          all.push(d.0.drive());
+          all.push(d.0.drive(clock.clone()));
       }
       all.push(forwarded(f.clone(), i));
   }
@@ -172,8 +173,8 @@ partials_from f id =
   | _                                   = Stream::from_vec (Vec::new ())
 
 instance Driver Fleet
-  drive : &Self -> Effect () Never HNil
-  drive it = driven $ it.clone ()
+  drive : &Self -> ClockTool -> Effect () Never HNil
+  drive it clock = driven (it.clone ()) clock
 
 -- The fleet's commands: each to the member that owns its node.
 @derive Clone

@@ -26,6 +26,7 @@ import id_effect_graph::remote::{GraphClient, RemoteError}
 import id_effect_rpc::client::ws::{WsClient, WsClientConfig}
 import id_effect_tokio::TokioRuntime
 
+import crate::clock::ClockTool
 import crate::common::SourceError
 import crate::model::{Change, Delta, Edge, Graph, Kind, Node, apply_all, empty, kind_of}
 import crate::source::{AtlasSource, Driver, Scripted, append, log_of, scripted_with, subscribed}
@@ -243,8 +244,25 @@ view_of set at =
 
 visible_node : &BTreeSet (String, String) -> &BTreeMap String (Vec Stmt) -> &String -> &Vec Stmt -> i64 -> Option (String, Node)
 visible_node tg by id stmts at =
-  | kind_in stmts is Some k && shown tg by id (&k) = Some (id.clone (), by_repo by (in_repo by (node_for tg id (&k) stmts at) stmts) stmts)
+  | kind_in stmts is Some k && shown tg by id (&k) = Some (id.clone (), with_todo by (by_repo by (in_repo by (node_for tg id (&k) stmts at) stmts) stmts))
   | _                                              = None
+
+-- A session's todo list as its card draws it (`todo` "DONE/TOTAL", as the
+-- demo's sessions have it): from the Todo that is part_of the session.
+with_todo : &BTreeMap String (Vec Stmt) -> Node -> Node
+with_todo by n =
+  list = (by.values ()).find (\ss -> kind_in ss == Some ("Todo".to_string ()) && out ss "part_of" == Some (n.id.clone ()))
+  | n.kind != Kind::Agent = n
+  | list is Some ss =
+    done = (lit ss "done").unwrap_or ("0".to_string ())
+    total = (lit ss "total").unwrap_or ("0".to_string ())
+    mut props = n.props.clone ()
+    props.push (("todo".to_string (), "{done}/{total}"))
+    Node {
+      props,
+      ...n
+    }
+  | _ = n
 
 -- A session in the worktree vpilot made for it (named by the session's id,
 -- as a remote start makes) is called by its repository, as a session in the
@@ -775,8 +793,8 @@ instance AtlasSource GraphSource
   partials it id = crate::vpilot::partials_of (it.socket.clone ()) id
 
 instance Driver GraphSource
-  drive : &Self -> Effect () Never HNil
-  drive it = following $ it.clone ()
+  drive : &Self -> ClockTool -> Effect () Never HNil
+  drive it _clock = following $ it.clone ()
 
 -- Commands for graph nodes go to vpilot (its socket): a graph Session's
 -- vpilot id is its `id` (or `session`) property; a permission request's is
@@ -1014,6 +1032,8 @@ test "vpilot 0.5's transcript: a live session's messages and results show, an en
   assert_eq! \-> g.nodes["q1"].label \-> "then run the tests"
   assert! \-> !g.nodes.contains_key ("q0")
   assert_eq! \-> g.nodes["o1"].label \-> "todo 3/5"
+  -- Its session's card draws the list's bar, as a demo session's does.
+  assert_eq! \-> crate::model::node_prop (&g.nodes["s1"]) "todo" \-> Some ("3/5".to_string ())
   -- In the layout: the message, the queued prompt and the todo are the
   -- session's content; the file it edited is a chip beside it.
   v = crate::lens::view_of (&g) crate::lens::Lens::Everything (&BTreeSet::new ())

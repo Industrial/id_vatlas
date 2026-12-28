@@ -1,0 +1,10 @@
+-- A long text an open chat needs that the source cannot give (src/ui.vlt,
+-- fetch_blob) set the status `blob HEX: CAUSE`, which is not an error by
+-- the status bar's rule (is_error: "failed", "refused", "no …"), so it was
+-- never shown nor logged: the chat kept "…" with no word why. Now the status
+-- is `blob HEX failed: CAUSE`, shown in red for 6 s and kept in History's log.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0004-blob-failed" "A long text that cannot be fetched says so" "A failed blob fetch was silent: its status was not an error, so the status bar never showed it and the chat's … stayed unexplained.") (&["cards/thread/blob-failed"])

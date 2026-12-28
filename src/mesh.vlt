@@ -33,6 +33,7 @@ import id_effect::{Effect, Exit, HNil, Never, Schedule, Stream, fail, from_async
 import id_effect_graph::{AsOf, Query, Timestamp}
 import id_effect_tokio::TokioRuntime
 
+import crate::clock::ClockTool
 import crate::common::{CommandError, SourceError}
 import crate::graph::{GraphCommands, GraphSource, Stmt, everything, everything_from, graph_of_rows, graph_source, on_tokio, over_frame, received_change, stmt_of, stmts_of, tokio_runtime, went_live, went_wrong, whole_span}
 import crate::model::{Delta, Graph}
@@ -383,8 +384,8 @@ instance AtlasSource MeshSource
   partials it _id = Stream::from_vec (Vec::new ())
 
 instance Driver MeshSource
-  drive : &Self -> Effect () Never HNil
-  drive it = mesh_following $ it.clone ()
+  drive : &Self -> ClockTool -> Effect () Never HNil
+  drive it _clock = mesh_following $ it.clone ()
 
 -- An act's answer: the daemon's refusal in its words, named by the host.
 pub act_answer : &str -> &[serde_json::Value] -> Result () CommandError

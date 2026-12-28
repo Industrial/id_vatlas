@@ -20,6 +20,7 @@ import std::time::Duration
 import id_effect::{Effect, HNil, Never, Schedule, Stream, fail, from_async, succeed, suspend}
 
 import crate::commands::{Answer, AtlasCommands}
+import crate::clock::ClockTool
 import crate::common::{CommandError, SourceError}
 import crate::model::{Change, Delta, Edge, Graph, Kind, Node, apply_all, empty}
 import crate::source::{AtlasSource, Driver, Scripted, append, log_of, scripted_with, subscribed}
@@ -381,8 +382,8 @@ instance AtlasSource VpilotSource
   partials it id = partials_of (it.socket.clone ()) id
 
 instance Driver VpilotSource
-  drive : &Self -> Effect () Never HNil
-  drive it = polling $ it.clone ()
+  drive : &Self -> ClockTool -> Effect () Never HNil
+  drive it _clock = polling $ it.clone ()
 
 -- vpilot's commands.
 @derive Clone

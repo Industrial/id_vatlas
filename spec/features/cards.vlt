@@ -1,29 +1,317 @@
 -- Area: cards. Session cards and an open card's chat: the thread, its folds,
--- its tool call rows, its scroll, copy.
+-- its tool call rows, its scroll, copy; and what the sources say that a card
+-- shows (vpilot's graph: sessions, turns, messages, thoughts, tool calls and
+-- their results, todo lists, subagents, usage, queued prompts, files,
+-- commits, pull requests, repositories, slots; long texts as blobs, the text
+-- being written as partials; vpilot's socket: states, the poll, the watch).
+--
+-- The vpilot fixtures play spec/play/cards.play (a turn that uses every kind
+-- of tool and holds, running, until it is typed `go`), dialog.play (a session
+-- held at the trust dialog) and idle.play. On the graph a card's node id is
+-- the graph's own (`vpilot.bdd@…#4`), so the steps there pick it by its
+-- classes (`.card.agent`, `.row`, `.copy`); the canvas's text is the node
+-- `canvas-text` (spec/ids.md), which `contains` reads.
 
-import id_vbdd::tree::{Feature, Scenario, feature, given_fixture, rule, scenario}
+import id_vbdd::tree::{Feature, Scenario, Step, advance, click, contains, count, dump, exit_code, feature, given_act, given_fixture, lacks, output, rule, run_cli, scenario, text, then, wheel}
 
-import crate::spec::steps::{clicks, has, sees, settle}
+import crate::spec::steps::{act, clicks, has, lacks_node, sees, settle, shows, vpilot_act}
 
--- changes/0002-tool-row.vlt (proposed): a click on a tool call's row selects
--- the call (its breadcrumb shows) and unfolds its output. Today the click is
--- taken and changes nothing, so this runs expected-fail.
+-- The evening demo with its waiting session (s2) selected and opened.
+open_s2 : Vec Step
+open_s2 = [
+  given_fixture "evening",
+  clicks (&["canvas.click@live"]) "#node:agent:s2",
+  clicks (&["canvas.open@selected"]) "#node:agent:s2",
+  settle 400,
+  sees "#hot:think:details:agent:s2",
+].to_vec ()
+
+-- The steps after the evening's s2 is open.
+on_s2 : Vec Step -> Vec Step
+on_s2 rest = [open_s2 (), rest].concat ()
+
+-- The graph fixture playing the cards play, its session's card opened.
+open_graph : Vec Step
+open_graph = [
+  given_fixture "graph:cards",
+  sees ".card.agent.waiting",
+  clicks (&["canvas.click@live"]) ".card.agent",
+  clicks (&["canvas.open@selected"]) ".card.agent",
+  settle 400,
+  has ".card.agent.open",
+].to_vec ()
+
+-- The cards play's first turn sent: it runs, its tools show, and it holds.
+first_turn : &[&str] -> Step
+first_turn ids = vpilot_act ids (&["send", "$S", "Show me the cards"])
+
+-- The held first turn let go (`go` typed into it): it ends with its reply.
+let_go : &[&str] -> Step
+let_go ids = vpilot_act ids (&["keys", "$S", "go", "enter"])
+
+-- A tool call's row (change 0002): a click selects the call, so its
+-- breadcrumb shows.
 tool_row : Scenario
 tool_row =
-  steps = [
-    given_fixture "evening",
-    clicks (&["canvas.click@live"]) "#node:agent:s2",
-    clicks (&["canvas.open@selected"]) "#node:agent:s2",
-    settle 400,
+  steps = on_s2 ([
     sees "#hot:row:tool:s2/1",
     clicks (&["chat.tool-row@open"]) "#hot:row:tool:s2/1",
     has "#crumb-tool:s2/1",
+    has "#crumb-agent:s2",
+  ].to_vec ())
+  scenario "select" "a click on a tool call's row selects the call: its breadcrumb ends at it" steps
+
+-- A tool call's row on the graph: a click unfolds its result, which is the
+-- graph's ToolResult, linked to the call by result_of.
+tool_result : Scenario
+tool_result =
+  steps = [open_graph (), [
+    first_turn (&["graph.tool-call"]),
+    shows (contains "TodoWrite"),
+    shows (lacks "Todos have been modified successfully."),
+    clicks (&["chat.tool-row@open", "graph.tool-result", "graph.edge.result-of"]) ".row",
+    shows (contains "Todos have been modified successfully."),
+  ].to_vec ()].concat ()
+  scenario "result" "on the graph a tool call's row unfolds its result" steps
+
+-- The Details row folds the card's properties in and out.
+details : Scenario
+details =
+  steps = on_s2 ([
+    shows (lacks "tool calls"),
+    clicks (&["chat.details@=folded"]) "#hot:think:details:agent:s2",
+    shows (contains "tool calls"),
+    shows (contains "v1-3"),
+    clicks (&["chat.details@=unfolded"]) "#hot:think:details:agent:s2",
+    shows (lacks "tool calls"),
+  ].to_vec ())
+  scenario "details" "the Details row unfolds the card's properties, and folds them again" steps
+
+-- A thought folds and unfolds.
+thought : Scenario
+thought =
+  steps = on_s2 ([
+    shows (contains "Thought for 4s · show"),
+    clicks (&["chat.thought@=folded"]) "#hot:think:think:s2/2",
+    shows (contains "Thought for 4s · hide"),
+    shows (contains "Both paths covered; the push needs Tom's answer."),
+    clicks (&["chat.thought@=unfolded"]) "#hot:think:think:s2/2",
+    shows (contains "Thought for 4s · show"),
+    shows (lacks "Both paths covered"),
+  ].to_vec ())
+  scenario "thought" "a thought unfolds what it thought, and folds it again" steps
+
+-- A thread longer than its card scrolls: earlier, then latest again.
+scroll : Scenario
+scroll =
+  steps = on_s2 ([
+    given_act (click "#hot:think:details:agent:s2"),
+    sees "#hot:up:agent:s2",
+    lacks_node "#hot:down:agent:s2",
+    shows (lacks "Thought for 14s"),
+    clicks (&["chat.earlier@scrolls"]) "#hot:up:agent:s2",
+    sees "#hot:down:agent:s2",
+    shows (contains "Thought for 14s"),
+    shows (contains "▼ latest"),
+    clicks (&["chat.latest@scrolls"]) "#hot:down:agent:s2",
+    lacks_node "#hot:down:agent:s2",
+    shows (contains "tool calls"),
+  ].to_vec ())
+  scenario "earlier-latest" "the thread's earlier button scrolls into the past, latest back down" steps
+
+-- A prompt row: the pointer over it shows its turn's actions.
+prompt_row : Scenario
+prompt_row =
+  steps = on_s2 ([
+    lacks_node "#hot:fork:turn:s2/1",
+    act (&["chat.prompt-row@open"]) (wheel "#hot:hover:turn:s2/1" 0 false),
+    sees "#hot:fork:turn:s2/1",
+    sees "#hot:retry:turn:s2/1",
+    sees "#hot:edit:turn:s2/1",
+  ].to_vec ())
+  scenario "hover" "the pointer over a prompt row shows its fork, retry and edit" steps
+
+-- Copy on fenced code: the long reply (a blob) has one; the status bar says
+-- what the clipboard did (copied, or why not: there is no clipboard without
+-- a display).
+copy : Scenario
+copy =
+  steps = [open_graph (), [
+    given_act (run_cli (&["vpilot", "send", "$S", "Show me the cards"])),
+    let_go (&["source.blob@=text"]),
+    shows (contains "grep -c card notes.txt"),
+    sees ".copy",
+    clicks (&["chat.copy"]) ".copy",
+    shows (contains "cop"),
+  ].to_vec ()].concat ()
+  scenario "copy" "Copy on a code block puts it on the clipboard and says so" steps
+
+-- A long text the daemon could not keep (its blobs directory is a file): the
+-- graph names it, the open chat asks for it and fails; it shows "…" and the
+-- status bar says why.
+blob_failed : Scenario
+blob_failed =
+  steps = [
+    given_fixture "graph-noblobs:cards",
+    sees ".card.agent.waiting",
+    clicks (&["canvas.click@live"]) ".card.agent",
+    clicks (&["canvas.open@selected"]) ".card.agent",
+    settle 400,
+    given_act (run_cli (&["vpilot", "send", "$S", "Show me the cards"])),
+    shows (contains "TodoWrite"),
+    let_go (&["source.blob@=failed"]),
+    has ".card.agent.waiting",
+    shows (contains "failed: "),
+    shows (contains "HTTP 404"),
+    shows (lacks "That is the end of the long reply."),
   ].to_vec ()
-  scenario "select" "a click on a tool call's row selects the call" steps
+  scenario "blob-failed" "a long text that cannot be fetched shows … and the status bar says why" steps
+
+-- The demo's live script steps on by itself, on the test clock: at 5.5 s
+-- STIG check has finished its turn and waits for a prompt (a second waiting
+-- session).
+demo_step : Scenario
+demo_step =
+  steps = [
+    given_fixture "evening",
+    shows (count ".card.agent.waiting" 1),
+    act (&["timer.demo-step@demo"]) (advance 6000),
+    shows (count ".card.agent.waiting" 2),
+  ].to_vec ()
+  scenario "demo-step" "the evening's live script changes a session's card by itself" steps
+
+-- A whole turn on vpilot's graph, its card open: the prompt, a thought,
+-- tool calls (a todo list, a file read, a commit, a pull request, a URL, a
+-- subagent), the text being written; a prompt queued meanwhile; the turn let
+-- go: its long reply (a blob), the queued prompt sent as the next turn, the
+-- usage meter; then the session stopped.
+graph_turn : Scenario
+graph_turn =
+  steps = [open_graph (), [
+    first_turn (&["graph.session@running", "graph.turn@running", "graph.edge.working-on@=opened", "graph.edge.part-of", "graph.thinking", "graph.tool-call", "graph.command", "graph.url", "graph.file", "graph.commit", "graph.pull-request", "graph.subagent", "source.partials@=text", "vpilot.watch.state@running", "vpilot.watch.partial@=text"]),
+    has ".card.agent.running",
+    shows (contains "Show me the cards"),
+    shows (contains "Thought for"),
+    shows (contains "git commit -am 'cards: probe'"),
+    shows (contains "https://example.com/cards"),
+    lacks_node ".command",
+    lacks_node ".url",
+    then (dump ()) (text ".chip.file" "notes.txt"),
+    then (dump ()) (text ".chip.commit" "abc1234 cards: probe"),
+    then (dump ()) (text ".chip.pullrequest" "PR #7"),
+    shows (contains "general-purpose"),
+    shows (contains "Writing up the cards"),
+    vpilot_act (&["graph.pending@=queued", "graph.edge.queued"]) (&["send", "$S", "And the rest"]),
+    shows (contains "queued · sent when the turn ends"),
+    let_go (&["graph.edge.working-on@=closed", "graph.turn@=ended", "graph.pending@=sent", "graph.message", "graph.usage", "source.blob@=text", "vpilot.watch.partial@=final", "vpilot.watch.reply", "vpilot.watch.state@=other"]),
+    shows (contains "There is no rest: two cards."),
+    has ".card.agent.waiting",
+    shows (lacks "queued · sent when the turn ends"),
+    shows (lacks "writing…"),
+    shows (contains "ctx"),
+    shows (contains "That is the end of the long reply."),
+    vpilot_act (&["vpilot.watch.end", "source.partials@=ended"]) (&["stop", "$S"]),
+    lacks_node ".card.agent",
+  ].to_vec ()].concat ()
+  scenario "turn" "a turn from vpilot's graph, in its open card, from prompt to reply" steps
+
+-- What a card says before anything ran: waiting for a prompt, in its
+-- repository (named by its path's last part).
+graph_waiting : Scenario
+graph_waiting =
+  steps = [
+    given_fixture "graph:cards",
+    sees ".card.agent.waiting",
+    clicks (&["canvas.click@live", "graph.session@waiting-prompt", "graph.repository"]) ".card.agent",
+    shows (contains "waits for a prompt"),
+    then (dump ()) (text ".chip.repository" "work"),
+  ].to_vec ()
+  scenario "waiting" "a session from the graph waits for a prompt, by its repository" steps
+
+-- A session waiting on a permission request (the permission play): what
+-- wants to run shows on its card.
+graph_answer : Scenario
+graph_answer =
+  steps = [
+    given_fixture "graph",
+    sees ".card.agent.waiting",
+    clicks (&["canvas.click@live", "graph.session@waiting-answer"]) ".card.agent",
+    shows (contains "Bash wants: touch probe.txt"),
+  ].to_vec ()
+  scenario "answer" "a session from the graph waiting on its request shows what wants to run" steps
+
+-- The todo list on the (closed) card (change 0003).
+graph_todo : Scenario
+graph_todo =
+  steps = [
+    given_fixture "graph:cards",
+    sees ".card.agent.waiting",
+    first_turn (&["graph.todo"]),
+    shows (contains "todo 1 / 2"),
+  ].to_vec ()
+  scenario "todo" "a session's todo list from the graph shows on its card" steps
+
+-- A VM session in a slot (the stand-in vagent's microVM stays up): the slot
+-- is busy while it runs there, the session is called by its branch's
+-- repository; stopped, the slot is idle.
+graph_slot : Scenario
+graph_slot =
+  steps = [
+    given_fixture "graph:cards",
+    sees ".card.agent.waiting",
+    vpilot_act (&["graph.slot@=busy", "graph.edge.runs-in", "graph.edge.on-branch"]) (&["start", "--slot", "1", "--branch", "cards", "--repo", "https://example.com/cards"]),
+    has ".container.slot.busy",
+    shows (contains "cards · 2"),
+    vpilot_act (&["graph.slot@=idle"]) (&["stop", "$S2"]),
+    has ".container.slot.idle",
+    lacks_node ".container.slot.busy",
+  ].to_vec ()
+  scenario "slot" "a VM session's slot is busy while it runs, idle once it stops" steps
+
+-- vpilot's socket as source: the poll sees the session run.
+vpilot_running : Scenario
+vpilot_running =
+  steps = [
+    given_fixture "vpilot:cards",
+    sees "#node:agent:$S",
+    has ".card.agent.waiting",
+    first_turn (&["vpilot.state.running", "timer.vpilot-poll@vpilot"]),
+    has ".card.agent.running",
+  ].to_vec ()
+  scenario "running" "the poll of vpilot's list sees a session start running" steps
+
+-- A session held at a start-up dialog (the trust dialog) waits on it.
+vpilot_dialog : Scenario
+vpilot_dialog =
+  steps = [
+    given_fixture "vpilot:dialog",
+    sees "#node:agent:$S",
+    clicks (&["canvas.click@live", "vpilot.state.dialog"]) "#node:agent:$S",
+    has ".card.agent.waiting",
+    shows (contains "waits for a dialog"),
+  ].to_vec ()
+  scenario "dialog" "a session at a dialog waits for it (vpilot screen, vpilot keys)" steps
+
+-- A socket that takes the request and never answers (the daemon's hook
+-- socket): the request times out after 5 s, and a screenshot is still
+-- written: the call ends, and well (without the timeout it would hang).
+vpilot_io : Scenario
+vpilot_io =
+  steps = [
+    given_fixture "vpilot:idle",
+    act (&["timer.vpilot-io@vpilot"]) (run_cli (&["--screenshot", "$ROOT/io.png", "--vpilot", "$ROOT/run/hook.sock"])),
+    then (output ()) (exit_code 0),
+  ].to_vec ()
+  scenario "io-timeout" "a vpilot that never answers times out, and the screenshot is still written" steps
 
 pub area : Feature
 area =
   rules = [
-    rule "tool-row" "A tool call's row is a way to the call" ([tool_row ()].to_vec ()),
+    rule "tool-row" "A tool call's row is a way to the call" ([tool_row (), tool_result ()].to_vec ()),
+    rule "folds" "Folds open and close what a thread keeps short" ([details (), thought ()].to_vec ()),
+    rule "thread" "The thread scrolls, its rows show their actions, its code copies" ([scroll (), prompt_row (), copy (), blob_failed ()].to_vec ()),
+    rule "demo" "The demo's live script plays by itself" ([demo_step ()].to_vec ()),
+    rule "graph" "vpilot's graph, as a card shows it" ([graph_waiting (), graph_answer (), graph_turn (), graph_todo (), graph_slot ()].to_vec ()),
+    rule "vpilot" "vpilot's socket, as a card shows it" ([vpilot_running (), vpilot_dialog (), vpilot_io ()].to_vec ()),
   ].to_vec ()
   feature "cards" "Session cards and an open card's chat" rules

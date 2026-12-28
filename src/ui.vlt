@@ -93,8 +93,9 @@ pub feed : Wiring -> Signal Atlas -> ()
 feed w atlas = rust
   let mut atlas = atlas;
   if let Some(d) = w.driver.clone() {
+      let clock = w.clock.clone();
       spawn(async move {
-          let _ = Runtime::global().run(d.0.drive()).await;
+          let _ = Runtime::global().run(d.0.drive(clock)).await;
       });
   }
   let query = lens_query(Lens::Everything).to_string();
@@ -236,7 +237,7 @@ fetch_blob w atlas hex = rust
               atlas.set(with_chat(a, chat));
           }
           Exit::Failure(cause) => {
-              let next = with_status(atlas.read().clone(), format!("blob {hex}: {cause:?}"));
+              let next = with_status(atlas.read().clone(), blob_failed(&hex, &format!("{cause:?}")));
               atlas.set(next);
           }
       }
@@ -691,6 +692,15 @@ test "a label in an id is lower case, its words joined"
 -- A status that is an error (a failed or refused command, a lost source).
 pub is_error : &str -> bool
 is_error s = s.contains ("failed") || s.contains ("refused") || s.starts_with ("no ")
+
+-- The status for a long text the source could not give: an error, so the
+-- status bar shows it (the chat keeps "…" in its place).
+pub blob_failed : &str -> &str -> String
+blob_failed hex cause = "blob {hex} failed: {cause}"
+
+test "a long text that could not be fetched is an error the status bar shows"
+  assert! \-> is_error (&blob_failed "ab12" "Unreachable(HTTP 404)")
+  assert! \-> (blob_failed "ab12" "x").starts_with "blob ab12 failed"
 
 -- An error shown in the status bar for 6 s, in red, in place of the hints;
 -- it stays in History's log.
