@@ -2,6 +2,7 @@
 #
 #   devenv shell          a shell with the toolchain; installs the git hooks, runs none
 #   devenv shell -- CMD   one command with the toolchain, no interactive shell
+#   devenv shell -- coverage   the tests under coverage, a table per .vlt, the gate
 #   devenv test           the gate CI runs: `check`, then `check-nix`
 #
 # `check` is cargo only (the headless screenshot test needs no GPU and no
@@ -15,7 +16,13 @@
     pkgs.gh
     # stylo (Blitz's CSS engine) runs python3 in its build script.
     pkgs.python3
+    # Line coverage (`coverage`): nixpkgs' rustc has the profiler runtime, and
+    # llvm-cov/llvm-profdata must come from its own LLVM.
+    pkgs.cargo-llvm-cov
   ];
+
+  env.LLVM_COV = "${pkgs.rustc.llvm}/bin/llvm-cov";
+  env.LLVM_PROFDATA = "${pkgs.rustc.llvm}/bin/llvm-profdata";
 
   # `cargo run` opens a window: winit and wgpu dlopen these.
   env.LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
@@ -30,7 +37,13 @@
       set -euo pipefail
       cargo fmt --check
       cargo clippy --locked --all-targets -- -D warnings
-      cargo test --locked
+      # The tests, run once: under coverage with its gate (bin/coverage), or
+      # plain with CHECK_COVERAGE=0 (CI, where the coverage job is the gate).
+      if [ "''${CHECK_COVERAGE:-1}" = 0 ]; then
+        cargo test --locked
+      else
+        coverage
+      fi
       # crates.io takes no git dependencies: while id_effect_graph is one (until
       # id_effect 0.14), there is no .crate to check, and releases are GitHub-only.
       if grep -q 'git = "' Cargo.toml; then
@@ -38,6 +51,11 @@
       else
         cargo package --locked --allow-dirty --quiet
       fi
+    '';
+    # Line coverage per .vlt (target/coverage/table.md); fails under the gate.
+    coverage.exec = ''
+      cd "$DEVENV_ROOT"
+      exec bin/coverage "$@"
     '';
     check-nix.exec = ''
       set -euo pipefail

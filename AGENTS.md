@@ -57,11 +57,18 @@ stream, commands) run on id_effect's runtime, started from the shell.
 Run everything through devenv; nothing else is assumed on PATH.
 
 ```sh
-devenv shell -- check       # fmt, clippy -D warnings, tests, cargo package
+devenv shell -- check       # fmt, clippy -D warnings, tests (under coverage), cargo package
+devenv shell -- coverage    # the tests under cargo-llvm-cov: target/coverage/table.md, the gate
 devenv shell -- check-nix   # alejandra, nix flake check (the package with its tests)
 devenv test                 # both: the CI gate
 devenv shell -- cargo run -- --screenshot /tmp/vatlas.png   # look at it
 ```
+
+Line coverage is gated (`bin/coverage`, the CI job `coverage`): the gate is the
+last baseline rounded down, so it cannot drop; the target is 95%. Generated
+Rust has no line map, so each `OUT_DIR/X.rs` counts as `src/X.vlt`, and
+`#[cfg(test)]` items (test blocks, test helpers) are left out. Raise the gate
+in `bin/coverage` when tests lift the total; never lower it.
 
 ## Rules
 
