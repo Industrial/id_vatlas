@@ -1,34 +1,23 @@
 # Changelog
 
-## 0.9.2
+### Idle and memory, Stop
 
-### Fixes and other changes
+0.9.2 still used about two cores and grew about 4.5 MB/s with nothing
+happening, until the 6 GB cap killed it. Measured over 5 minutes in a real
+window, against vpilot here and another over the mesh: 190 % CPU and
+388 → 1747 MB before, 0 % and a flat 71 MB after.
 
-- chore(deps): bump id_vpilot to v0.8.2 (#45) (eff65d2)
-- fix: the 0.9.0 live-test follow-ups (#39) (#43) (9a46dd5)
-
-## 0.9.2
-
-The follow-ups from 0.9.0's live test (#39). They missed 0.9.1, which
-carried only the vpilot 0.8.1 bump. They were checked in a real window and
-against throwaway vpilot 0.8.1 daemons. The three boards still differ from
-the target by 0.31 %, 0.27 % and 0.43 %.
-
-- **Idle is idle**: 0.9.1 used about two cores and grew about 4.5 MB/s with
-  nothing happening, until the 6 GB cap killed it. Measured over 5 minutes
-  in a real window, against vpilot here and another over the mesh: 190 % CPU
-  and 388 → 1747 MB before, 0 % and a flat 71 MB after. Three causes:
-  - Blitz 0.2 asks for another frame after every frame while the page has
-    a `canvas`. The window now paints only when something happened since
-    its last frame (an input, a resize, the app rendering again).
-  - An open session whose partial stream ended at once (a source with no
-    `watch`, a refused socket) was followed again at every render: a
-    render, and a new follower, each frame. It is now tried again only
-    when the graph moves.
-  - Blitz 0.2 makes a new anonymous box for bare text in a flex container
-    at every layout and never frees the old one: 9 nodes per render. The
-    shell's text in flex containers is now in spans. A test re-renders each
-    board and checks that the document keeps its size.
+- Blitz 0.2 asks for another frame after every frame while the page has
+  a `canvas`. The window now paints only when something happened since
+  its last frame (an input, a resize, the app rendering again).
+- An open session whose partial stream ended at once (a source with no
+  `watch`, a refused socket) was followed again at every render: a
+  render, and a new follower, each frame. It is now tried again only
+  when the graph moves.
+- Blitz 0.2 makes a new anonymous box for bare text in a flex container
+  at every layout and never frees the old one: 9 nodes per render. The
+  shell's text in flex containers is now in spans. A test re-renders each
+  board and checks that the document keeps its size.
 - **Stop asks first**: Stop on an open card shows *Stop session* beside it,
   and only that stops the session. Stop again (or a double-click that lands
   on it) takes it back.
@@ -37,6 +26,13 @@ the target by 0.31 %, 0.27 % and 0.43 %.
   9 px text.
 - A file or a commit left behind by a session that went is no longer drawn
   in an *elsewhere* region with no host.
+
+## 0.9.2
+
+The follow-ups from 0.9.0's live test (#39). They missed 0.9.1, which
+carried only the vpilot 0.8.1 bump. They were checked in a real window and
+against throwaway vpilot 0.8.1 daemons. The three boards still differ from
+the target by 0.31 %, 0.27 % and 0.43 %.
 
 - **Forks keep their past**: an opened fork shows its parent's turns up to
   the fork point (vpilot's `forked_from` turn) under *Inherited from …*,
@@ -54,6 +50,11 @@ the target by 0.31 %, 0.27 % and 0.43 %.
   zone, the same as History.
 - Stop and a marked Stop were re-run over the mesh and work. The four 0.7
   README screenshots (waiting, deep, hosts, fleet) are re-rendered.
+
+### Fixes and other changes
+
+- chore(deps): bump id_vpilot to v0.8.2 (#45) (eff65d2)
+- fix: the 0.9.0 live-test follow-ups (#39) (#43) (9a46dd5)
 
 ## 0.9.1
 
