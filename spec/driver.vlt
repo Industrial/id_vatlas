@@ -638,23 +638,6 @@ acted p a =
   | (command_of (&b)) is Some line = commanded p (&line)
   | _ = Err "{a | ?}: vatlas's driver has no such command"
 
--- id_vbdd's Click has no modifiers, so a selector may carry them in front
--- (`shift+#node:perm:s2/2`: a shift-click marks): the click's line with
--- its `mods`, or none for a plain click or another act.
-pub modded_of : &Action -> Option String
-modded_of a = rust
-  let Action::Click(sel) = a else { return None };
-  let mut rest = sel.as_str();
-  let mut mods: Vec<&str> = Vec::new();
-  while let Some(m) = ["shift", "ctrl", "alt", "meta"].into_iter().find(|m| rest.strip_prefix(m).is_some_and(|r| r.starts_with('+'))) {
-      mods.push(m);
-      rest = &rest[m.len() + 1..];
-  }
-  if mods.is_empty() {
-      return None;
-  }
-  Some(serde_json::json!({ "click": { "sel": rest, "mods": mods } }).to_string())
-
 -- The last CLI act's answer.
 last : &Atlas -> Result Answer String
 last p = rust
@@ -904,14 +887,6 @@ test "variables are replaced in selectors and arguments, the longest name first"
   vars.insert ("ROOT".to_string ()) ("/r/".to_string ())
   vars.insert ("WORK".to_string ()) ("/r/work".to_string ())
   assert_eq! \-> symbolic (&vars) "node:agent:v1-2 in /r/work, /r/x" \-> "node:agent:$S2 in $WORK, $ROOTx"
-
-test "a click's selector may carry modifiers in front: shift+, ctrl+, alt+, meta+"
-  one = (modded_of (&Action::Click ("shift+#node:perm:s2/2".to_string ()))).unwrap_or_default ()
-  assert! \-> one.contains "\"click\":" &&one.contains "\"mods\":[\"shift\"]" && one.contains "\"sel\":\"#node:perm:s2/2\""
-  two = (modded_of (&Action::Click ("ctrl+shift+#a".to_string ()))).unwrap_or_default ()
-  assert! \-> two.contains "\"mods\":[\"ctrl\",\"shift\"]" && two.contains "\"sel\":\"#a\""
-  assert_eq! \-> modded_of (&Action::Click ("#a".to_string ())) \-> None
-  assert_eq! \-> modded_of (&Action::Key ("a".to_string ()) ([].to_vec ())) \-> None
 
 test "every play has its script; the stand-in's first line is the shell given"
   assert! \-> ["idle", "permission"].iter ().all (\n -> (play_of n).is_some ())
