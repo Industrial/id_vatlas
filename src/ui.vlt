@@ -898,6 +898,8 @@ app = rust
   let pct = format!("{}%", (a.camera.zoom * 100.0).round());
   let rewound_now = a.as_of.is_some();
   let at = a.as_of.unwrap_or(a.latest);
+  // Local time in the window, as History's axis; a screenshot keeps UTC.
+  let as_of_text = crate::history::as_of_label(at, if wiring.live { zone_offset_ms(at) } else { 0 });
   let s_down = shared.clone();
   let s_move = shared.clone();
   let s_up = shared.clone();
@@ -1050,7 +1052,7 @@ app = rust
           }
           div { class: "status",
               if rewound_now {
-                  span { class: "host past", span { class: "dot past" } "As of {clock(at)}" }
+                  span { class: "host past", span { class: "dot past" } "{as_of_text}" }
               } else {
                   span { class: "host", span { class: "dot" } "Live" }
               }
