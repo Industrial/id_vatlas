@@ -7,7 +7,11 @@
 --   {"key":{"key":"Escape","mods":["ctrl"]}}    a key, to whatever has focus
 --   {"type":{"text":"..."}}                     each character as a key, to whatever has focus
 --   {"wheel":{"sel":"#canvas","dy":-1,"ctrl":false}}  notches of the wheel (dy < 0: up)
+--   {"move":{"sel":"#id"}}                      the pointer moved to an element's centre (no button)
+--   {"touchpad":{"sel":"#canvas","dy":-80,"ctrl":false}}  a touchpad's scroll, in pixels
+--   {"pinch":{"sel":"#canvas","delta":0.25}}    a pinch (delta > 0: spread, zooms in)
 --   {"drag":{"from":"#a","to":"#b"}}            press at one element, move, release at another
+--   {"cut":{}} | {"cut":{"fail":"why"}}         the source's subscription ends, or fails
 --   {"advance":{"ms":16}}                       the test clock moves on, frame by frame
 --   {"snapshot":{"path":"..."}}                 the window's pixels as a PNG
 --
@@ -33,11 +37,13 @@
 
 import std::sync::{Arc, Mutex}
 
-import id_effect::{Effect, Exit, HNil, Never, Queue, Runtime, Stream}
+import id_effect::{Effect, Exit, HNil, Never, Queue, Runtime, Stream, fail, succeed}
 
 import crate::clock::TestClock
+import crate::common::SourceError
 import crate::layout::{Body, Role}
-import crate::model::{Graph, kind_name, state_of}
+import crate::model::{Delta, Graph, kind_name, state_of}
+import crate::source::{AtlasSource, SourceTool}
 import crate::scene::Mark
 import crate::state::Atlas
 import crate::ui::{Shared, Wiring}
@@ -64,9 +70,64 @@ pub data Cmd
   | Key String (Vec String)
   | Type String
   | Wheel String f64 bool
+  -- A touchpad's scroll in pixels (dy < 0: up), and whether Ctrl is held.
+  | Touchpad String f64 bool
+  -- The pointer moved over an element, no button held (a hover).
+  | Move String
+  -- A pinch: how much the fingers spread (> 0) or closed (< 0).
+  | Pinch String f64
   | Drag String String
   | Advance u64
   | Snapshot String
+  -- The source's subscription ends (None) or fails (Some why).
+  | Cut (Option String)
+
+-- What the test driver's hold on the subscription passes on (`Cut`).
+@derive Debug Clone PartialEq
+pub data Cutting
+  = Batch (Vec Delta)
+  | Ended
+  | Failed String
+
+-- A source whose subscription the test driver can end or fail: what the
+-- source sends, until `{"cut":…}` (how the window takes a source's end or
+-- failure). The rest is the source's own.
+@derive Clone
+pub data Cut
+  pub inner SourceTool
+  pub cuts  (Queue Cutting)
+
+instance AtlasSource Cut
+  name : &Self -> String
+  name it = it.inner.0.name ()
+  subscribe : &Self -> String -> Stream (Vec Delta) SourceError HNil
+  subscribe it query = cut_stream (it.inner.0.subscribe query) (it.cuts.clone ())
+  as_of : &Self -> i64 -> Effect Graph SourceError HNil
+  as_of it t = it.inner.0.as_of t
+  blob : &Self -> String -> Effect String SourceError HNil
+  blob it hex = it.inner.0.blob hex
+  partials : &Self -> String -> Stream String SourceError HNil
+  partials it id = it.inner.0.partials id
+
+-- The source's batches forwarded into `cuts` (on id_effect's runtime), and
+-- the stream of what comes out: each batch, until an end or a failure.
+pub cut_stream : Stream (Vec Delta) SourceError HNil -> Queue Cutting -> Stream (Vec Delta) SourceError HNil
+cut_stream inner cuts = rust
+  let each = cuts.clone();
+  let end = cuts.clone();
+  let last = cuts.clone();
+  let forward: Effect<(), Never, HNil> = inner
+      .run_for_each_effect(move |b| each.offer::<SourceError, HNil>(Cutting::Batch(b)).map(|_| ()))
+      .flat_map(move |()| end.offer::<SourceError, HNil>(Cutting::Ended).map(|_| ()))
+      .catch(move |e| last.offer::<Never, HNil>(Cutting::Failed(format!("{e:?}"))).map(|_| ()));
+  let _ = Runtime::global().fork(forward);
+  Stream::unfold_effect((), move |()| {
+      cuts.take::<HNil>().map_err(|e| SourceError::Unreachable(format!("{e:?}"))).flat_map(|c| match c {
+          Cutting::Batch(b) => succeed(Some((b, ()))),
+          Cutting::Ended => succeed(None),
+          Cutting::Failed(why) => fail(SourceError::Unreachable(why)),
+      })
+  })
 
 -- What the canvas draws, as nodes: its laid-out bodies, then its hotspots,
 -- placed in client pixels (the canvas's origin at `left`, `top`).
@@ -199,7 +260,7 @@ pub command_of : &str -> Result Cmd String
 command_of line = rust
   let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("not JSON: {e}"))?;
   let Some((name, arg)) = v.as_object().filter(|o| o.len() == 1).and_then(|o| o.iter().next()) else {
-      return Err("a command is an object with one key: dump, click, key, type, wheel, drag, advance or snapshot".to_string());
+      return Err("a command is an object with one key: dump, click, key, type, wheel, move, touchpad, pinch, drag, advance, snapshot or cut".to_string());
   };
   let text = |k: &str| arg.get(k).and_then(|s| s.as_str()).map(|s| s.to_string()).ok_or_else(|| format!("{name}: no \"{k}\""));
   let mods = || -> Vec<String> {
@@ -215,10 +276,18 @@ command_of line = rust
           arg.get("dy").and_then(|d| d.as_f64()).ok_or_else(|| "wheel: no \"dy\"".to_string())?,
           arg.get("ctrl").and_then(|c| c.as_bool()).unwrap_or(false),
       )),
+      "move" => Ok(Cmd::Move(text("sel")?)),
+      "touchpad" => Ok(Cmd::Touchpad(
+          text("sel")?,
+          arg.get("dy").and_then(|d| d.as_f64()).ok_or_else(|| "touchpad: no \"dy\"".to_string())?,
+          arg.get("ctrl").and_then(|c| c.as_bool()).unwrap_or(false),
+      )),
+      "pinch" => Ok(Cmd::Pinch(text("sel")?, arg.get("delta").and_then(|d| d.as_f64()).ok_or_else(|| "pinch: no \"delta\"".to_string())?)),
       "drag" => Ok(Cmd::Drag(text("from")?, text("to")?)),
       "advance" => arg.get("ms").and_then(|m| m.as_u64()).map(Cmd::Advance).ok_or_else(|| "advance: \"ms\" is a whole number".to_string()),
       "snapshot" => Ok(Cmd::Snapshot(text("path")?)),
-      other => Err(format!("{other}: not a command (dump, click, key, type, wheel, drag, advance, snapshot)")),
+      "cut" => Ok(Cmd::Cut(arg.get("fail").and_then(|f| f.as_str()).map(|s| s.to_string()))),
+      other => Err(format!("{other}: not a command (dump, click, key, type, wheel, move, touchpad, pinch, drag, advance, snapshot, cut)")),
   }
 
 -- The answer to a dump.
@@ -438,6 +507,28 @@ rust
       p.id == "canvas" || p.id == "canvas-box" || p.tag == "node" || p.tag == "hot"
   }
 
+  /// A wheel, a touchpad's scroll or a pinch over the node `sel` names: over
+  /// the canvas offered to the app as the CPU window offers winit's (notches,
+  /// zoom only), elsewhere a scroll of what is under the pointer.
+  fn wheeled(doc: &mut DioxusDocument, ctx: &Ctx, sel: &str, notches: f64, zoom: bool, scroll: f64) -> Result<String, String> {
+      let p = found(doc, ctx, sel)?;
+      let (x, y) = aimed(doc, ctx, &p);
+      doc.handle_ui_event(UiEvent::MouseMove(mouse(x, y, MouseEventButtons::None, Modifiers::empty())));
+      if on_canvas(&p) {
+          let w = crate::ui::Wheel { x: x - crate::ui::canvas_left(), y: y - crate::ui::canvas_top(), notches, zoom };
+          match ctx.wiring.shared.lock().ok().and_then(|s| s.wheels.clone()) {
+              Some(q) => {
+                  let _ = q.try_offer::<Never, HNil>(w).try_block_on();
+              }
+              None => crate::ui::wheel_turned(w),
+          }
+      } else if let Some(h) = doc.get_hover_node_id() {
+          doc.scroll_node_by(h, 0.0, scroll);
+      }
+      drain(doc);
+      Ok(ok_json(serde_json::json!({ "id": p.id })))
+  }
+
   fn stepped(doc: &mut DioxusDocument, ctx: &Ctx, cmd: Cmd) -> Result<String, String> {
       drain(doc);
       match cmd {
@@ -467,24 +558,26 @@ rust
               drain(doc);
               Ok(ok_json(serde_json::json!({})))
           }
-          Cmd::Wheel(sel, dy, ctrl) => {
+          Cmd::Wheel(sel, dy, ctrl) => wheeled(doc, ctx, &sel, -dy, ctrl, -dy * 20.0),
+          // As the window does (src/app.vlt, on_canvas): pixels as notches; a pinch only zooms.
+          Cmd::Touchpad(sel, dy, ctrl) => wheeled(doc, ctx, &sel, crate::state::pixel_notches(-dy), ctrl, -dy),
+          Cmd::Move(sel) => {
               let p = found(doc, ctx, &sel)?;
               let (x, y) = aimed(doc, ctx, &p);
               doc.handle_ui_event(UiEvent::MouseMove(mouse(x, y, MouseEventButtons::None, Modifiers::empty())));
-              if on_canvas(&p) {
-                  // As the CPU window does: winit's wheel, offered to the app.
-                  let w = crate::ui::Wheel { x: x - crate::ui::canvas_left(), y: y - crate::ui::canvas_top(), notches: -dy, zoom: ctrl };
-                  match ctx.wiring.shared.lock().ok().and_then(|s| s.wheels.clone()) {
-                      Some(q) => {
-                          let _ = q.try_offer::<Never, HNil>(w).try_block_on();
-                      }
-                      None => crate::ui::wheel_turned(w),
-                  }
-              } else if let Some(h) = doc.get_hover_node_id() {
-                  doc.scroll_node_by(h, 0.0, -dy * 20.0);
-              }
               drain(doc);
-              Ok(ok_json(serde_json::json!({ "id": p.id })))
+              Ok(ok_json(serde_json::json!({ "id": p.id, "at": [x, y] })))
+          }
+          Cmd::Pinch(sel, delta) => wheeled(doc, ctx, &sel, crate::state::pinch_notches(delta), true, 0.0),
+          Cmd::Cut(why) => {
+              let q = ctx.wiring.shared.lock().ok().and_then(|s| s.cuts.clone()).ok_or_else(|| "cut: this source is not held by the driver".to_string())?;
+              let c = match why {
+                  Some(w) => Cutting::Failed(w),
+                  None => Cutting::Ended,
+              };
+              let _ = q.try_offer::<Never, HNil>(c).try_block_on();
+              drain(doc);
+              Ok(ok_json(serde_json::json!({})))
           }
           Cmd::Drag(from, to) => {
               let a = aimed(doc, ctx, &found(doc, ctx, &from)?);
@@ -612,13 +705,19 @@ pub driven : Wiring -> &TestClock -> u32 -> u32 -> Wiring
 driven w clock width height =
   cw = f64::from width - crate::theme::rail_w ()
   ch = f64::from height - crate::theme::top_h () - crate::theme::status_h ()
+  cuts = Queue::unbounded ()
   shared = Arc::new $ Mutex::new $ Shared {
     size = (cw, ch),
     wheels = Some (Queue::unbounded ()),
+    cuts = Some (cuts.clone ()),
     ...Shared::default ()
   }
   -- One tick at 0 already seen: what is on screen is where it is.
   Wiring {
+    source = SourceTool $ Arc::new $ Cut {
+      inner = w.source.clone (),
+      cuts,
+    },
     clock = crate::clock::test_tool clock,
     driven = true,
     initial = crate::state::framed (crate::state::animated (crate::state::sized (w.initial.clone ()) cw ch)) 0.0,
@@ -672,6 +771,12 @@ test "commands are parsed from their lines, and a bad line is refused with a rea
   assert_eq! \-> command_of "{{\"key\":{{\"key\":\"Escape\",\"mods\":[]}}}}" \-> Ok (Cmd::Key ("Escape".to_string ()) (Vec::new ()))
   assert_eq! \-> command_of "{{\"type\":{{\"text\":\"hi\"}}}}" \-> Ok (Cmd::Type ("hi".to_string ()))
   assert_eq! \-> command_of "{{\"wheel\":{{\"sel\":\"#canvas\",\"dy\":-1,\"ctrl\":true}}}}" \-> Ok (Cmd::Wheel ("#canvas".to_string ()) (-1.0) true)
+  assert_eq! \-> command_of "{{\"touchpad\":{{\"sel\":\"#canvas\",\"dy\":-80}}}}" \-> Ok (Cmd::Touchpad ("#canvas".to_string ()) (-80.0) false)
+  assert_eq! \-> command_of "{{\"pinch\":{{\"sel\":\"#canvas\",\"delta\":0.25}}}}" \-> Ok (Cmd::Pinch ("#canvas".to_string ()) 0.25)
+  assert_eq! \-> command_of "{{\"move\":{{\"sel\":\"#a\"}}}}" \-> Ok (Cmd::Move ("#a".to_string ()))
+  assert_eq! \-> command_of "{{\"cut\":{{}}}}" \-> Ok (Cmd::Cut None)
+  assert_eq! \-> command_of "{{\"cut\":{{\"fail\":\"gone\"}}}}" \-> Ok (Cmd::Cut (Some ("gone".to_string ())))
+  assert! \-> (command_of "{{\"pinch\":{{\"sel\":\"#canvas\"}}}}").is_err ()
   assert_eq! \-> command_of "{{\"drag\":{{\"from\":\"#a\",\"to\":\"#b\"}}}}" \-> Ok (Cmd::Drag ("#a".to_string ()) ("#b".to_string ()))
   assert_eq! \-> command_of "{{\"advance\":{{\"ms\":16}}}}" \-> Ok (Cmd::Advance 16)
   assert_eq! \-> command_of "{{\"snapshot\":{{\"path\":\"/t/a.png\"}}}}" \-> Ok (Cmd::Snapshot ("/t/a.png".to_string ()))

@@ -48,6 +48,8 @@ pub data Shared
   -- Where the wheels come from: the test driver's own queue, else the
   -- window's (`wheel_queue`).
   pub wheels (Option (Queue Wheel))
+  -- The test driver's hold on the source's subscription (`{"cut":…}`).
+  pub cuts   (Option (Queue crate::driver::Cutting))
 
 -- Everything the shell is given, once, at the edge (`app.vlt`).
 @derive Clone
@@ -118,7 +120,8 @@ feed w atlas = rust
                   stream = rest;
               }
               Exit::Success(None) => {
-                  let next = with_status(atlas.read().clone(), "the source closed the subscription".to_string());
+                  // An error ("no …"), so the status bar shows it: nothing more will arrive.
+                  let next = with_status(atlas.read().clone(), "no more facts: the source closed the subscription".to_string());
                   atlas.set(next);
                   break;
               }

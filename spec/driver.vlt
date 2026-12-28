@@ -27,6 +27,10 @@
 --
 --   act (Click, Key, Type, Wheel, Drag, Advance, Snapshot)
 --                            the command; it fails when vatlas answers ok:false
+--   act (Inject LINE)        LINE as it is, one of vatlas's `--test-driver`
+--                            commands (spec/ids.md) id_vbdd's actions do not
+--                            name: a click with modifiers, `touchpad`,
+--                            `pinch`, `cut` (the subscription ends or fails)
 --   act (Cli ARGS)           `vatlas ARGS`, or with ARGS[0] = "vpilot" `vpilot
 --                            --socket … ARGS[1..]` on the fixture's daemon; it
 --                            fails when the program does. ARGS starting with
@@ -172,6 +176,7 @@ action_with vars a =
   | a is Action::Drop sel p     = Action::Drop (substituted vars sel) (substituted vars p)
   | a is Action::Cli args       = Action::Cli $ (args.iter ().map (\x -> substituted vars x)).collect ()
   | a is Action::Snapshot p     = Action::Snapshot $ substituted vars p
+  | a is Action::Inject line    = Action::Inject $ substituted vars line
   | _                           = a.clone ()
 
 -- The fixture's state while it runs.
@@ -571,6 +576,7 @@ acted p a =
   vars = ((p.lab.lock ()).map (\l -> l.vars.clone ())).unwrap_or_default ()
   b = action_with (&vars) a
   | b is Action::Cli args = cli_acted p (&args)
+  | b is Action::Inject line = commanded p (&line)
   | (command_of (&b)) is Some line = commanded p (&line)
   | _ = Err "{a | ?}: vatlas's driver has no such command"
 

@@ -1,0 +1,13 @@
+-- History rewound shows the graph as it was, and the model says what that
+-- state is: "no composer, no actions" (spec/model.vlt, `rewound`). The
+-- shell keeps to it (the DOM composer is not there), but the canvas does
+-- not: a session opened in the past still draws, and answers clicks on,
+-- its Stop and Fork, its composer box and Send, and an idle slot its Start
+-- (src/scene.vlt draws them from the past graph; src/state.vlt's hot_under
+-- runs them against the live one). A click there acts now on what the
+-- past shows.
+
+import id_vbdd::change::{Change, adds, proposed}
+
+pub change : Change
+change = adds (proposed "0003-rewound-no-actions" "The past offers no actions" "Rewound, an open card still draws Stop, Fork, its composer and Send, and an idle slot Start; a click on them acts on the live session from a picture of the past.") (&["canvas/rewound/no-actions"])
