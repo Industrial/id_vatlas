@@ -1,0 +1,367 @@
+-- The interaction model: every way into vatlas, one entry each
+-- (docs: /home/tom/.dotfiles/.tmp/bdd/DESIGN.md §1; until id_vbdd v0.1.0
+-- exists the types are plain Voltaic data of that shape, here).
+--
+--   handler    a click, key, wheel, drag, drop or input in the window (the
+--              DOM shell, the canvas's hotspots, winit's wheel and pinch)
+--   event      what the graph, vpilot or a mesh peer sends that vatlas reacts to
+--   timer      every timer: frames, polls, retries, heartbeats, timeouts
+--   animation  every animation, with the keyframes a scenario asserts
+--   cli        an option, a fleet-file setting, an environment variable read
+--
+-- Each entry has a stable id (scenarios name it in their `when`), its
+-- source (FILE:FN; several definitions as FILE:FN,FN when the same hook is
+-- read in each), the hook the lint finds there (spec/lint.vlt: `onclick ~
+-- NEEDLE`, `key Enter`, `hot allow`, `kind Session`, `spaced`, `flag
+-- --demo` …), the states it applies in (`states` below, or `=value` for a
+-- value it takes), keyframes for an animation, and what it does.
+--
+-- e2e coverage is the share of (entry, state) pairs (an entry without
+-- states is one) and keyframes a passing scenario covers. The lint fails
+-- the build when the source has a way in this model misses, or the model
+-- names one that is gone: change both together.
+
+@derive Debug Clone Copy PartialEq Eq PartialOrd Ord
+pub data Kind
+  = Handler
+  | Event
+  | Timer
+  | Animation
+  | Cli
+
+@derive Debug Clone PartialEq
+pub data Entry
+  pub id        String
+  pub kind      Kind
+  pub source    String
+  pub hook      String
+  pub states    (Vec String)
+  pub keyframes (Vec String)
+  pub what      String
+
+-- The states an entry can apply in.
+pub states : Vec (&'static str, &'static str)
+states = [
+  ("live", "the graph as it is now (History has not rewound it)"),
+  ("rewound", "History shows the graph as it was: no composer, no actions"),
+  ("selected", "a node is selected"),
+  ("open", "a session is open in place: its chat on the canvas"),
+  ("running", "a session is running (an open working_on edge)"),
+  ("waiting-answer", "a session waits on a permission answer (waits_for)"),
+  ("waiting-prompt", "a session waits for a prompt"),
+  ("armed", "an open card's Stop was pressed once"),
+  ("reason", "a request's deny-reason field is open"),
+  ("palette", "the jump palette is open"),
+  ("lenses", "the lens drawer is open"),
+  ("pinned", "the lens drawer is pinned open"),
+  ("history", "the History drawer is open"),
+  ("scrubbing", "History's playhead is being dragged"),
+  ("draft", "a lens is being written in the lens drawer"),
+  ("marked", "some nodes are marked"),
+  ("hovered", "the pointer is over a prompt row of an open chat"),
+  ("scrolls", "an open chat's thread is longer than its card"),
+  ("chip", "the pointer grabbed an artifact chip"),
+  ("text", "a text box has the keys"),
+  ("back-stack", "there is somewhere to go back to"),
+  ("forward-stack", "there is somewhere to go forward to"),
+  ("needs", "something needs the person (a pending request or question)"),
+  ("empty", "nothing to show: not connected"),
+  ("no-match", "the lens matches nothing"),
+  ("online", "a source's link is up"),
+  ("reconnecting", "a source's link dropped after it was up; trying again"),
+  ("offline", "a source was never reached, or failed three times"),
+  ("window", "the window (motion on)"),
+  ("headless", "a screenshot (no window, nothing moves)"),
+  ("demo", "the scripted demo source"),
+  ("vpilot", "vpilot's local API as source (polled)"),
+  ("graph", "id_effect_graph's Graph service as source (watched)"),
+  ("mesh", "another host's vpilot over the mesh"),
+  ("fleet", "several sources merged into one"),
+].to_vec ()
+
+text_list : &[&str] -> Vec String
+text_list xs = (xs.iter ().map (\s -> s.to_string ())).collect ()
+
+entry : Kind -> &str -> &str -> &str -> &[&str] -> &str -> Entry
+entry kind id source hook st what = Entry {
+  id = id.to_string (),
+  kind,
+  source = source.to_string (),
+  hook = hook.to_string (),
+  states = text_list st,
+  keyframes = Vec::new (),
+  what = what.to_string (),
+}
+
+handler : &str -> &str -> &str -> &[&str] -> &str -> Entry
+handler id source hook st what = entry Kind::Handler id source hook st what
+
+event : &str -> &str -> &str -> &[&str] -> &str -> Entry
+event id source hook st what = entry Kind::Event id source hook st what
+
+timer : &str -> &str -> &str -> &[&str] -> &str -> Entry
+timer id source hook st what = entry Kind::Timer id source hook st what
+
+cli : &str -> &str -> &str -> &[&str] -> &str -> Entry
+cli id source hook st what = entry Kind::Cli id source hook st what
+
+animation : &str -> &str -> &str -> &[&str] -> &[&str] -> &str -> Entry
+animation id source hook st frames what = Entry {
+  keyframes = text_list frames,
+  ...entry Kind::Animation id source hook st what
+}
+
+-- The lenses, as `--lens` names them (the rail's and the drawer's buttons, 1…6).
+lens_values : Vec (&'static str)
+lens_values = ["=all", "=waiting", "=running", "=today", "=repo", "=ticket"].to_vec ()
+
+pub model : Vec Entry
+model = [handlers (), hotspots (), events (), timers (), animations (), clis ()].concat ()
+
+-- The DOM shell (src/ui.vlt) and the window (src/app.vlt).
+handlers : Vec Entry
+handlers = [
+  -- The app root.
+  handler "app.key" "src/ui.vlt:app" "onkeydown" (&[]) "a key with no text box focused goes to the shortcuts (keyed)",
+  handler "history.scrub.release-outside" "src/ui.vlt:app" "onmouseup ~ scrub_ended" (&["scrubbing"]) "the button comes up outside History's lanes: the scrub ends there (live again at the end of the track)",
+  -- The top bar.
+  handler "top.back" "src/ui.vlt:app" "onclick ~ Icon::Back" (&["back-stack"]) "Back: the previous place (camera, lens, open card)",
+  handler "top.forward" "src/ui.vlt:app" "onclick ~ Icon::Forward" (&["forward-stack"]) "Forward: the place Back left",
+  handler "top.crumb" "src/ui.vlt:app" "onclick ~ flown_to" (&["open", "selected"]) "a breadcrumb: the camera flies to that node",
+  handler "top.search" "src/ui.vlt:app" "onclick ~ opened_palette" (&[]) "the search field opens the jump palette",
+  handler "top.needs" "src/ui.vlt:app" "onclick ~ to_oldest_need" (&["needs"]) "the N need you pill: to the oldest thing that needs the person",
+  handler "zoom.out" "src/ui.vlt:app" "onclick ~ Icon::Minus" (&[]) "zoom out by 1.25",
+  handler "zoom.in" "src/ui.vlt:app" "onclick ~ Icon::Plus" (&[]) "zoom in by 1.25",
+  handler "zoom.fit" "src/ui.vlt:app" "onclick ~ Icon::Fit" (&[]) "fit the graph to the canvas",
+  handler "top.history" "src/ui.vlt:app" "onclick ~ Drawer::History" (&["=closed", "history"]) "the History button opens or closes the History drawer",
+  -- The rail.
+  handler "rail.lenses" "src/ui.vlt:app" "onclick ~ Icon::Sidebar" (&["=closed", "lenses"]) "the rail's sidebar button opens or closes the lens drawer",
+  handler "rail.lens" "src/ui.vlt:app" "onclick ~ picked_lens" (&lens_values ()) "a rail lens button picks that lens",
+  handler "rail.saved" "src/ui.vlt:app" "onclick ~ Icon::Star" (&["=closed", "lenses"]) "the rail's star opens or closes the lens drawer (saved lenses)",
+  -- The canvas: pointer down, move, up (pan, hover, click, mark, drop).
+  handler "canvas.press" "src/ui.vlt:app" "onmousedown" (&["live", "rewound"]) "pointer down on the canvas: a press (stops a flying camera; grabs a chip under it)",
+  handler "canvas.pan" "src/ui.vlt:app" "onmousemove" (&[]) "a drag on the canvas pans the camera",
+  handler "canvas.hover" "src/ui.vlt:app" "onmousemove" (&["open", "hovered"]) "the pointer over a prompt row shows its fork, retry and edit; elsewhere they hide",
+  handler "canvas.chip-drag" "src/ui.vlt:app" "onmousemove" (&["chip"]) "a grabbed chip follows the pointer (the camera does not pan)",
+  handler "canvas.click" "src/ui.vlt:app" "onmouseup ~ let (x, y)" (&["live", "rewound"]) "a click selects what is under it (or nothing); on a hotspot it runs the hotspot",
+  handler "canvas.open" "src/ui.vlt:app" "onmouseup ~ let (x, y)" (&["selected", "open"]) "a click on the selected session opens it in place, or closes it",
+  handler "canvas.mark" "src/ui.vlt:app" "onmouseup ~ let (x, y)" (&["=unmarked", "marked"]) "Shift-click marks a node, or unmarks it",
+  handler "canvas.drop" "src/ui.vlt:app" "onmouseup ~ let (x, y)" (&["chip", "open"]) "a chip dropped on an open card's composer is mentioned in its draft",
+  handler "canvas.close-lenses" "src/ui.vlt:app" "onmouseup ~ let (x, y)" (&["lenses", "pinned"]) "a click on the graph closes the lens drawer unless it is pinned",
+  -- The window's wheel and pinch (winit, over the canvas).
+  handler "canvas.wheel" "src/app.vlt:on_canvas" "wheel LineDelta" (&["=zooms", "=ctrl-zooms", "scrolls"]) "a wheel notch zooms about the pointer, or scrolls an open chat's thread under it (Ctrl: always zooms)",
+  handler "canvas.touchpad" "src/app.vlt:on_canvas" "wheel PixelDelta" (&["=zooms", "scrolls"]) "a touchpad scroll (40 px a notch) zooms or scrolls a thread",
+  handler "canvas.pinch" "src/app.vlt:on_canvas" "pinch" (&[]) "a pinch zooms about the pointer",
+  -- The composer laid over an open card.
+  handler "composer.type" "src/ui.vlt:composer_input" "oninput" (&["open"]) "typing into a session's composer: its own draft",
+  handler "composer.key" "src/ui.vlt:composer_input" "onkeydown" (&["open"]) "a key in the composer (Esc interrupts a running session; shortcuts are off)",
+  handler "composer.send" "src/ui.vlt:composer_input" "key Enter" (&["running", "waiting-prompt", "=failed"]) "Enter sends the draft (queued while a turn runs); a failed send keeps it",
+  handler "composer.unhover" "src/ui.vlt:composer_input" "onmousemove" (&["hovered"]) "the pointer over the composer hides the prompt rows' icons",
+  handler "composer.drop" "src/ui.vlt:composer_input" "onmouseup" (&["chip"]) "a chip released over the composer's text box is mentioned",
+  handler "composer.suggestion" "src/ui.vlt:composer_input" "onclick" (&["=slash", "=mention"]) "a / or @ suggestion fills the draft",
+  -- A request's deny-reason field.
+  handler "reason.type" "src/ui.vlt:reason_input" "oninput" (&["reason"]) "typing the reason",
+  handler "reason.key" "src/ui.vlt:reason_input" "onkeydown" (&["reason"]) "a key in the reason field (Esc closes it)",
+  handler "reason.deny" "src/ui.vlt:reason_input" "key Enter" (&["=typed", "=empty", "=failed"]) "Enter denies with the reason (empty: a plain deny); the field closes once it went",
+  -- The jump palette.
+  handler "palette.type" "src/ui.vlt:palette" "oninput" (&["palette"]) "the palette's query",
+  handler "palette.key" "src/ui.vlt:palette" "onkeydown" (&["palette"]) "a key in the palette (Esc closes it)",
+  handler "palette.jump" "src/ui.vlt:palette" "key Enter" (&["=hit", "=no-hit"]) "Enter flies to the first hit (its session opened)",
+  handler "palette.hit" "src/ui.vlt:palette" "onclick" (&["palette"]) "a click on a hit flies there",
+  -- The marked set.
+  handler "marked.act" "src/ui.vlt:marked_panel" "onclick ~ is_primary" (&["marked"]) "a batch command: sent to every marked node that offers it",
+  handler "marked.clear" "src/ui.vlt:marked_panel" "onclick ~ cleared_marks" (&["marked"]) "Clear unmarks everything",
+  -- The lens drawer.
+  handler "lenses.pin" "src/ui.vlt:lens_drawer" "onclick ~ toggled_pin" (&["=unpinned", "pinned"]) "pin the drawer open, or unpin it",
+  handler "lenses.close" "src/ui.vlt:lens_drawer" "onclick ~ Icon::Close" (&["lenses"]) "close the lens drawer",
+  handler "lenses.lens" "src/ui.vlt:lens_drawer" "onclick ~ picked_lens(atlas.read().clone(), l)" (&lens_values ()) "a lens row picks that lens",
+  handler "lenses.add" "src/ui.vlt:lens_drawer" "onclick ~ drafting.set(true)" (&["lenses"]) "the Saved heading's + starts a lens from a template",
+  handler "lenses.saved" "src/ui.vlt:lens_drawer" "onclick ~ Lens::Custom" (&["lenses"]) "a saved lens row picks it",
+  handler "lenses.save" "src/ui.vlt:lens_drawer" "onclick ~ Save lens" (&["=valid", "=invalid"]) "Save lens: into the window and onto the lens file (a bad query says why)",
+  handler "lenses.draft.type" "src/ui.vlt:lens_drawer" "oninput" (&["draft"]) "typing the lens's rules",
+  handler "lenses.draft.key" "src/ui.vlt:lens_drawer" "onkeydown" (&["draft"]) "a key in the lens box",
+  handler "lenses.draft.save" "src/ui.vlt:lens_drawer" "key Enter" (&["=valid", "=invalid"]) "Enter saves the lens",
+  handler "lenses.draft.cancel" "src/ui.vlt:lens_drawer" "key Escape" (&["draft"]) "Esc drops the lens being written",
+  -- The History drawer.
+  handler "history.span" "src/ui.vlt:history_drawer" "onclick ~ with_span" (&["=1h", "=6h", "=today", "=7d"]) "the window History shows: 1 h, 6 h, today, 7 d",
+  handler "history.live" "src/ui.vlt:history_drawer" "onclick ~ went_live" (&["rewound", "live"]) "Back to live: the graph as it is now; rewinds on their way are dropped",
+  handler "history.close" "src/ui.vlt:history_drawer" "onclick ~ Icon::Close" (&["history"]) "close the History drawer",
+  handler "history.scrub.start" "src/ui.vlt:history_drawer" "onmousedown" (&["history"]) "press on the lanes: the playhead goes there (snapped to an event)",
+  handler "history.scrub.drag" "src/ui.vlt:history_drawer" "onmousemove" (&["scrubbing", "=released-elsewhere"]) "drag the playhead: rewinds once per minute moved; the button found up ends the scrub",
+  handler "history.scrub.end" "src/ui.vlt:history_drawer" "onmouseup" (&["=at-end", "=earlier"]) "release: live again at the end of the track, else rewound there",
+  -- The popover under a selected thing that is not a session.
+  handler "popover.act" "src/ui.vlt:popover" "onclick" (&["=allow", "=always", "=deny", "=start"]) "an action button of the selected request or slot",
+  -- Nothing to show.
+  handler "empty.clear" "src/ui.vlt:empty_state" "onclick" (&["no-match"]) "Clear filter: back to all",
+  -- A desktop notification.
+  handler "notify.show" "src/ui.vlt:notified" "notify default" (&["needs"]) "the notification's Show flies to what needs the person",
+  -- Keys (src/ui.vlt: keyed, shortcut, lens_key).
+  handler "key.cmd-k" "src/ui.vlt:keyed" "key cmd+k" (&["=closed", "palette"]) "Ctrl K (Cmd K) opens the jump palette",
+  handler "key.escape" "src/ui.vlt:keyed" "key Escape" (&["palette", "lenses", "history", "running", "open"]) "Esc closes the palette, then a drawer, then interrupts the focused running session, then closes the open card",
+  handler "key.alt-left" "src/ui.vlt:keyed" "key ArrowLeft" (&["back-stack"]) "Alt Left: back",
+  handler "key.alt-right" "src/ui.vlt:keyed" "key ArrowRight" (&["forward-stack"]) "Alt Right: forward",
+  handler "key.backspace" "src/ui.vlt:keyed" "key Backspace" (&["back-stack", "palette"]) "Backspace: back (in the open palette it deletes from the query)",
+  handler "key.lenses" "src/ui.vlt:shortcut" "shortcut [" (&["=closed", "lenses"]) "[ opens or closes the lens drawer",
+  handler "key.history" "src/ui.vlt:shortcut" "shortcut h | shortcut H" (&["=closed", "history"]) "H opens or closes the History drawer",
+  handler "key.fit" "src/ui.vlt:shortcut" "shortcut f | shortcut F" (&[]) "F fits the graph",
+  handler "key.lens" "src/ui.vlt:lens_key" "=lens_key" (&lens_values ()) "1 to 6 pick the rail's lenses",
+].to_vec ()
+
+-- The canvas's hotspots (src/scene.vlt draws them; src/state.vlt and the
+-- shell run them).
+hotspots : Vec Entry
+hotspots = [
+  handler "canvas.minimap" "src/scene.vlt:minimap_marks" "hot minimap" (&[]) "a click on the minimap moves the camera there",
+  handler "slot.start" "src/scene.vlt:container_marks" "hot start" (&[]) "Start a session in slot N (drawn; a click on it runs nothing yet)",
+  handler "card.allow" "src/scene.vlt:glance_marks" "hot allow" (&["waiting-answer"]) "a closed card's Allow once answers its pending request",
+  handler "card.fork" "src/scene.vlt:open_marks" "hot fork" (&["open"]) "an open card's Fork: a new session with its conversation",
+  handler "card.stop.arm" "src/scene.vlt:open_marks" "hot stop" (&["=disarmed", "armed"]) "an open card's Stop arms (again: disarms); it never stops by itself",
+  handler "card.stop.confirm" "src/scene.vlt:stop_confirm" "hot stop!" (&["armed"]) "Stop session (beside an armed Stop) stops the session",
+  handler "chat.earlier" "src/scene.vlt:open_marks" "hot up" (&["scrolls"]) "the thread's earlier button scrolls into the past",
+  handler "chat.latest" "src/scene.vlt:open_marks" "hot down" (&["scrolls"]) "the thread's latest button scrolls back down",
+  handler "chat.details" "src/scene.vlt:details_row" "hot think" (&["=folded", "=unfolded"]) "the Details row folds or unfolds the card's properties",
+  handler "chat.thought" "src/scene.vlt:thought" "hot think" (&["=folded", "=unfolded"]) "a thought folds or unfolds",
+  handler "chat.copy" "src/scene.vlt:code" "hot copy" (&[]) "Copy on fenced code puts it on the clipboard",
+  handler "chat.prompt-row" "src/scene.vlt:branched_prompt" "hot hover" (&["open"]) "a prompt row: where the pointer shows its icons (a click passes through)",
+  handler "chat.tool-row" "src/scene.vlt:tool_row" "hot row" (&["open"]) "a tool call row (a click on it is taken and changes nothing)",
+  handler "turn.edit" "src/scene.vlt:branch_row" "hot edit" (&["hovered"]) "Edit and resend: a new session from before the turn, the composer's text sent",
+  handler "turn.retry" "src/scene.vlt:branch_row" "hot retry" (&["hovered"]) "Retry: a new session from before the turn, its prompt sent again",
+  handler "turn.fork" "src/scene.vlt:branch_row" "hot fork" (&["hovered"]) "Fork from a turn: a new session with the conversation up to it",
+  handler "chat.allow" "src/scene.vlt:permission" "hot allow" (&["waiting-answer"]) "a request's Allow once",
+  handler "chat.always" "src/scene.vlt:permission" "hot always" (&["waiting-answer"]) "a request's Always for RULE",
+  handler "chat.deny" "src/scene.vlt:permission" "hot deny" (&["waiting-answer"]) "Deny with a reason opens the request's reason field",
+  handler "chat.reason-box" "src/scene.vlt:reason_field" "hot reason" (&["reason"]) "the reason field's box (the shell lays its text box there)",
+  handler "composer.box" "src/scene.vlt:composer_marks" "hot compose" (&["open"]) "the composer's box (the shell lays its text box there)",
+  handler "composer.send-button" "src/scene.vlt:composer_marks" "hot send" (&["running", "waiting-prompt"]) "the composer's send button sends the draft",
+].to_vec ()
+
+-- What sources send: the graph (src/graph.vlt), vpilot (src/vpilot.vlt), the
+-- mesh (src/mesh.vlt), the deltas every source speaks (src/model.vlt), and
+-- the shell's answers from them (src/ui.vlt, src/app.vlt, src/fleet.vlt).
+events : Vec Entry
+events = [
+  -- The graph's kinds.
+  event "graph.session" "src/graph.vlt:atlas_kind,shown,label_for,node_for" "kind Session" (&["running", "waiting-answer", "waiting-prompt"]) "a Session: an agent's card, its state from its open edges",
+  event "graph.session.ended" "src/graph.vlt:live" "lit ended" (&[]) "a Session ended: it leaves the live view, its chat with it",
+  event "graph.permission" "src/graph.vlt:shown,node_for" "kind PermissionRequest" (&["=waited-for", "=answered"]) "a PermissionRequest: shown while its session waits for it",
+  event "graph.pending" "src/graph.vlt:shown,label_for" "kind Pending" (&["=queued", "=sent"]) "a Pending prompt: shown while it is queued",
+  event "graph.turn" "src/graph.vlt:shown,live_via,label_for" "kind Turn" (&["running", "=ended"]) "a Turn: its prompt row in the chat",
+  event "graph.todo" "src/graph.vlt:shown,label_for" "kind Todo" (&[]) "a Todo list: todo DONE/TOTAL",
+  event "graph.tool-result" "src/graph.vlt:shown,hidden_kinds" "kind ToolResult" (&[]) "a ToolResult: inside its tool call's row",
+  event "graph.subagent" "src/graph.vlt:live_via,in_turn_kinds" "kind Subagent" (&[]) "a Subagent: its own messages and tools while its session lives",
+  event "graph.tool-call" "src/graph.vlt:in_turn_kinds" "kind ToolCall" (&[]) "a ToolCall: a row of the turn",
+  event "graph.message" "src/graph.vlt:in_turn_kinds,label_for" "kind Message" (&[]) "a Message: the assistant's or the person's text in the chat",
+  event "graph.thinking" "src/graph.vlt:in_turn_kinds" "kind Thinking" (&[]) "a Thinking: a folded thought",
+  event "graph.usage" "src/graph.vlt:in_turn_kinds" "kind Usage" (&[]) "a Usage: the context meter",
+  event "graph.command" "src/graph.vlt:hidden_kinds" "kind Command" (&[]) "a Command: inside its tool call, never a node",
+  event "graph.url" "src/graph.vlt:hidden_kinds" "kind URL" (&[]) "a URL: inside its tool call, never a node",
+  event "graph.slot" "src/graph.vlt:label_for,node_for" "kind Slot" (&["=busy", "=idle"]) "a Slot: agent-N, busy while a session runs in it",
+  event "graph.repository" "src/graph.vlt:label_for" "kind Repository" (&[]) "a Repository: named by its path's last part",
+  event "graph.file" "src/graph.vlt:label_for" "kind File" (&[]) "a File: an artifact chip",
+  event "graph.commit" "src/graph.vlt:label_for" "kind Commit" (&[]) "a Commit: SHA and subject",
+  event "graph.pull-request" "src/graph.vlt:label_for" "kind PullRequest" (&[]) "a PullRequest: PR #N",
+  -- The graph's edges.
+  event "graph.edge.part-of" "src/graph.vlt:shown,live_via,call_live,by_repo,in_repo" "edge part_of" (&[]) "part_of: a turn's, a call's or a branch's owner (what is live with it, which repository)",
+  event "graph.edge.waits-for" "src/graph.vlt:shown,session_state" "edge waits_for" (&["=opened", "=closed"]) "waits_for: the session waits on the person; the request shows",
+  event "graph.edge.working-on" "src/graph.vlt:session_state" "edge working_on" (&["=opened", "=closed"]) "working_on: the session runs",
+  event "graph.edge.queued" "src/graph.vlt:shown" "edge queued" (&[]) "queued: a prompt waits its turn",
+  event "graph.edge.result-of" "src/graph.vlt:shown" "edge result_of" (&[]) "result_of: a result of a live call shows",
+  event "graph.edge.runs-in" "src/graph.vlt:node_for" "edge runs_in" (&[]) "runs_in: the slot is busy",
+  event "graph.edge.on-branch" "src/graph.vlt:by_repo" "edge on_branch" (&[]) "on_branch: a session is called by its branch's repository",
+  -- A source's link.
+  event "link.online" "src/graph.vlt:link_up" "link online" (&["graph", "mesh"]) "a source reached: its host is online",
+  event "link.reconnecting" "src/graph.vlt:link_down" "link reconnecting" (&["graph", "mesh"]) "a source lost after it was up: reconnecting, its region faint",
+  event "link.offline" "src/graph.vlt:link_down" "link offline" (&["graph", "mesh"]) "a source never reached or failed three times: offline",
+  -- The deltas.
+  event "change.node-up" "src/model.vlt:Change" "change NodeUp" (&["live", "rewound"]) "a node asserted or replaced",
+  event "change.edge-up" "src/model.vlt:Change" "change EdgeUp" (&["live", "rewound"]) "an edge asserted or replaced",
+  event "change.gone" "src/model.vlt:Change" "change Gone" (&["live", "rewound", "selected"]) "a node or edge retracted",
+  -- The shell's answers from its source.
+  event "source.subscribe" "src/ui.vlt:feed" "source subscribe" (&["=batch", "=closed", "=failed"]) "the subscription: each batch into the state (and a notification for what newly needs the person); its end or failure in the status bar",
+  event "source.as-of" "src/ui.vlt:rewind" "source as_of" (&["=answer", "=failed", "=superseded"]) "a rewind's answer: shown unless a newer rewind or live came since",
+  event "source.blob" "src/ui.vlt:fetch_blob" "source blob" (&["=text", "=failed"]) "a long text an open chat needs",
+  event "source.partials" "src/ui.vlt:follow_partials" "source partials" (&["=text", "=ended"]) "what the assistant is writing, until the stream ends",
+  event "source.blob.screenshot" "src/app.vlt:fetched_now" "source blob" (&["headless"]) "a screenshot's open chats get their long texts first",
+  event "fleet.subscribe" "src/fleet.vlt:forwarded" "source subscribe" (&["fleet"]) "a member's batches forwarded into the fleet's log (the first member to assert an id owns it)",
+  event "fleet.as-of" "src/fleet.vlt:graphs_at" "source as_of" (&["fleet"]) "the fleet as of a time: every member's graph then, merged",
+  event "fleet.blob" "src/fleet.vlt:blob_from" "source blob" (&["fleet"]) "a long text from the first member that has it",
+  event "fleet.partials" "src/fleet.vlt:partials_from" "source partials" (&["fleet"]) "partial text from the member that owns the session",
+  -- The mesh.
+  event "mesh.hello" "src/mesh.vlt:hello_of" "rpc Pilot.hello" (&["online", "offline"]) "Pilot.hello: the peer answers (every 5 s), or it is noticed gone",
+  event "mesh.query" "src/mesh.vlt:mesh_rows_in" "rpc Pilot.query" (&[]) "Pilot.query: the peer's graph read (in windows)",
+  event "mesh.watch" "src/mesh.vlt:mesh_watch" "rpc Pilot.watch" (&[]) "Pilot.watch: the peer's changes, after the cursor",
+  event "mesh.watch.ended" "src/mesh.vlt:mesh_followed" "rpc Pilot.watch" (&["reconnecting"]) "the watch ended: dial again",
+  -- vpilot's local API (polled list, watch).
+  event "vpilot.state.running" "src/vpilot.vlt:agent_state" "vpilot-state running" (&[]) "a listed session running",
+  event "vpilot.state.idle" "src/vpilot.vlt:agent_state,waits_for" "vpilot-state idle" (&[]) "a listed session idle: waiting for a prompt",
+  event "vpilot.state.awaiting-permission" "src/vpilot.vlt:agent_state,waits_for" "vpilot-state awaiting-permission" (&[]) "a listed session awaiting a permission: its request shows",
+  event "vpilot.state.dialog" "src/vpilot.vlt:agent_state,waits_for" "vpilot-state dialog" (&[]) "a listed session in a dialog (vpilot screen, vpilot keys)",
+  event "vpilot.state.stopped" "src/vpilot.vlt:agent_state" "vpilot-state stopped" (&[]) "a listed session stopped",
+  event "vpilot.watch.partial" "src/vpilot.vlt:partial_in" "watch partial" (&["=text", "=final"]) "watch: partial text, or its final one",
+  event "vpilot.watch.reply" "src/vpilot.vlt:partial_in" "watch reply" (&[]) "watch: the reply is whole (the partial clears)",
+  event "vpilot.watch.state" "src/vpilot.vlt:partial_in" "watch state" (&["running", "=other"]) "watch: the session's state (not running: the partial clears)",
+  event "vpilot.watch.end" "src/vpilot.vlt:read_partial" "watch end" (&[]) "watch: the stream ends",
+].to_vec ()
+
+timers : Vec Entry
+timers = [
+  timer "timer.frame" "src/ui.vlt:frame_clock" "sleep" (&["window"]) "the frame clock: a frame every 16 ms while something moves, none when nothing does",
+  timer "timer.sync" "src/ui.vlt:synced" "sleep" (&["window"]) "every 50 ms the state's camera follows the canvas's painted size",
+  timer "timer.error" "src/ui.vlt:errored" "sleep" (&["=same-error", "=newer-error"]) "an error shows in the status bar for 6 s (a newer one gets its own 6 s)",
+  timer "timer.settle" "src/app.vlt:settled" "sleep" (&["headless"]) "a screenshot of a live source waits for its first facts (bounded)",
+  timer "timer.act-wait" "src/app.vlt:act_now" "timeout" (&[]) "--act waits at most 60 s for its node to appear",
+  timer "timer.act-hold" "src/app.vlt:act_now" "sleep" (&[]) "--act keeps the sources driven while it acts",
+  timer "timer.demo-step" "src/source.vlt:played" "sleep" (&["demo"]) "the demo's live script: each step waits its pause",
+  timer "timer.graph-retry" "src/graph.vlt:following" "spaced" (&["graph", "reconnecting", "offline"]) "the Graph service dialled again every 2 s",
+  timer "timer.mesh-pump" "src/mesh.vlt:pump_closed" "spaced" (&["mesh"]) "the mesh connection checked every second",
+  timer "timer.mesh-timeout" "src/mesh.vlt:within" "timeout" (&["mesh"]) "a mesh call bounded in time",
+  timer "timer.mesh-heartbeat" "src/mesh.vlt:heartbeat" "sleep" (&["mesh"]) "Pilot.hello every 5 s",
+  timer "timer.mesh-dial" "src/mesh.vlt:mesh_followed" "timeout" (&["mesh"]) "dialling a peer gives up after 10 s",
+  timer "timer.mesh-retry" "src/mesh.vlt:mesh_following" "spaced" (&["mesh", "reconnecting", "offline"]) "a peer dialled again every 2 s",
+  timer "timer.vpilot-poll" "src/vpilot.vlt:polling" "spaced" (&["vpilot"]) "vpilot's list polled every second",
+  timer "timer.vpilot-io" "src/vpilot.vlt:request" "io-timeout" (&["vpilot"]) "a socket request to vpilot times out after 5 s",
+].to_vec ()
+
+animations : Vec Entry
+animations = [
+  animation "anim.drawer.lenses" "src/motion.vlt:drawer_ms" "anim drawer_ms" (&["=opening", "=closing"]) (&["0 ms: off the canvas's left edge, shadow and all", "80 ms: more than half in (ease-out), no fade", "160 ms: at its edge, no inline style", "closing 80 ms: less than half in", "closing 160 ms: gone from the document"]) "the lens drawer slides in from the left in 160 ms, and out again",
+  animation "anim.drawer.history" "src/motion.vlt:drawer_ms" "anim drawer_ms" (&["=opening", "=closing"]) (&["0 ms: below the canvas's bottom edge", "80 ms: more than half up (ease-out), no fade", "160 ms: at its edge, no inline style", "closing 80 ms: less than half up", "closing 160 ms: gone from the document"]) "the History drawer slides up in 160 ms, and down again",
+  animation "anim.camera" "src/motion.vlt:camera_ms" "anim camera_ms" (&["=flight", "=retargeted", "=pressed"]) (&["0 ms: where the camera was on screen", "110 ms: halfway (ease in and out), the zoom geometric", "220 ms: at the target"]) "the camera eases 220 ms to where a transition put it; a new target starts from where it is; a press stops it",
+  animation "anim.pulse" "src/motion.vlt:pulse_ms" "anim pulse_ms" (&[]) (&["0 ms: a ring at each amber minimap dot", "300 ms: the ring grown and half faded", "600 ms: no ring"]) "a new event pulses the minimap's dots once, 600 ms (not the first events a window sees)",
+].to_vec ()
+
+clis : Vec Entry
+clis = [
+  cli "cli.run" "src/app.vlt:main_code" "=main_code" (&["graph", "vpilot", "demo", "fleet"]) "vatlas with no action: the window on the first source that is there (the graph's token, vpilot's socket, else the demo), with remotes the fleet",
+  cli "cli.help" "src/cli.vlt:parse_args" "flag --help | flag -h" (&[]) "the usage",
+  cli "cli.demo" "src/cli.vlt:parsed" "flag --demo" (&["=evening", "=fleet", "=target"]) "the scripted demo: evening (one source), fleet (two hosts over the mesh), target (the design's morning)",
+  cli "cli.gpu" "src/cli.vlt:parsed" "flag --gpu" (&[]) "the window on the GPU (never in tests)",
+  cli "cli.screenshot" "src/cli.vlt:parsed" "flag --screenshot" (&["demo", "vpilot", "graph"]) "render to a PNG without a window",
+  cli "cli.lens" "src/cli.vlt:parsed" "flag --lens" (&["=all", "=waiting", "=running", "=today", "=repo", "=ticket", "=fleet", "=saved"]) "the lens to open with",
+  cli "cli.select" "src/cli.vlt:parsed" "flag --select" (&[]) "a node selected (screenshot)",
+  cli "cli.size" "src/cli.vlt:parsed" "flag --size" (&["=ok", "=too-small", "=malformed"]) "the screenshot's size",
+  cli "cli.open" "src/cli.vlt:parsed" "flag --open" (&[]) "a session opened in place (repeatable)",
+  cli "cli.search" "src/cli.vlt:parsed" "flag --search" (&[]) "the jump palette open on a query (screenshot)",
+  cli "cli.mark" "src/cli.vlt:parsed" "flag --mark" (&[]) "a node marked (repeatable)",
+  cli "cli.zoom" "src/cli.vlt:parsed" "flag --zoom" (&["=ok", "=malformed"]) "the zoom (0.05 to 4)",
+  cli "cli.drawer" "src/cli.vlt:parsed" "flag --drawer" (&["=lenses", "=history"]) "a drawer open (screenshot)",
+  cli "cli.graph" "src/cli.vlt:parsed" "flag --graph" (&[]) "the Graph service's endpoint",
+  cli "cli.graph-token" "src/cli.vlt:parsed" "flag --graph-token" (&[]) "the Graph service's bearer token file",
+  cli "cli.vpilot" "src/cli.vlt:parsed" "flag --vpilot" (&[]) "vpilot's socket",
+  cli "cli.remote" "src/cli.vlt:parsed" "flag --remote" (&["=ok", "=malformed"]) "another host's vpilot over the mesh (repeatable)",
+  cli "cli.mesh-dir" "src/cli.vlt:parsed" "flag --mesh-dir" (&[]) "the mesh directory",
+  cli "cli.key" "src/cli.vlt:parsed" "flag --key" (&[]) "the SSH key acts on other hosts are signed with",
+  cli "cli.fleet" "src/cli.vlt:parsed" "flag --fleet" (&[]) "the fleet file",
+  cli "cli.act" "src/cli.vlt:parsed" "flag --act" (&["=allow", "=always", "=deny", "=send", "=interrupt", "=stop", "=start", "=fork", "=retry", "=edit", "=unknown"]) "one action through the same sources, then exit",
+  cli "cli.on" "src/cli.vlt:parsed" "flag --on" (&[]) "the node --act acts on (node id, vpilot's session id, HOST/ID)",
+  cli "cli.text" "src/cli.vlt:parsed" "flag --text" (&[]) "the prompt (send, edit) or reason (deny)",
+  cli "cli.fleet-file.remote" "src/cli.vlt:fleet_line" "fleet remote" (&[]) "the fleet file: remote NAME HOST[:PORT]",
+  cli "cli.fleet-file.mesh-dir" "src/cli.vlt:fleet_line" "fleet mesh-dir" (&[]) "the fleet file: mesh-dir DIR",
+  cli "cli.fleet-file.key" "src/cli.vlt:fleet_line" "fleet key" (&[]) "the fleet file: key FILE",
+  cli "cli.env.config-home" "src/app.vlt:config_base" "env XDG_CONFIG_HOME | env HOME" (&[]) "where the fleet file and saved lenses live",
+  cli "cli.env.capture" "src/canvas.vlt:GraphCanvas" "env ATLAS_CAPTURE" (&[]) "the first GPU frame as a PNG (never on a machine someone works on)",
+  cli "cli.env.runtime-dir.graph" "src/graph.vlt:default_token_file" "env XDG_RUNTIME_DIR" (&[]) "the Graph service's token file: when it exists, the graph is the source",
+  cli "cli.env.runtime-dir.vpilot" "src/vpilot.vlt:default_socket" "env XDG_RUNTIME_DIR" (&[]) "vpilot's socket: when it exists (and no token), vpilot is the source",
+  cli "cli.env.state-home" "src/mesh.vlt:default_mesh_dir" "env XDG_STATE_HOME | env HOME" (&[]) "vpilot's mesh directory, the default",
+  cli "cli.env.home" "src/mesh.vlt:default_key" "env HOME" (&[]) "vpilot's signing key, the default",
+].to_vec ()

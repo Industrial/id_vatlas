@@ -47,8 +47,11 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `assets/` | The shell's CSS, the Inter and JetBrains Mono fonts and their licences |
 | `docs/decisions/` | Decisions and their spikes (0001: the chat is drawn by Vello, its composer is the DOM) |
 | `docs/design/target-ui.md`, `docs/mockups/target/` | The target UI's spec and its pictures: what a screenshot is compared with |
-| `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust, and the entry point |
-| `build.rs` | Compiles `src/*.vlt` into `OUT_DIR` with `voltaic-driver` |
+| `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust (`spec::` too), and the entry point |
+| `spec/model.vlt` | The interaction model: every handler, event, timer, animation and CLI option, each with a stable id, its source, states (and keyframes); the denominator of e2e coverage |
+| `spec/lint.vlt` | Its lint (a test): every way into the app in `src/*.vlt` must be in the model, and every entry must still exist |
+| `spec/ids.md` | The element ids scenarios select, and the model entries each drives |
+| `build.rs` | Compiles `src/*.vlt` into `OUT_DIR`, `spec/*.vlt` into `OUT_DIR/spec`, with `voltaic-driver` |
 | `nix/package.nix` | The package, from `Cargo.lock` alone, wrapped with the dlopen'd libraries |
 | `devenv.nix` | The development environment; `flake.nix` never imports it |
 
@@ -114,6 +117,11 @@ in `bin/coverage` when tests lift the total; never lower it.
   default again, and never open the GPU window (or `ATLAS_CAPTURE`) on a
   machine someone works on to test it; use a headless Weston with
   `--renderer=pixman` (README).
+- A new handler, key, hotspot, graph kind or edge, timer, animation or CLI
+  option needs its entry in `spec/model.vlt` in the same change (and a
+  removed one loses it): the model lint (`cargo test --lib spec::`) fails
+  otherwise and prints each missing or stale one. `spec/lint.vlt`'s only
+  Rust is reading `src/*.vlt` in its test.
 - Tests must not open a window or need a GPU: the screenshot test renders with
   vello_cpu and the embedded font.
 - Keep the binary name `vatlas` (it was `atlas` before 0.10.0; nixpkgs has another `atlas`, so there is no alias).

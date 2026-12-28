@@ -11,6 +11,7 @@ keywords = ["graph", "agent", "dioxus", "vello", "voltaic"]
 categories = ["gui", "visualization"]
 include = [
   "src/**",
+  "spec/**",
   "assets/**",
   "build.rs",
   "Cargo.toml",
