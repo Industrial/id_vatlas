@@ -52,7 +52,9 @@ b { font-weight: 600; }
 .canvas canvas { flex: 1; width: 100%; height: 100%; display: block; }
 
 /* The composer over the open card, its suggestions */
-.composer { position: absolute; box-sizing: border-box; overflow: hidden; white-space: nowrap; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line2); background: var(--bg); color: var(--fg); }
+.composer, .composer-box { position: absolute; box-sizing: border-box; overflow: hidden; white-space: nowrap; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line2); background: var(--bg); color: var(--fg); }
+.composer-text { position: absolute; top: 0; box-sizing: border-box; margin: 0; border: 0; padding: 0 10px; background: transparent; color: var(--fg); white-space: nowrap; overflow: hidden; }
+.composer-box .caret { position: absolute; width: 1.5px; background: var(--fg); }
 .suggest { position: absolute; background: var(--panel); border: 1px solid var(--line2); border-radius: 7px; }
 .suggest .s { height: 24px; line-height: 24px; padding: 0 10px; font-size: 12px; font-family: "Atlas Mono"; color: var(--mute); }
 .suggest .s:hover { background: var(--raised); }

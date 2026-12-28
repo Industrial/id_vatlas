@@ -17,6 +17,9 @@ pub data Chat
   pub asked    (BTreeSet String)
   -- What each running session's assistant is writing now, by card id.
   pub partials (BTreeMap String String)
+  -- What each turn was last writing (by turn id), kept after its stream
+  -- ends: an interrupted turn's reply.
+  pub cut      (BTreeMap String String)
   -- The cards whose partial text is being followed.
   pub watching (BTreeSet String)
   -- Thoughts unfolded.
@@ -84,7 +87,9 @@ refs_of n = ((["text_ref", "input_ref", "output_ref"].iter ()).filter_map (\k ->
 pub wanted : &Graph -> &Layout -> &BTreeSet String -> &Chat -> Vec String
 wanted g l opened chat =
   mine = ((l.owner.iter ().filter (\p -> opened.contains (p.1))).filter_map (\p -> g.nodes.get (p.0.as_str ()))).collect () : Vec (&Node)
-  refs = ((mine.iter ()).flat_map (\n -> refs_of n)).collect () : BTreeSet String
+  -- A fork's inherited turns are drawn in it: their texts too.
+  kept = ((opened.iter ()).flat_map (\id -> crate::scene::inherited_of g l id 3)).collect () : Vec Node
+  refs = (((mine.iter ()).flat_map (\n -> refs_of n)).chain ((kept.iter ()).flat_map (\n -> refs_of n))).collect () : BTreeSet String
   ((refs.into_iter ()).filter (\h -> !chat.blobs.contains_key (h) && !chat.asked.contains (h))).collect ()
 
 pub asked_for : Chat -> &[String] -> Chat
@@ -108,6 +113,26 @@ with_partial chat card text =
   | _ =
     out.partials.insert card text
   out
+
+-- A session's partial text, kept also as what its turn was writing (the
+-- running turn, else its latest): once the stream ends ("" clears the
+-- partial) the turn still has it, so an interrupted turn keeps its reply.
+pub with_partial_at : Chat -> &Graph -> String -> String -> Chat
+with_partial_at chat g card text =
+  turn = writing_turn g (&card)
+  mut out = with_partial chat card (text.clone ())
+  | !text.is_empty () && turn is Some t =
+    out.cut.insert t text
+  out
+
+-- The turn a session is writing: the one it is `working_on`, else its
+-- latest (`part_of` it).
+writing_turn : &Graph -> &str -> Option String
+writing_turn g card =
+  working = (g.edges.values ().find (\e -> e.from == card && e.pred == "working_on")).map (\e -> e.to.clone ())
+  turns = ((g.edges.values ().filter (\e -> e.to == card && e.pred == "part_of")).filter_map (\e -> (g.nodes.get (e.from.as_str ())).filter (\n -> kind_name (&n.kind) == "Turn"))).collect () : Vec (&Node)
+  latest = ((turns.iter ()).max_by_key (\n -> (n.since, n.id.clone ()))).map (\n -> n.id.clone ())
+  working.or latest
 
 -- vpilot's id for a session card: its `id` (or `session`) property, else the
 -- `agent:ID` of vpilot's own source.
@@ -344,3 +369,22 @@ test "a reason field opens empty for one request, takes text, and closes"
   assert_eq! \-> c.reason \-> Some (("perm:1".to_string (), "use probe2".to_string ()))
   assert_eq! \-> (closed_reason c).reason \-> None
   assert_eq! \-> (with_reason (Chat::default ()) ("x".to_string ())).reason \-> None
+
+test "what a turn was writing is kept as its own once the stream ends (an interrupted turn's reply)"
+  mut g = crate::model::empty ()
+  g.nodes.insert ("s".to_string ()) (node "s" Kind::Agent ([].to_vec ()))
+  g.nodes.insert ("t1".to_string ()) (node "t1" (Kind::Other ("Turn".to_string ())) ([].to_vec ()))
+  g.nodes.insert ("t2".to_string ()) (node "t2" (Kind::Other ("Turn".to_string ())) ([].to_vec ()))
+  g.edges.insert ("e1".to_string ()) (crate::model::edge "e1" "t1" "s" "part_of" 1)
+  g.edges.insert ("e2".to_string ()) (crate::model::edge "e2" "t2" "s" "part_of" 2)
+  g.edges.insert ("e3".to_string ()) (crate::model::edge "e3" "s" "t2" "working_on" 2)
+  c1 = with_partial_at (Chat::default ()) (&g) ("s".to_string ()) ("# Plan\n- one".to_string ())
+  assert_eq! \-> ((c1.partials.get ("s")).cloned ()) \-> Some ("# Plan\n- one".to_string ())
+  assert_eq! \-> ((c1.cut.get ("t2")).cloned ()) \-> Some ("# Plan\n- one".to_string ())
+  c2 = with_partial_at c1 (&g) ("s".to_string ()) (String::new ())
+  assert! \-> c2.partials.is_empty ()
+  assert_eq! \-> ((c2.cut.get ("t2")).cloned ()) \-> Some ("# Plan\n- one".to_string ())
+  -- With no turn running, the session's latest turn.
+  g.edges.remove ("e3")
+  c3 = with_partial_at (Chat::default ()) (&g) ("s".to_string ()) ("Hi".to_string ())
+  assert_eq! \-> ((c3.cut.get ("t2")).cloned ()) \-> Some ("Hi".to_string ())

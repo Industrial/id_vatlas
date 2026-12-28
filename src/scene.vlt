@@ -579,9 +579,55 @@ card_marks out g l id b c d now chat =
       text_at out (s.0 + 24.0) (s.1 + s.3 / 2.0) 11.0 (fg ()) (&title) 500 (s.2 - 30.0)
     | _ =
       content = content_of g l id
-      | d >= Open = open_marks out g n (&content) s c st now (d == Deep) chat
+      | d >= Open = open_marks out g n (&(thread_content g l id)) s c st now (d == Deep) chat
       | _         = glance_marks out n (&content) s c st now
   ()
+
+-- An opened card's thread: what a fork inherited, then its own content.
+pub thread_content : &Graph -> &Layout -> &String -> Vec Node
+thread_content g l id = ((inherited_of g l id 3).into_iter ().chain (content_of g l id)).collect ()
+
+-- What a fork keeps of the session it came from: vpilot 0.7's `forked_from`
+-- names the last turn it keeps (`vpilot graph sessions`' forked_at), so the
+-- parent's thread up to and including that turn, each item marked
+-- `inherited` (the parent's title). Its queued prompts and requests stay
+-- the parent's. A fork of a fork follows up, `depth` steps at most.
+pub inherited_of : &Graph -> &Layout -> &String -> u32 -> Vec Node
+inherited_of g l id depth =
+  at = (g.edges.values ().find (\e -> e.from == *id && e.pred == "forked_from")).and_then (\e -> (g.nodes.get (e.to.as_str ())).cloned ())
+  turn = at.filter (\t -> kind_name (&t.kind) == "Turn")
+  parent = (turn.as_ref ()).and_then (\t -> (l.owner.get (&t.id)).cloned ())
+  | depth > 0 && turn is Some t && parent is Some p && p != *id = kept_of g l (&t) (&p) (depth - 1)
+  | _ = Vec::new ()
+
+-- The parent's thread up to turn `t`: its turns no later than `t`, what
+-- belongs to them, and what belongs to no turn from before the next one.
+kept_of : &Graph -> &Layout -> &Node -> &String -> u32 -> Vec Node
+kept_of g l t parent depth =
+  all = ((inherited_of g l parent depth).into_iter ().chain (content_of g l parent)).collect () : Vec Node
+  turns = ((all.iter ()).filter (\n -> kind_name (&n.kind) == "Turn")).collect () : Vec (&Node)
+  kept = (((turns.iter ()).filter (\n -> (n.since, &n.id) <= (t.since, &t.id))).map (\n -> n.id.clone ())).collect () : BTreeSet String
+  cutoff = (((turns.iter ()).filter (\n -> !kept.contains (&n.id))).map (\n -> n.since)).fold i64::MAX (\a b -> a.min b)
+  title = (((g.nodes.get (parent.as_str ())).and_then (\n -> node_prop n "title")).or ((g.nodes.get (parent.as_str ())).map (\n -> n.label.clone ()))).unwrap_or (parent.clone ())
+  (((all.iter ()).filter (\n -> keeps g (&kept) cutoff n)).map (\n -> inherited_from n (&title))).collect ()
+
+keeps : &Graph -> &BTreeSet String -> i64 -> &Node -> bool
+keeps g kept cutoff n =
+  k = kind_name (&n.kind)
+  own = (g.edges.values ().find (\e -> e.from == n.id && e.pred == "part_of" && kept_turnish g (&e.to))).map (\e -> e.to.clone ())
+  | k == "Pending" || k == "PermissionRequest" = false
+  | k == "Turn"                                = kept.contains (&n.id)
+  | own is Some t                              = kept.contains (&t)
+  | _                                          = n.since < cutoff
+
+kept_turnish : &Graph -> &str -> bool
+kept_turnish g id = (g.nodes.get (id)).is_some_and (\n -> kind_name (&n.kind) == "Turn")
+
+-- An item marked as inherited from `title` (an earlier mark stays).
+inherited_from : &Node -> &str -> Node
+inherited_from n title =
+  | (node_prop n "inherited").is_some () = n.clone ()
+  | _                                    = crate::commands::with_prop n "inherited" title
 
 -- The content of a card, in time order: turns, tool calls, messages,
 -- permission requests.
@@ -652,12 +698,15 @@ glance_marks out n content s c st now =
   col = state_colour st
   icon_at out icon x (y0 - 7.0 * z) (14.0 * z) col
   words = state_words n st now
-  text_at out (x + 20.0 * z) y0 (11.5 * z) col (&words) 600 (w - 60.0 * z)
+  -- Never under the 9 px text is left out at: from 75 % (where glance
+  -- starts) the state is said, as at 100 %.
+  small = (11.5 * z).max 9.0
+  text_at out (x + 20.0 * z) y0 small col (&words) 600 (w - 60.0 * z)
   right =
     | sub && st != "running" = age ((now - n.since).max 0)
     | _                      = ((node_prop n "model").map (\m -> (((m.split " · ").next ()).unwrap_or "").to_string ())).unwrap_or_default ()
   | !right.is_empty () =
-    text_end out (s.0 + s.2 - 14.0 * z) y0 (11.5 * z) (faint ()) (&right) 500
+    text_end out (s.0 + s.2 - 14.0 * z) y0 small (faint ()) (&right) 500
   title = (node_prop n "title").unwrap_or (n.label.clone ())
   text_at out x (s.1 + 42.0 * z) (14.0 * z) (fg ()) (&title) 600 w
   latest = latest_of n content
@@ -870,7 +919,8 @@ composer_marks out n s z st draft =
   | draft.is_empty () =
     text_at out (bx + 35.0 * z) (by + bh / 2.0) (13.0 * z) (faint ()) "Reply, / for commands, @ for anything in the graph" 400 (bw - 80.0 * z)
   | _ =
-    text_at out (bx + 35.0 * z) (by + bh / 2.0) (13.0 * z) (fg ()) (draft.as_str ()) 400 (bw - 80.0 * z)
+    -- Under the shell's text box (which covers it): kept well inside it.
+    text_at out (bx + 35.0 * z) (by + bh / 2.0) (13.0 * z) (fg ()) (draft.as_str ()) 400 (bw - 100.0 * z)
   out.push (Hot bx by (bw - 40.0 * z) bh "compose:{n.id}")
   sx = bx + bw - 7.0 * z - 28.0 * z
   sy = by + 6.0 * z
@@ -895,6 +945,18 @@ composer_marks out n s z st draft =
     text_end out mx hy (11.0 * z) (faint ()) (&model) 400
     icon_at out Icon::AgentIcon (mx - tw (&model) (11.0 * z) 400 - 18.0 * z) (hy - 7.0 * z) (14.0 * z) (faint ())
   ()
+
+-- How far a text box's text is scrolled left so the end of `text` (at
+-- `size` px) and the cursor after it stay inside `room` px. Blitz 0.2's
+-- input neither wraps nor scrolls, so the shell moves the input inside a
+-- clipping box by this much (the cursor is where typing leaves it, at the end).
+pub composer_shift : &str -> f64 -> f64 -> f64
+composer_shift text size room = (input_width text size + 4.0 - room).max 0.0
+
+-- How wide Blitz's input draws a text: its advances are snapped, about
+-- 0.85 % wider than Inter's own (measured in a real window, the harness).
+pub input_width : &str -> f64 -> f64
+input_width text size = tw text size 400 * 1.0085
 
 -- The model tag: the session's model (vpilot 0.6, else its latest usage's)
 -- and its effort.
@@ -967,11 +1029,60 @@ thread out content results chat card dir x w z deep =
   texts = ((((content.iter ()).filter (\m -> kind_name (&m.kind) == "Message")).filter_map (\m -> crate::chat::text_of m "text" chat)).map (\t -> t.trim ().to_string ())).collect () : BTreeSet String
   turns = (((content.iter ()).filter (\m -> kind_name (&m.kind) == "Message" && node_prop m "role" == Some ("user".to_string ()))).filter_map (\m -> (node_prop m "turn").map (\t -> turn_key (&t)))).collect () : BTreeSet String
   said = ((texts.into_iter ()).chain turns).collect () : BTreeSet String
-  mut items = content.to_vec ()
-  items.sort_by_key (\m -> (rank_of m, at_of m results, m.id.clone ()))
-  end = (items.iter ()).fold 0.0 (\y m -> item out m results chat dir x y w z deep messages (&said))
+  mut sorted = content.to_vec ()
+  sorted.sort_by_key (\m -> ((node_prop m "inherited").is_none (), rank_of m, at_of m results, m.id.clone ()))
+  items = with_cuts (&sorted) chat
+  -- A fork's inherited turns first, under "Inherited from …", then a rule
+  -- where it forked, then its own.
+  from = (items.first ()).and_then (\m -> node_prop m "inherited")
+  y0 = (from.as_ref ()).map_or 0.0 (\t -> inherited_line out (&"Inherited from {t}") x 0.0 w z)
+  y1 = ((items.iter ()).filter (\m -> (node_prop m "inherited").is_some ())).fold y0 (\y m -> item out m results chat dir x y w z deep messages (&said))
+  y2 = (from.as_ref ()).map_or y1 (\_t -> forked_rule out x y1 w z)
+  end = ((items.iter ()).filter (\m -> (node_prop m "inherited").is_none ())).fold y2 (\y m -> item out m results chat dir x y w z deep messages (&said))
   | chat.partials.get (card) is Some p = streaming out p x end w z
   | _                                  = end
+
+-- An interrupted turn's mark and what it was writing when Esc came (the
+-- partial the stream had, kept as the turn's reply), as an item of its own
+-- after the turn's other items: before the next turn, a request or a queued
+-- prompt, else at the end.
+with_cuts : &[Node] -> &Chat -> Vec Node
+with_cuts items chat =
+  done = (items.iter ()).fold ((Vec::new (), None)) (\acc m -> cut_step acc m chat)
+  mut out = done.0
+  out.extend done.1
+  out
+
+cut_step : (Vec Node, Option Node) -> &Node -> &Chat -> (Vec Node, Option Node)
+cut_step acc m chat =
+  turn = kind_name (&m.kind) == "Turn"
+  boundary = turn || rank_of m > 0
+  mut out = acc.0
+  | boundary =
+    out.extend (acc.1.clone ())
+  out.push (m.clone ())
+  held =
+    | turn     = cut_of m chat
+    | boundary = None
+    | _        = acc.1
+  (out, held)
+
+-- The cut item of an interrupted turn: its kept partial (none when the
+-- turn has a reply of its own).
+cut_of : &Node -> &Chat -> Option Node
+cut_of m chat =
+  kept = ((chat.cut.get (&m.id)).cloned ()).unwrap_or_default ()
+  text =
+    | (node_prop m "reply").is_some_and (\r -> !r.trim ().is_empty ()) = String::new ()
+    | _ = kept
+  | node_prop m "outcome" == Some ("interrupted".to_string ()) = Some (Node {
+      id = "cut:{m.id}",
+      kind = crate::model::kind_of "Interrupted",
+      label = "interrupted".to_string (),
+      props = (([("text".to_string (), text)].into_iter ()).chain ((node_prop m "inherited").map (\t -> ("inherited".to_string (), t)))).collect (),
+      since = m.since,
+    })
+  | _ = None
 
 -- A request comes after what led to it, a queued prompt after everything.
 rank_of : &Node -> u8
@@ -1003,6 +1114,7 @@ item out m results chat dir x y w z deep messages said =
   | kind == "PermissionRequest"   = permission out m chat x y w z
   | kind == "Pending"             = queued out m chat x y w z
   | kind == "Subagent"            = subagent out m chat x y w z
+  | kind == "Interrupted"         = interrupted out m said x y w z
   | _                             = y
 
 -- The gap between thread items.
@@ -1126,12 +1238,44 @@ subagent out m chat x y w z =
   text_at out kx (y + h / 2.0) (12.0 * z) (mute ()) (&what) 400 (x + w - kx - 10.0 * z)
   y + h + step z
 
--- What the assistant is writing now (vpilot's partial text).
+-- The mark over a fork's inherited turns: the fork icon and whose they are.
+inherited_line : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> f64
+inherited_line out label x y w z =
+  h = 14.5 * z
+  icon_at out Icon::Fork x (y + h / 2.0 - 7.0 * z) (14.0 * z) (faint ())
+  text_at out (x + 20.0 * z) (y + h / 2.0) (12.0 * z) (faint ()) label 600 (w - 20.0 * z)
+  y + h + step z
+
+-- Where the fork's own thread starts: a rule, "forked here" in it.
+forked_rule : &mut Vec Mark -> f64 -> f64 -> f64 -> f64 -> f64
+forked_rule out x y w z =
+  label = "forked here"
+  size = 10.5 * z
+  lw = tw label size 600
+  mid = y + 8.0 * z
+  out.push (Line x mid (x + ((w - lw) / 2.0 - 8.0 * z).max 0.0) mid 1.0 (line2 ()))
+  out.push (Line (x + (w + lw) / 2.0 + 8.0 * z) mid (x + w) mid 1.0 (line2 ()))
+  out.push (Text (x + (w - lw) / 2.0) mid size (faint ()) label.to_string () 600 Align::Start)
+  y + 16.0 * z + step z
+
+-- An interrupted turn: "interrupted" and what it had written when Esc came,
+-- as markdown (unless a message of the thread already holds it).
+interrupted : &mut Vec Mark -> &Node -> &BTreeSet String -> f64 -> f64 -> f64 -> f64 -> f64
+interrupted out m said x y w z =
+  icon_at out Icon::Stop x (y - 1.0 * z) (12.0 * z) (amber ())
+  out.push (Text (x + 16.0 * z) (y + 5.0 * z) (10.5 * z) (amber ()) ("interrupted".to_string ()) 600 Align::Start)
+  below = y + 16.0 * z
+  text = ((node_prop m "text").map (\t -> t.trim ().to_string ())).unwrap_or_default ()
+  | text.is_empty () || said.contains (&text) = below + step z
+  | _                                         = reply out (&text) x below w z
+
+-- What the assistant is writing now (vpilot's partial text), as markdown
+-- with the cursor at its end.
 streaming : &mut Vec Mark -> &String -> f64 -> f64 -> f64 -> f64 -> f64
 streaming out text x y w z =
   icon_at out Icon::Running x (y - 1.0 * z) (12.0 * z) (green ())
   out.push (Text (x + 16.0 * z) (y + 5.0 * z) (10.5 * z) (green ()) ("writing…".to_string ()) 600 Align::Start)
-  said out (&"{text} ▍") x (y + 16.0 * z) w z (fg ()) 13.0 400
+  reply out (&"{text.trim_end ()} ▍") x (y + 16.0 * z) w z
 
 -- The person's message, right-aligned in a bubble (12 12 4 12).
 bubble : &mut Vec Mark -> &String -> f64 -> f64 -> f64 -> f64 -> f64
@@ -1404,7 +1548,8 @@ permission out m chat x y w z =
   cy = qy + 8.0 * z + 8.0 * z
   (cmd_lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 12.0 * z) (cy + (8.5 + 16.0 * (p.0 as f64)) * z) (12.0 * z) (fg ()) p.1.clone () mono Align::Start))
   by = cy + ch + 8.0 * z
-  rule = always_rule (&what)
+  -- vpilot 0.8.1 says the rule the prompt's always option offers; else our guess.
+  rule = ((node_prop m "always_rule").filter (\r -> !r.trim ().is_empty ())).unwrap_or (always_rule (&what))
   x1 = hot_button out (x + 12.0 * z) by z "Allow once" true (&"allow:{m.id}")
   x2 = hot_button out x1 by z (&"Always for {rule}") false (&"always:{m.id}")
   _x3 = hot_button out x2 by z "Deny with a reason" false (&"deny:{m.id}")
@@ -1597,11 +1742,20 @@ curve_marks out l c d kept opened now =
     said =
       | open = kept.iter ().any (\k -> k.0 == *from && k.2 == *pred && k.1 != *to && (l.bodies.get (k.1.as_str ())).is_some_and (\o -> (o.y, &k.1) > (b.y, to)))
       | _    = kept.iter ().any (\k -> k.0 == *from && k.2 == *pred && (k.1 < *to))
-    lx = label_x open (away && chip.is_some ()) horizontal (x0, x1) (tw (&text) ((10.5 * z).min 11.0) 400) z
+    lw = tw (&text) ((10.5 * z).min 11.0) 400
+    lx = label_x open (away && chip.is_some ()) horizontal (x0, x1) lw z
     ly = label_y open (away && chip.is_some ()) horizontal (y0, y1) z
-    | !said =
+    -- Beside a collapsed card the label sits in the gap the edge crosses;
+    -- a gap too narrow for it (a chip right beside the card) says nothing
+    -- rather than drawing it under the chip.
+    room = open || !horizontal || label_fits ((x1 - x0).abs ()) lw z
+    | !said && room =
       edge_label out (&text) lx ly c
   ()
+
+-- Whether a label `w` wide fits in a gap, 8 clear of each end.
+label_fits : f64 -> f64 -> f64 -> bool
+label_fits gap w z = gap >= w + 16.0 * z
 
 -- Where an edge's label starts. From an open card's side: 24 into the
 -- curve; from its branch chip (what it reached outside its region): 46 in.
@@ -2127,3 +2281,166 @@ spans_y m want =
 @cfg test
 y_of : &[Mark] -> &str -> f64
 y_of out want = (out.iter ().find_map (\m -> spans_y m want)).expect "the text is drawn"
+
+-- A session as vpilot's graph has it on a host (here or over the mesh):
+-- its worktree and branch beside it, nothing opened.
+@cfg test
+small_host : (Graph, View, Layout)
+small_host =
+  cs = [
+    (1, crate::demo::n "h" Kind::Host "throwaway" (&[]) 1),
+    (2, crate::demo::n "s" Kind::Agent "work · 1" (&[("state", "waiting"), ("waits for", "a prompt")]) 2),
+    (3, crate::demo::e "s|runs_on|h" "s" "h" "runs_on" (&[]) 3),
+    (4, crate::demo::n "b" (crate::model::kind_of "Branch") "atlas-remote-test" (&[]) 4),
+    (5, crate::demo::e "s|on_branch|b" "s" "b" "on_branch" (&[]) 5),
+    (6, crate::demo::n "w" Kind::Worktree "work" (&[]) 6),
+    (7, crate::demo::e "s|works_in|w" "s" "w" "works_in" (&[]) 7),
+  ].to_vec ()
+  g = apply_all empty (&crate::demo::numbered cs 1)
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  (g, v, l)
+
+@cfg test
+small_at : f64 -> Vec Mark
+small_at z =
+  gvl = small_host ()
+  c0 = fitted (camera 1200.0 800.0) (&gvl.2)
+  c = crate::view::centred_on c0 (&gvl.2) "s" z
+  marks (&gvl.0) (&gvl.1) (&gvl.2) (&c) None (&BTreeSet::new ()) 10 (&Chat::default ())
+
+test "a collapsed card says its state at every glance zoom, as a local card does"
+  [0.75, 0.76, 0.87, 1.0].iter ().for_each (\z -> assert! \-> (texts (&small_at (*z))).contains (&"idle".to_string ()))
+
+test "a collapsed card's edge label is never drawn under the chip it points at"
+  gvl = small_host ()
+  [0.76, 0.87, 1.0, 1.4].iter ().for_each (\z -> label_clear (&gvl.2) (*z))
+
+@cfg test
+label_clear : &Layout -> f64 -> ()
+label_clear l z =
+  c = crate::view::centred_on (fitted (camera 1200.0 800.0) l) l "s" z
+  ms = small_at z
+  chip = screen_box ((l.bodies.get ("b")).expect "the branch chip") (&c)
+  size = (10.5 * z).min 11.0
+  ((ms.iter ()).filter_map (\m -> label_at m "on branch")).for_each (\p -> assert! \-> p.0 + tw "on branch" size 400 <= chip.0 || p.1 < chip.1 - size || p.1 > chip.1 + chip.3 + size)
+  ()
+
+test "Always is labelled with the rule vpilot 0.8.1 says the prompt offers, else Atlas's own guess"
+  offered = thread_node "perm:1" "PermissionRequest" 1 (&[("tool", "Bash"), ("what", "cargo test --release -q"), ("always_rule", "cargo test *")])
+  mut out = Vec::new ()
+  _y = permission (&mut out) (&offered) (&Chat::default ()) 0.0 0.0 600.0 1.0
+  assert! \-> (texts (&out)).contains (&"Always for cargo test *".to_string ())
+  guessed = thread_node "perm:2" "PermissionRequest" 1 (&[("tool", "Bash"), ("what", "cargo test --release -q"), ("always_rule", "")])
+  mut out2 = Vec::new ()
+  _y2 = permission (&mut out2) (&guessed) (&Chat::default ()) 0.0 0.0 600.0 1.0
+  assert! \-> (texts (&out2)).contains (&"Always for cargo test".to_string ())
+
+test "what is being written is drawn as markdown, not raw"
+  chat = crate::chat::with_partial (Chat::default ()) ("agent:x".to_string ()) ("# Plan\n\n- read the **proxy**\n- add a test".to_string ())
+  mut out = Vec::new ()
+  _h = thread (&mut out) (&[].to_vec ()) (&BTreeMap::new ()) (&chat) (&"agent:x".to_string ()) "" 0.0 600.0 1.0 false
+  ts = ((out.iter ()).filter_map (\m -> spans_text m)).collect () : Vec String
+  assert! \-> ts.iter ().any (\t -> t == "Plan")
+  assert! \-> ts.iter ().any (\t -> t == "•")
+  assert! \-> !(ts.iter ().any (\t -> t.contains "# Plan" || t.contains "**" || t.starts_with "- "))
+
+test "an interrupted turn keeps what it was writing as its reply, marked interrupted, as markdown, after the turn's own items"
+  content = [
+    thread_node "t1" "Turn" 1 (&[("prompt", "write about a lighthouse"), ("outcome", "interrupted")]),
+    thread_node "m1" "Message" 2 (&[("role", "user"), ("turn", "t1"), ("text", "write about a lighthouse"), ("at", "2")]),
+    thread_node "c1" "ToolCall" 3 (&[("tool", "Read"), ("at", "3")]),
+    thread_node "t2" "Turn" 9 (&[("prompt", "again")]),
+    thread_node "m2" "Message" 10 (&[("role", "user"), ("turn", "t2"), ("text", "again"), ("at", "10")]),
+  ].to_vec ()
+  mut chat = Chat::default ()
+  chat.cut.insert ("t1".to_string ()) ("## The keeper\nHe climbed".to_string ())
+  mut out = Vec::new ()
+  _h = thread (&mut out) (&content) (&BTreeMap::new ()) (&chat) (&"agent:x".to_string ()) "" 0.0 600.0 1.0 false
+  first = y_of (&out) "write about a lighthouse"
+  mark = y_of (&out) "interrupted"
+  head = y_of (&out) "The keeper"
+  second = y_of (&out) "again"
+  assert! \-> first < mark && mark < head && head < second
+  -- Not interrupted (or nothing kept): no mark.
+  mut out2 = Vec::new ()
+  rest = ((content.iter ().skip 3).cloned ()).collect () : Vec Node
+  _h2 = thread (&mut out2) (&rest) (&BTreeMap::new ()) (&chat) (&"agent:x".to_string ()) "" 0.0 600.0 1.0 false
+  assert! \-> (out2.iter ().find_map (\m -> spans_y m "interrupted")).is_none ()
+
+@cfg test
+spans_text : &Mark -> Option String
+spans_text m =
+  | m is Text _ _ _ _ t _ _ = Some t.clone ()
+  | m is Spans _ _ _ _ runs _ = Some (joined runs)
+  | _ = None
+
+-- A session and a fork of its first turn (vpilot 0.7: `forked_from` the
+-- last turn it keeps), on one host.
+@cfg test
+forked : (Graph, View, Layout)
+forked =
+  cs = [
+    (1, crate::demo::n "h" Kind::Host "drakkar" (&[]) 1),
+    (2, crate::demo::n "p" Kind::Agent "work · 1" (&[("state", "waiting"), ("title", "the parent")]) 2),
+    (3, crate::demo::e "p|runs_on|h" "p" "h" "runs_on" (&[]) 3),
+    (4, crate::demo::n "pt1" (crate::model::kind_of "Turn") "turn 1" (&[("prompt", "name a colour"), ("outcome", "ended")]) 4),
+    (5, crate::demo::e "pt1|part_of|p" "pt1" "p" "part_of" (&[]) 5),
+    (6, fmsg "pm1" "user" "name a colour" "6"),
+    (7, crate::demo::e "pm1|part_of|pt1" "pm1" "pt1" "part_of" (&[]) 7),
+    (8, crate::demo::n "pm2" (crate::model::kind_of "Message") "pm2" (&[("role", "assistant"), ("text_ref", "abc"), ("at", "8")]) 8),
+    (9, crate::demo::e "pm2|part_of|pt1" "pm2" "pt1" "part_of" (&[]) 9),
+    (10, crate::demo::n "pt2" (crate::model::kind_of "Turn") "turn 2" (&[("prompt", "another one"), ("outcome", "ended")]) 20),
+    (11, crate::demo::e "pt2|part_of|p" "pt2" "p" "part_of" (&[]) 20),
+    (12, fmsg "pm3" "user" "another one" "21"),
+    (13, crate::demo::e "pm3|part_of|pt2" "pm3" "pt2" "part_of" (&[]) 21),
+    (14, crate::demo::n "f" Kind::Agent "work · 2" (&[("state", "waiting"), ("title", "the fork")]) 30),
+    (15, crate::demo::e "f|runs_on|h" "f" "h" "runs_on" (&[]) 30),
+    (16, crate::demo::e "f|forked_from|pt1" "f" "pt1" "forked_from" (&[]) 30),
+    (17, crate::demo::n "ft1" (crate::model::kind_of "Turn") "turn 1" (&[("prompt", "a darker one"), ("outcome", "ended")]) 31),
+    (18, crate::demo::e "ft1|part_of|f" "ft1" "f" "part_of" (&[]) 31),
+    (19, fmsg "fm1" "user" "a darker one" "32"),
+    (20, crate::demo::e "fm1|part_of|ft1" "fm1" "ft1" "part_of" (&[]) 32),
+  ].to_vec ()
+  g = apply_all empty (&crate::demo::numbered cs 1)
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  op = (["f".to_string ()].into_iter ()).collect () : BTreeSet String
+  l = laid_out (&g) (&v) (&op)
+  (g, v, l)
+
+test "a fork's thread starts with its parent's turns up to the fork point, marked inherited"
+  gvl = forked ()
+  ids = ((thread_content (&gvl.0) (&gvl.2) (&"f".to_string ())).iter ().map (\n -> (n.id.clone (), (node_prop n "inherited").is_some ()))).collect () : Vec (String, bool)
+  assert! \-> ids.contains (&("pt1".to_string (), true)) && ids.contains (&("pm1".to_string (), true)) && ids.contains (&("pm2".to_string (), true))
+  assert! \-> !(ids.iter ().any (\p -> p.0 == "pt2" || p.0 == "pm3"))
+  assert! \-> ids.contains (&("fm1".to_string (), false))
+  -- The parent's own thread is not inherited by anything.
+  assert! \-> (thread_content (&gvl.0) (&gvl.2) (&"p".to_string ())).iter ().all (\n -> (node_prop n "inherited").is_none ())
+  -- Its long texts are fetched as the fork's own.
+  op = (["f".to_string ()].into_iter ()).collect () : BTreeSet String
+  assert_eq! \-> crate::chat::wanted (&gvl.0) (&gvl.2) (&op) (&Chat::default ()) \-> ["abc".to_string ()].to_vec ()
+
+test "an opened fork draws the inherited turns first, under their mark, then where it forked"
+  gvl = forked ()
+  op = (["f".to_string ()].into_iter ()).collect () : BTreeSet String
+  c = crate::view::centred_on (camera 1200.0 900.0) (&gvl.2) "f" 1.0
+  ms = marks (&gvl.0) (&gvl.1) (&gvl.2) (&c) None (&op) 40 (&Chat::default ())
+  head = y_of (&ms) "Inherited from the parent"
+  parent = y_of (&ms) "name a colour"
+  fork = y_of (&ms) "forked here"
+  own = y_of (&ms) "a darker one"
+  assert! \-> head < parent && parent < fork && fork < own
+
+@cfg test
+fmsg : &str -> &str -> &str -> &str -> crate::model::Change
+fmsg id role text at = crate::demo::n id (crate::model::kind_of "Message") id (&[("role", role), ("text", text), ("at", at)]) 0
+
+test "a long draft scrolls its text box so its end and the cursor stay in view"
+  assert_eq! \-> composer_shift "fix the proxy" 13.0 400.0 \-> 0.0
+  long = "Use a shell command to append the line Remote test from Atlas. to README.md, then show me the last three lines and commit it"
+  s = composer_shift long 13.0 400.0
+  assert! \-> s > 0.0
+  -- The end, and 4 px for the cursor after it, are inside the box.
+  assert! \-> input_width long 13.0 + 4.0 - s <= 400.0 + 0.01
+  -- And no further than that: the start of what shows is filled.
+  assert! \-> input_width long 13.0 + 4.0 - s >= 400.0 - 0.01

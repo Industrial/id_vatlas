@@ -24,7 +24,7 @@ import crate::commands::{CommandsTool, perform}
 import crate::lens::{Lens, lens_count, lens_name, lens_query, lenses}
 import crate::model::{Delta, Node, clock}
 import crate::source::{DriverTool, SourceTool}
-import crate::chat::{asked_for, suggestions, to_watch, watched, with_blob, with_partial}
+import crate::chat::{asked_for, suggestions, to_watch, watched, with_blob, with_partial_at}
 import crate::state::{Atlas, Drawer, blobs_wanted, composer_box, dragged, esc_interrupts, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pressed, reason_box, reason_closed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, prompt_for, reply_of, with_reply, with_reason_text, with_span, with_status, zoomed}
 
 -- The canvas's origin in the window: the rail's width, the top bar's height
@@ -244,7 +244,7 @@ follow_partials w atlas card id = rust
               Exit::Success(Some((chunk, rest))) => {
                   if let Some(text) = chunk.into_vec().pop() {
                       let a = atlas.read().clone();
-                      let chat = with_partial(a.chat.clone(), card.clone(), text);
+                      let chat = with_partial_at(a.chat.clone(), &a.graph, card.clone(), text);
                       atlas.set(with_chat(a, chat));
                   }
                   stream = rest;
@@ -418,13 +418,26 @@ composer_input w atlas a = rust
   let card_in = card.clone();
   let card_hint = card.clone();
   let bg = if prompt.is_empty() { "transparent" } else { "#0b1117" };
+  // Blitz 0.2's input neither wraps nor scrolls: the box clips, and the input
+  // inside it moves left so the draft's end stays in view. Blitz's own caret is
+  // black (invisible here): a caret is drawn where typing leaves it, at the end.
+  let room = width - 22.0;
+  let shift = crate::scene::composer_shift(&prompt, size, room);
+  let inner_w = width - 2.0 + shift;
+  let inner_h = height - 2.0;
+  let caret_x = 10.0 + crate::scene::input_width(&prompt, size) - shift + 1.0;
+  let caret_top = pad + size * 0.1;
+  let caret_h = size * 1.05;
   rsx! {
+      div {
+          class: "composer-box",
+          style: "left: {x}px; top: {y}px; width: {width}px; height: {height}px; background: {bg};",
       input {
-          class: "composer",
+          class: "composer composer-text",
           r#type: "text",
           // Empty, it lets the scene's placeholder show through (Blitz draws no
-          // placeholder); typed in, it covers it.
-          style: "left: {x}px; top: {y}px; width: {width}px; height: {height}px; font-size: {size}px; padding-top: {pad}px; background: {bg};",
+          // placeholder); typed in, the box covers it.
+          style: "left: {-shift}px; width: {inner_w}px; height: {inner_h}px; font-size: {size}px; padding-top: {pad}px;",
           value: "{prompt}",
           placeholder: "Reply, / for commands, @ for anything in the graph",
           oninput: move |e: Event<FormData>| { let next = with_reply(atlas.read().clone(), card_in.clone(), e.value()); atlas.set(next); },
@@ -444,6 +457,10 @@ composer_input w atlas a = rust
               let n = released(current(atlas, &s_up), p.x - canvas_left(), p.y - canvas_top());
               atlas.set(n);
           },
+      }
+      if !prompt.is_empty() {
+          div { class: "caret", style: "left: {caret_x}px; top: {caret_top}px; height: {caret_h}px;" }
+      }
       }
       if !hints.is_empty() {
           div { class: "suggest", style: "left: {x}px; top: {above}px; width: {width}px;",
@@ -898,6 +915,8 @@ app = rust
   let pct = format!("{}%", (a.camera.zoom * 100.0).round());
   let rewound_now = a.as_of.is_some();
   let at = a.as_of.unwrap_or(a.latest);
+  // Local time in the window, as History's axis; a screenshot keeps UTC.
+  let as_of_text = crate::history::as_of_label(at, if wiring.live { zone_offset_ms(at) } else { 0 });
   let s_down = shared.clone();
   let s_move = shared.clone();
   let s_up = shared.clone();
@@ -1050,7 +1069,7 @@ app = rust
           }
           div { class: "status",
               if rewound_now {
-                  span { class: "host past", span { class: "dot past" } "As of {clock(at)}" }
+                  span { class: "host past", span { class: "dot past" } "{as_of_text}" }
               } else {
                   span { class: "host", span { class: "dot" } "Live" }
               }

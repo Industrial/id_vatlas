@@ -231,6 +231,18 @@ axis_at lo hi off =
   marks = ((0..n).map (\i -> clock (lo + i * every + off))).collect () : Vec String
   ((marks.into_iter ()).chain ([("now {clock (hi + off)}")])).collect ()
 
+-- The status bar's "As of HH:MM" while rewound, in a clock `off` ms from
+-- UTC (the window's local zone, as History's axis; a screenshot keeps UTC).
+pub as_of_label : i64 -> i64 -> String
+as_of_label at off = "As of {clock (at + off)}"
+
+test "the status bar's As of is in the same local clock as History"
+  hour = 3600000
+  at = 12 * hour + 15 * 60000
+  assert_eq! \-> as_of_label at 0 \-> "As of 12:15"
+  assert_eq! \-> as_of_label at hour \-> "As of 13:15"
+  assert_eq! \-> as_of_label at (0 - 5 * hour) \-> "As of 07:15"
+
 test "History's clock is the local one: the axis, today's start and the tips"
   hour = 3600000
   now = 6 * hour + 46 * 60000
