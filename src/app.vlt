@@ -361,7 +361,7 @@ rust
   }
 
   /// A text input (or text in one) that is still in the document.
-  fn text_input_in(doc: &blitz_dom::BaseDocument, id: usize) -> bool {
+  pub fn text_input_in(doc: &blitz_dom::BaseDocument, id: usize) -> bool {
       let input = |n: usize| doc.get_node(n).and_then(|n| n.element_data()).is_some_and(|e| e.text_input_data().is_some());
       let parent = doc.get_node(id).and_then(|n| n.parent);
       if !(input(id) || parent.is_some_and(input)) {
@@ -380,7 +380,7 @@ rust
 
   /// Focus the app root (`#atlas-app`) when no live text input has focus, or
   /// on a press that is not on a text input.
-  fn focus_kept(doc: &mut blitz_dom::BaseDocument, press: bool) {
+  pub fn focus_kept(doc: &mut blitz_dom::BaseDocument, press: bool) {
       let Some(app) = doc.get_element_by_id("atlas-app") else {
           return;
       };
@@ -742,3 +742,70 @@ test "a screenshot picks its source as the window does: the graph when its token
   }
   assert_eq! \-> graph_endpoint (&vp) \-> Ok None
   assert_eq! \-> vpilot_socket (&vp) \-> Some ("/nowhere.sock".to_string ())
+
+@cfg test
+target_options : &str -> Option String -> Options
+target_options scene drawer = Options {
+  demo = true,
+  scene = scene.to_string (),
+  drawer,
+  screenshot = Some ("/dev/null".to_string ()),
+  ...crate::cli::defaults ()
+}
+
+-- The state `atlas --screenshot F --demo SCENE --size 1440x900 [--drawer D]`
+-- shoots (the canvas 1384x818).
+@cfg test
+board_of : &Options -> Atlas
+board_of o = framed o ((crate::shot::scene_wiring (&o.scene) o.lens None 1384.0 818.0).initial)
+
+test "--drawer history on the target demo rewinds to the last request for you; nowhere else"
+  h = board_of (&target_options "target" (Some ("history".to_string ())))
+  ask = crate::history::last_ask (&h.log)
+  assert! \-> ask.is_some ()
+  assert_eq! \-> h.as_of \-> ask
+  assert_eq! \-> h.drawer \-> Some crate::state::Drawer::History
+  -- Rewound, the graph is the one at that time.
+  assert_eq! \-> h.past.as_ref ().map (\g -> g.nodes.len ()) \-> ask.map (\t -> (crate::model::as_of (&h.log) t).nodes.len ())
+  l = board_of (&target_options "target" (Some ("lenses".to_string ())))
+  assert_eq! \-> l.as_of \-> None
+  assert_eq! \-> (board_of (&target_options "target" None)).as_of \-> None
+  e = board_of (&target_options "evening" (Some ("history".to_string ())))
+  assert_eq! \-> e.drawer \-> Some crate::state::Drawer::History
+  assert_eq! \-> e.as_of \-> None
+  live = Options {
+    demo = false,
+    ...target_options "target" (Some ("history".to_string ()))
+  }
+  assert_eq! \-> (asked_back (&live) (h.clone ())).as_of \-> h.as_of
+  assert_eq! \-> (asked_back (&live) (crate::state::live (l.clone ()))).as_of \-> None
+
+test "the window opens the target framed as its picture, at whatever size it is first painted"
+  o = target_options "target" None
+  w = (single_wiring (&o)).expect "the demo's wiring"
+  shot = board_of (&o)
+  -- The window's first paint resizes the state to its canvas (860x700 at start).
+  win = crate::state::sized (w.initial.clone ()) 1384.0 818.0
+  assert_eq! \-> win.camera \-> shot.camera
+  assert_eq! \-> crate::view::to_world (&win.camera) 0.0 0.0 \-> (-20.0, -18.0)
+  -- A window 40 px wider (the harness's 1440) keeps the corner too.
+  wide = crate::state::sized (w.initial.clone ()) 1424.0 818.0
+  assert_eq! \-> crate::view::to_world (&wide.camera) 0.0 0.0 \-> (-20.0, -18.0)
+
+-- The Lenses and History boards as screenshots, against their target
+-- pictures: over the whole frame, at most this share of pixels may be off
+-- by more than 24 in a channel (antialiased text never matches; at this
+-- branch: lenses 3.1 %, history 3.8 %).
+test "the Lenses and History boards match Target-Lenses.png and Target-History.png"
+  boards = [("lenses", "Target-Lenses"), ("history", "Target-History")]
+  offs = (boards.iter ().map (\b -> board_off b.0 b.1)).collect () : Vec f64
+  eprintln! \-> "board pixels off: lenses {offs[0]}, history {offs[1]}"
+  assert! \-> offs[0] < 0.04 && offs[1] < 0.045
+
+@cfg test
+board_off : &str -> &str -> f64
+board_off drawer picture =
+  o = target_options "target" (Some (drawer.to_string ()))
+  w = crate::shot::scene_wiring "target" o.lens None 1384.0 818.0
+  s = (crate::shot::shot (Wiring { initial = framed (&o) (w.initial.clone ()), ...w }) 1440 900).expect "a shot"
+  crate::scene::off_share (&s.pixels) (&(crate::scene::target_png picture)) 1440 (0, 0, 1440, 900) 24

@@ -25,7 +25,7 @@ import crate::lens::{Lens, lens_count, lens_name, lens_query, lenses}
 import crate::model::{Delta, Node, clock}
 import crate::source::{DriverTool, SourceTool}
 import crate::chat::{asked_for, suggestions, to_watch, watched, with_blob, with_partial}
-import crate::state::{Atlas, Drawer, blobs_wanted, composer_box, dragged, esc_interrupts, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pressed, reason_box, reason_closed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, with_prompt, with_reason_text, with_span, with_status, zoomed}
+import crate::state::{Atlas, Drawer, blobs_wanted, composer_box, dragged, esc_interrupts, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pressed, reason_box, reason_closed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, prompt_for, reply_of, with_reply, with_reason_text, with_span, with_status, zoomed}
 
 -- The canvas's origin in the window: the rail's width, the top bar's height
 -- (theme.vlt, which the CSS reads too).
@@ -176,8 +176,9 @@ scrub_ended atlas scrub asked = rust
 act : Wiring -> Signal Atlas -> Node -> crate::actions::Action -> ()
 act w atlas n a = rust
   let mut atlas = atlas;
-  let text = atlas.read().prompt.clone();
-  let reasoned = a == crate::actions::Action::Deny && !text.trim().is_empty();
+  // Only Send prompt and Edit read a composer, their own session's draft
+  // (`prompt_for`); a Deny here is a plain deny (a reason has its field).
+  let (card, text) = prompt_for(&atlas.read(), &n, a);
   let label = format!("{} on {}", action_label(a), n.label);
   spawn(async move {
       let to = w.commands.0.name_for(n.id.clone());
@@ -186,11 +187,9 @@ act w atlas n a = rust
       let sent = result.is_ok();
       let message = crate::commands::said(&label, &to, result);
       let mut next = with_status(atlas.read().clone(), message);
-      // A prompt that failed to send stays in the composer; one that went
-      // as a deny's reason is used up too.
-      let used = a == crate::actions::Action::SendPrompt || a == crate::actions::Action::Edit || reasoned;
-      if sent && used {
-          next = with_prompt(next, String::new());
+      // A prompt that failed to send stays in its session's composer.
+      if let (true, Some(c)) = (sent, card) {
+          next = with_reply(next, c, String::new());
       }
       atlas.set(next);
   })
@@ -372,6 +371,9 @@ reason_input w atlas a = rust
           r#type: "text",
           style: "left: {x}px; top: {y}px; width: {width}px; height: {height}px; font-size: {size}px; padding-top: {pad}px; background: {bg};",
           value: "{text}",
+          // It takes the keys as it opens: the click that opened it was on
+          // the canvas, and what is typed next is the reason.
+          autofocus: true,
           oninput: move |e: Event<FormData>| { let next = with_reason_text(atlas.read().clone(), e.value()); atlas.set(next); },
           onkeydown: move |e: Event<KeyboardData>| {
               if e.key() == Key::Enter {
@@ -405,13 +407,16 @@ composer_input w atlas a = rust
   let size = (13.0 * a.camera.zoom).clamp(9.0, 22.0);
   // Blitz draws an input's text at its top: pad it to the middle of the box.
   let pad = ((height - 2.0 - size * 1.25) / 2.0).max(0.0);
-  let prompt = a.prompt.clone();
+  // The draft is the session's own: another session's composer keeps its own.
+  let prompt = reply_of(a, &card);
   let hints = suggestions(shown(a), &prompt);
   let above = y - 6.0 - 24.0 * hints.len() as f64;
   let w_key = w.clone();
   let s_up = w.shared.clone();
   let s_key = w.shared.clone();
   let card_key = card.clone();
+  let card_in = card.clone();
+  let card_hint = card.clone();
   let bg = if prompt.is_empty() { "transparent" } else { "#0b1117" };
   rsx! {
       input {
@@ -422,7 +427,7 @@ composer_input w atlas a = rust
           style: "left: {x}px; top: {y}px; width: {width}px; height: {height}px; font-size: {size}px; padding-top: {pad}px; background: {bg};",
           value: "{prompt}",
           placeholder: "Reply, / for commands, @ for anything in the graph",
-          oninput: move |e: Event<FormData>| { let next = with_prompt(atlas.read().clone(), e.value()); atlas.set(next); },
+          oninput: move |e: Event<FormData>| { let next = with_reply(atlas.read().clone(), card_in.clone(), e.value()); atlas.set(next); },
           onkeydown: move |e: Event<KeyboardData>| {
               if e.key() == Key::Enter {
                   e.stop_propagation();
@@ -445,7 +450,10 @@ composer_input w atlas a = rust
               for (label, text) in hints {
                   div {
                       class: "s",
-                      onclick: move |e: Event<MouseData>| { e.stop_propagation(); let next = with_prompt(atlas.read().clone(), text.clone()); atlas.set(next); },
+                      onclick: {
+                          let card = card_hint.clone();
+                          move |e: Event<MouseData>| { e.stop_propagation(); let next = with_reply(atlas.read().clone(), card.clone(), text.clone()); atlas.set(next); }
+                      },
                       "{label}"
                   }
               }
@@ -555,6 +563,18 @@ test "keys at the root: shortcuts, but typing into the open palette's query"
   assert_eq! \-> shortcut (&p) "Backspace" \-> Shortcut::Queried ("vp".to_string ())
   assert_eq! \-> shortcut (&p) "[" \-> Shortcut::Queried ("vpi[".to_string ())
 
+test "the same failure twice is shown and logged twice; a status seen once is not again"
+  a = crate::state::atlas (crate::demo::t0 ()) (crate::demo::now ()) 900.0 600.0
+  failed = "Send prompt on s1 failed: gone".to_string ()
+  one = with_status a (failed.clone ())
+  two = with_status (one.clone ()) (failed.clone ())
+  seen = (one.said, one.status.clone ())
+  assert_eq! \-> fresh_error (&(0, String::new ())) one.said (&one.status) \-> Some (failed.clone ())
+  assert_eq! \-> fresh_error (&seen) one.said (&one.status) \-> None
+  assert_eq! \-> fresh_error (&seen) two.said (&two.status) \-> Some (failed)
+  ok = with_status two ("Send prompt on s1: sent".to_string ())
+  assert_eq! \-> fresh_error (&seen) ok.said (&ok.status) \-> None
+
 -- Keep the state's camera the size of the canvas the painter last painted
 -- (the window starts at one size and is resized; the DOM overlays, the
 -- composer above all, are placed from the state's camera). A tick every
@@ -584,16 +604,26 @@ is_error s = s.contains ("failed") || s.contains ("refused") || s.starts_with ("
 
 -- An error shown in the status bar for 6 s, in red, in place of the hints;
 -- it stays in History's log.
-errored : Signal (Option String) -> String -> ()
-errored shown_err text = rust
+-- Each error is its status's number (`said`): a later one, the same text
+-- or not, gets its own 6 s.
+errored : Signal (Option (u64, String)) -> u64 -> String -> ()
+errored shown_err said text = rust
   let mut shown_err = shown_err;
-  shown_err.set(Some(text.clone()));
+  shown_err.set(Some((said, text)));
   spawn(async move {
       let _ = Runtime::global().run(id_effect::sleep::<id_effect::Never, HNil>(std::time::Duration::from_secs(6))).await;
-      if shown_err.peek().as_deref() == Some(text.as_str()) {
+      if shown_err.peek().as_ref().map(|e| e.0) == Some(said) {
           shown_err.set(None);
       }
   })
+
+-- The error to show for a status, given the last one seen (its number and
+-- text): one that is an error and was not seen, by number or text.
+pub fresh_error : &(u64, String) -> u64 -> &String -> Option String
+fresh_error seen said st =
+  | seen.0 == said && seen.1 == *st = None
+  | is_error st                     = Some (st.clone ())
+  | _                               = None
 
 -- The jump palette (⌘K): a query over every node and message; Enter or a
 -- click flies to the hit (its session opened), Esc closes.
@@ -824,26 +854,28 @@ app = rust
   });
   // Errors: in the status bar for 6 s, then in History's log, at the time
   // they happened: the newest fact's time plus the wall time since it came.
-  let err = use_signal(|| None::<String>);
+  let err = use_signal(|| None::<(u64, String)>);
   let mut errlog = use_signal(Vec::<(i64, String)>::new);
-  let mut seen_status = use_signal(String::new);
+  let mut seen_status = use_signal(|| (0u64, String::new()));
   let mut latest_seen = use_signal(|| (i64::MIN, std::time::Instant::now()));
   use_effect(move || {
-      let (st, latest) = {
+      let (said, st, latest) = {
           let a = atlas.read();
-          (a.status.clone(), a.latest)
+          (a.said, a.status.clone(), a.latest)
       };
       if latest_seen.peek().0 != latest {
           latest_seen.set((latest, std::time::Instant::now()));
       }
-      if *seen_status.peek() == st {
+      // A status said again (the same failure twice) is new: `said` counts.
+      if *seen_status.peek() == (said, st.clone()) {
           return;
       }
-      seen_status.set(st.clone());
-      if is_error(&st) {
+      let fresh = fresh_error(&seen_status.peek(), said, &st);
+      seen_status.set((said, st.clone()));
+      if let Some(e) = fresh {
           let since = latest_seen.peek().1.elapsed().as_millis() as i64;
-          errlog.write().push((crate::history::happened_at(latest, since), st.clone()));
-          errored(err, st);
+          errlog.write().push((crate::history::happened_at(latest, since), e.clone()));
+          errored(err, said, e);
       }
   });
   // Where the History playhead is being dragged (0–1), while it is; and
@@ -882,7 +914,7 @@ app = rust
   let lenses_open = a.drawer == Some(Drawer::Lenses);
   let history_open = a.drawer == Some(Drawer::History);
   let hosts = crate::nav::status_hosts(&a);
-  let showing_err = err.read().clone().or_else(|| if !wiring.live && is_error(&a.status) { Some(a.status.clone()) } else { None });
+  let showing_err = err.read().clone().map(|e| e.1).or_else(|| if !wiring.live && is_error(&a.status) { Some(a.status.clone()) } else { None });
   let errs = errlog.read().clone();
   let (mute_c, faint_c, accent_c, amber_c, fg_c) = (mute(), faint(), accent(), amber(), fg());
   rsx! {

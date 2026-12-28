@@ -772,7 +772,7 @@ open_marks out g n content s c st now deep chat =
   out.extend placed
   arrow_when out (h > room && up < h - room - 1.0) (o.0 + o.2 / 2.0 - 40.0 * z) (top - 30.0 * z) z "▲ earlier" (&"up:{n.id}")
   arrow_when out (up > 0.0) (o.0 + o.2 / 2.0 - 40.0 * z) (bottom - 30.0 * z) z "▼ latest" (&"down:{n.id}")
-  composer_marks out n o z st
+  composer_marks out n o z st (&(((chat.drafts.get (&n.id)).cloned ()).unwrap_or_default ()))
   ()
 
 
@@ -854,9 +854,10 @@ tag_marks out x y z t =
   | _ = x
 
 -- The composer: the field (the shell's text box goes over it), Send, and
--- the hint row.
-composer_marks : &mut Vec Mark -> &Node -> (f64, f64, f64, f64) -> f64 -> &str -> ()
-composer_marks out n s z st =
+-- the hint row. A session's draft is drawn in its field (the text box covers
+-- it on the session that has the box), else the placeholder.
+composer_marks : &mut Vec Mark -> &Node -> (f64, f64, f64, f64) -> f64 -> &str -> &String -> ()
+composer_marks out n s z st draft =
   -- s is the drawn box: the composer is 83.5 high over its 1.5 px ring.
   top = s.1 + s.3 - 85.0 * z
   out.push (Line s.0 top (s.0 + s.2) top 1.0 (line ()))
@@ -866,7 +867,10 @@ composer_marks out n s z st =
   bh = 40.0 * z
   out.push (Rect bx by bw bh (9.0 * z) (bg ()) (line2 ()) 1.0 false)
   icon_at out Icon::At (bx + 13.0 * z) (by + bh / 2.0 - 7.0 * z) (14.0 * z) (faint ())
-  text_at out (bx + 35.0 * z) (by + bh / 2.0) (13.0 * z) (faint ()) "Reply, / for commands, @ for anything in the graph" 400 (bw - 80.0 * z)
+  | draft.is_empty () =
+    text_at out (bx + 35.0 * z) (by + bh / 2.0) (13.0 * z) (faint ()) "Reply, / for commands, @ for anything in the graph" 400 (bw - 80.0 * z)
+  | _ =
+    text_at out (bx + 35.0 * z) (by + bh / 2.0) (13.0 * z) (fg ()) (draft.as_str ()) 400 (bw - 80.0 * z)
   out.push (Hot bx by (bw - 40.0 * z) bh "compose:{n.id}")
   sx = bx + bw - 7.0 * z - 28.0 * z
   sy = by + 6.0 * z
@@ -1875,14 +1879,19 @@ test "a change note's colours: a count with passed or failed takes its colour, o
 test "the target board's canvas matches Target.png"
   board = target_board ()
   s = (crate::shot::shot (crate::ui::Wiring { initial = board.1, ...board.0 }) 1440 900).expect "a shot"
-  target = target_png ()
+  target = target_png "Target"
   off = off_share (&s.pixels) (&target) 1440 (56, 52, 1440, 900) 24
   assert! \-> off < 0.05
 
+-- One of the target pictures (docs/mockups/target/NAME.png) as RGBA8.
 @cfg test
-target_png : Vec u8
-target_png = rust
-  let bytes: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/mockups/target/Target.png"));
+pub target_png : &str -> Vec u8
+target_png name = rust
+  let bytes: &[u8] = match name {
+      "Target-Lenses" => include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/mockups/target/Target-Lenses.png")),
+      "Target-History" => include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/mockups/target/Target-History.png")),
+      _ => include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/mockups/target/Target.png")),
+  };
   let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
   let mut reader = decoder.read_info().expect("png header");
   let mut buf = vec![0; reader.output_buffer_size()];
@@ -1893,7 +1902,7 @@ target_png = rust
 -- The share of a box's pixels (x0, y0, x1, y1) whose colour is off by more
 -- than `tol` in some channel.
 @cfg test
-off_share : &[u8] -> &[u8] -> u32 -> (u32, u32, u32, u32) -> u8 -> f64
+pub off_share : &[u8] -> &[u8] -> u32 -> (u32, u32, u32, u32) -> u8 -> f64
 off_share a b width area tol = rust
   let (x0, y0, x1, y1) = area;
   let total = f64::from((x1 - x0) * (y1 - y0));

@@ -44,7 +44,9 @@ pub data Atlas
   -- Whether the camera follows the layout (until the person pans or zooms).
   pub follow   bool
   pub status   String
-  pub prompt   String
+  -- How many statuses were said (`with_status`): the same text said again
+  -- (a command failing twice alike) is a new status all the same.
+  pub said     u64
   -- Where the pointer went down, and where a drag last was, in canvas pixels.
   pub press    (Option (f64, f64))
   pub drag     (Option (f64, f64))
@@ -87,7 +89,7 @@ atlas start latest width height = Atlas {
   latest,
   follow = true,
   status = "connecting".to_string (),
-  prompt = String::new (),
+  said = 0,
   press = None,
   drag = None,
   grabbed = None,
@@ -316,9 +318,39 @@ with_session a n =
   | kind_name (&n.kind) == "Turn" && owner is Some s = crate::commands::with_prop (&n) "session" (&s)
   | _ = n
 
--- The open chat whose composer is on screen, and its box (canvas pixels).
+-- The open chat whose composer takes the text box, and its box (canvas
+-- pixels): the selected session's when its composer is on screen, else the
+-- first on screen.
 pub composer_box : &Atlas -> Option (String, f64, f64, f64, f64)
-composer_box a = (marks_of a).iter ().find_map (\m -> composer_of m)
+composer_box a =
+  all = ((marks_of a).iter ().filter_map (\m -> composer_of m)).collect () : Vec (String, f64, f64, f64, f64)
+  sel = (all.iter ().find (\b -> a.selected.as_ref () == Some (&b.0))).cloned ()
+  sel.or ((all.first ()).cloned ())
+
+-- What the person has typed in a session's composer (by its card id),
+-- kept while they look at another session.
+pub reply_of : &Atlas -> &str -> String
+reply_of a card = ((a.chat.drafts.get (card)).cloned ()).unwrap_or_default ()
+
+-- A session's draft written (an empty one is forgotten).
+pub with_reply : Atlas -> String -> String -> Atlas
+with_reply a card text = Atlas {
+  chat = crate::chat::with_draft (a.chat.clone ()) card text,
+  ...a
+}
+
+-- The composer text an action takes, and whose draft it is: Send prompt
+-- takes its session's draft, Edit and resend the draft of the session whose
+-- card holds the turn. No other action reads a composer (a Deny from the
+-- popover or the marked set is a plain deny; a reason has its own field).
+pub prompt_for : &Atlas -> &Node -> Action -> (Option String, String)
+prompt_for a n act =
+  card =
+    | act == Action::SendPrompt = Some (n.id.clone ())
+    | act == Action::Edit       = crate::model::node_prop (&(with_session a (n.clone ()))) "session"
+    | _                         = None
+  text = ((card.as_ref ()).map (\c -> reply_of a c)).unwrap_or_default ()
+  (card, text)
 
 composer_of : &Mark -> Option (String, f64, f64, f64, f64)
 composer_of m = box_of m "compose:"
@@ -407,11 +439,9 @@ released a x y =
   onto = (composer_box (&a)).filter (\b -> x >= b.1 && x <= b.1 + b.3 && y >= b.2 && y <= b.2 + b.4)
   dropped = (a.grabbed.as_ref ()).and_then (\id -> ((shown (&a)).nodes.get (id.as_str ())).cloned ())
   | was_click = clicked up x y
-  | onto.is_some () && dropped is Some n = Atlas {
-    prompt = mentioned (&up.prompt) (&n),
-    status = "mentioned {n.label}",
-    ...up
-  }
+  | onto is Some b && dropped is Some n =
+    text = mentioned (&reply_of (&up) (&b.0)) (&n)
+    with_status (with_reply up (b.0.clone ()) text) "mentioned {n.label}"
   | _         = up
 
 -- Zoom about the canvas centre.
@@ -473,15 +503,10 @@ timeline_at a =
 pub time_at : &Atlas -> f64 -> i64
 time_at a frac = a.start + ((((a.latest - a.start) as f64) * frac.clamp 0.0 1.0) as i64)
 
-pub with_prompt : Atlas -> String -> Atlas
-with_prompt a text = Atlas {
-  prompt = text,
-  ...a
-}
-
 pub with_status : Atlas -> String -> Atlas
 with_status a text = Atlas {
   status = text,
+  said = a.said.wrapping_add 1,
   ...a
 }
 
@@ -667,11 +692,12 @@ esc_interrupts a focus =
   | running = session
   | _       = None
 
--- Esc, in order: the palette, a reason field, a drawer, the open card, the
--- selection.
+-- Esc, in order: the palette, a reason field, a drawer, the open card (the
+-- selected one when it is open, else the last), the selection.
 pub escaped : Atlas -> Atlas
 escaped a =
-  last_open = (a.opened.iter ().next_back ()).cloned ()
+  open_sel = (a.selected.clone ()).filter (\id -> a.opened.contains (id))
+  last_open = open_sel.or ((a.opened.iter ().next_back ()).cloned ())
   | a.palette.is_some () = crate::nav::closed_palette a
   | a.chat.reason.is_some () = reason_closed a
   | a.drawer.is_some () && !(a.drawer == Some Drawer::Lenses && a.pinned) = Atlas {
@@ -819,7 +845,7 @@ opened_demo : Atlas
 opened_demo = toggled_open (demo ()) ("agent:s2".to_string ())
 
 @cfg test
-hot_spot : &Atlas -> &str -> (f64, f64)
+pub hot_spot : &Atlas -> &str -> (f64, f64)
 hot_spot a name =
   ms = marks_of a
   (ms.iter ().find_map (\m -> spot_of m name)).expect "the hotspot is drawn"
@@ -872,8 +898,50 @@ test "a chip dragged onto the composer is mentioned in the prompt, and the camer
   moving = dragged down (t.1 + 10.0) (t.2 + 10.0)
   assert_eq! \-> moving.camera \-> a.camera
   up = released moving (t.1 + 10.0) (t.2 + 10.0)
-  assert! \-> up.prompt.contains ("@src/credential.vlt")
+  assert! \-> (reply_of (&up) (&t.0)).contains ("@src/credential.vlt")
   assert_eq! \-> up.grabbed \-> None
+
+test "Esc with two cards open closes the selected one, not the one whose id sorts last"
+  both = toggled_open (toggled_open (demo ()) ("agent:s2".to_string ())) ("agent:s1".to_string ())
+  assert_eq! \-> both.selected \-> Some ("agent:s1".to_string ())
+  e = escaped both
+  assert! \-> !e.opened.contains ("agent:s1")
+  assert! \-> e.opened.contains ("agent:s2")
+  -- Nothing open selected (a click on empty canvas): the last one closes.
+  none = Atlas {
+    selected = None,
+    ...e
+  }
+  assert! \-> (escaped none).opened.is_empty ()
+
+test "a composer's draft belongs to its session; the text box goes to the selected session's composer"
+  both = toggled_open (toggled_open (demo ()) ("agent:s2".to_string ())) ("agent:s1".to_string ())
+  a = with_reply both ("agent:s2".to_string ()) ("draftA".to_string ())
+  assert_eq! \-> reply_of (&a) "agent:s2" \-> "draftA"
+  assert_eq! \-> reply_of (&a) "agent:s1" \-> ""
+  shown_ids = (((marks_of (&a)).iter ().filter_map (\m -> composer_of m)).map (\b -> b.0)).collect () : Vec String
+  assert! \-> shown_ids.len () == 2
+  assert_eq! \-> (composer_box (&a)).map (\b -> b.0) \-> Some ("agent:s1".to_string ())
+  s2 = select (a.clone ()) ("agent:s2".to_string ())
+  assert_eq! \-> (composer_box (&s2)).map (\b -> b.0) \-> Some ("agent:s2".to_string ())
+  assert! \-> (with_reply a ("agent:s2".to_string ()) (String::new ())).chat.drafts.is_empty ()
+
+test "only Send prompt and Edit read a composer: a Deny never takes a draft as its reason"
+  a = with_reply (opened_demo ()) ("agent:s2".to_string ()) ("half a reply".to_string ())
+  g = shown (&a)
+  perm = g.nodes["perm:s2/2"].clone ()
+  assert_eq! \-> prompt_for (&a) (&perm) Action::Deny \-> (None, String::new ())
+  assert_eq! \-> prompt_for (&a) (&perm) Action::Allow \-> (None, String::new ())
+  s2 = g.nodes["agent:s2"].clone ()
+  assert_eq! \-> prompt_for (&a) (&s2) Action::SendPrompt \-> (Some ("agent:s2".to_string ()), "half a reply".to_string ())
+  turn = g.nodes["turn:s2/1"].clone ()
+  assert_eq! \-> prompt_for (&a) (&turn) Action::Edit \-> (Some ("agent:s2".to_string ()), "half a reply".to_string ())
+
+test "the same status said twice is two statuses"
+  a = with_status (demo ()) ("Send on s1 failed: gone".to_string ())
+  b = with_status (a.clone ()) ("Send on s1 failed: gone".to_string ())
+  assert_eq! \-> a.status \-> b.status
+  assert! \-> a.said != b.said
 
 test "a prompt's fork, retry and edit go to the session whose card holds the turn"
   a = toggled_open (demo ()) ("agent:s2".to_string ())

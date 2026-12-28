@@ -31,6 +31,19 @@ pub data Chat
   -- The permission request being denied with a reason, and the reason so
   -- far (its one-line field shows in the request's block, §3.5.3).
   pub reason   (Option (String, String))
+  -- What the person has typed in each session's composer (by card id),
+  -- kept while they look at another session.
+  pub drafts   (BTreeMap String String)
+
+-- A session's composer draft written (an empty one is forgotten).
+pub with_draft : Chat -> String -> String -> Chat
+with_draft chat card text =
+  mut out = chat
+  | text.is_empty () =
+    out.drafts.remove (&card)
+  | _ =
+    out.drafts.insert card text
+  out
 
 -- "Deny with a reason" clicked: the request's reason field opens, empty.
 pub opened_reason : Chat -> String -> Chat
