@@ -1,7 +1,8 @@
 -- The program: parse the command line, wire the capabilities once, and
 -- either open the window or write a screenshot.
 --
--- Exit codes: 0 done, 1 a screenshot that failed, 2 a usage error.
+-- Exit codes: 0 done, 1 a screenshot, an act or a window that failed (no
+-- display), 2 a usage error.
 
 import std::any::Any
 import std::sync::{Arc, Mutex}
@@ -382,9 +383,20 @@ test "the window paints when something happened, not on the echo of its own last
 pub app_name : &'static str
 app_name = "vatlas"
 
+-- winit's event loop, or why there is none (no display): Blitz's own
+-- `create_default_event_loop` panics then.
+rust
+  fn event_loop() -> Result<winit::event_loop::EventLoop<blitz_shell::BlitzShellEvent>, String> {
+      let event_loop = winit::event_loop::EventLoop::<blitz_shell::BlitzShellEvent>::with_user_event()
+          .build()
+          .map_err(|e| format!("vatlas: the window: {e}"))?;
+      event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
+      Ok(event_loop)
+  }
+
 -- Open the window (returns when it closes): on the CPU (softbuffer, no GPU
--- device) unless `--gpu`.
-window : crate::cpu::Renderer -> Wiring -> ()
+-- device) unless `--gpu`. Whether it opened.
+window : crate::cpu::Renderer -> Wiring -> bool
 window how w = rust
   let attrs = WindowAttributes::default()
       .with_title(app_name())
@@ -396,9 +408,15 @@ window how w = rust
   if how == crate::cpu::Renderer::Gpu {
       let context: Box<dyn Fn() -> Box<dyn Any> + Send + Sync> = Box::new(move || Box::new(w.clone()) as Box<dyn Any>);
       dioxus_native::launch_cfg(app, vec![context], vec![Box::new(Config::new().with_window_attributes(attrs))]);
-      return;
+      return true;
   }
-  let event_loop = blitz_shell::create_default_event_loop::<blitz_shell::BlitzShellEvent>();
+  let event_loop = match event_loop() {
+      Ok(l) => l,
+      Err(why) => {
+          eprintln!("{why}");
+          return false;
+      }
+  };
   let mut vdom = dioxus::prelude::VirtualDom::new(app);
   vdom.insert_any_root_context(Box::new(w));
   let doc = dioxus_native::DioxusDocument::new(
@@ -419,7 +437,9 @@ window how w = rust
   };
   if let Err(e) = event_loop.run_app(&mut application) {
       eprintln!("vatlas: the window: {e}");
+      return false;
   }
+  true
 
 -- `--test-driver --window`: the CPU window, driven by the lines of stdin as
 -- the headless driver is (src/driver.vlt). Each line reaches the event loop
@@ -433,7 +453,13 @@ driven_window ctx width height = rust
   let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, app_name(), app_name());
   let attrs = winit::platform::x11::WindowAttributesExtX11::with_name(attrs, app_name(), app_name());
   crate::cpu::set_window_renderer(crate::cpu::Renderer::Cpu);
-  let event_loop = blitz_shell::create_default_event_loop::<blitz_shell::BlitzShellEvent>();
+  let event_loop = match event_loop() {
+      Ok(l) => l,
+      Err(why) => {
+          eprintln!("{why}");
+          return std::process::ExitCode::FAILURE;
+      }
+  };
   let mut vdom = dioxus::prelude::VirtualDom::new(app);
   vdom.insert_any_root_context(Box::new(ctx.wiring.clone()));
   let doc = dioxus_native::DioxusDocument::new(
@@ -641,7 +667,7 @@ rust
 resolved : &Atlas -> &String -> String
 resolved a id =
   g = crate::state::shown a
-  by_vpilot = (g.nodes.values ().find (\n -> crate::model::node_prop n "id" == Some (id.clone ()))).map (\n -> n.id.clone ())
+  by_vpilot = (g.nodes.values ().find (\n -> called n id)).map (\n -> n.id.clone ())
   | g.nodes.contains_key (id.as_str ()) = id.clone ()
   | by_vpilot is Some n                 = n
   | _                                   = id.clone ()
@@ -748,7 +774,54 @@ screenshot o path =
   s = (crate::shot::shot framed_w o.width o.height)?
   (crate::shot::write_png (&s) (&path))?
   eprintln! \-> "vatlas: wrote {path} ({o.width}x{o.height}, {s.atlas.layout.bodies.len ()} nodes, canvas {s.canvas | ?})"
+  eprintln! \-> "{shot_said (&s.atlas)}"
   Ok ()
+
+-- What a screenshot shows, one `  name: value` line each, after its "wrote"
+-- line: the status line, the lens, the selection, the sessions open, the
+-- marked nodes, the palette's query, the drawer, the zoom, the long texts
+-- fetched, and each host with its state (and why, when it is not online).
+pub shot_said : &Atlas -> String
+shot_said a =
+  none = "-".to_string ()
+  drawer =
+    | a.drawer == Some crate::state::Drawer::Lenses  = "lenses".to_string ()
+    | a.drawer == Some crate::state::Drawer::History = "history".to_string ()
+    | _                                              = none.clone ()
+  hosts = (((crate::state::shown a).nodes.values ().filter (\n -> n.kind == crate::model::Kind::Host)).map (\n -> host_said n)).collect () : Vec String
+  opened = (a.opened.iter ().cloned ()).collect () : Vec String
+  marked = (a.chat.marked.iter ().cloned ()).collect () : Vec String
+  lens = crate::nav::lens_title a a.lens
+  selected = (a.selected.clone ()).unwrap_or (none.clone ())
+  search = (a.palette.clone ()).unwrap_or (none.clone ())
+  zoom = format! \-> "{:.2}" \-> a.camera.zoom
+  texts = a.chat.blobs.len ()
+  "  status: {a.status}\n  lens: {lens}\n  selected: {selected}\n  open: {listed opened}\n  marked: {listed marked}\n  search: {search}\n  drawer: {drawer}\n  zoom: {zoom}\n  long texts: {texts}\n  hosts: {listed hosts}"
+
+-- Items, comma-separated; `-` for none.
+listed : Vec String -> String
+listed xs =
+  | xs.is_empty () = "-".to_string ()
+  | _              = xs.join ", "
+
+-- A host as a screenshot says it: its id, state, and why (unless online).
+host_said : &crate::model::Node -> String
+host_said n =
+  st = (crate::model::node_prop n "state").unwrap_or_default ()
+  why = (crate::model::node_prop n "why").unwrap_or_default ()
+  | st.is_empty ()                    = n.id.clone ()
+  | why.is_empty () || st == "online" = "{n.id} {st}"
+  | _                                 = "{n.id} {st} ({why})"
+
+test "a screenshot says what it shows"
+  o = target_options "target" (Some ("lenses".to_string ()))
+  a = board_of (&o)
+  said = shot_said (&a)
+  assert! \-> said.contains "  open: agent:s2"
+  assert! \-> said.contains "  drawer: lenses"
+  assert! \-> said.contains "  lens: Everything"
+  assert! \-> said.contains "  search: -"
+  assert! \-> said.contains "  zoom: 1.00"
 
 
 -- The fleet as it is now, for a screenshot: every member driven for a few
@@ -797,13 +870,36 @@ action_named s =
   | s == "edit"      = Some crate::actions::Action::Edit
   | _                = None
 
--- The node `--on` names: a node id, or vpilot's session id (`id`) or its
--- `HOST/ID` (`uid`).
+-- Whether `on` is the node's vpilot name: its session id (the graph's `id`,
+-- a session's `session` from vpilot's socket and the demo) or its `HOST/ID`
+-- (`uid`).
+pub called : &crate::model::Node -> &str -> bool
+called n on =
+  want = Some (on.to_string ())
+  crate::model::node_prop n "uid" == want || crate::model::node_prop n "id" == want || (n.kind == crate::model::Kind::Agent && crate::model::node_prop n "session" == want)
+
+-- The node `--on` names: a node id, or vpilot's name for it (`called`). A
+-- turn carries its session (the card that holds it), as the window's
+-- hotspots do, so a fork, retry or edit reaches it.
 pub node_called : &crate::model::Graph -> &str -> Option crate::model::Node
 node_called g on =
-  by_prop = g.nodes.values ().find (\n -> crate::model::node_prop n "uid" == Some (on.to_string ()) || crate::model::node_prop n "id" == Some (on.to_string ()))
-  | g.nodes.get (on) is Some n = Some n.clone ()
-  | _                          = by_prop.cloned ()
+  by_prop = g.nodes.values ().find (\n -> called n on)
+  | g.nodes.get (on) is Some n = Some $ with_turn_session g (n.clone ())
+  | _                          = (by_prop.cloned ()).map (\n -> with_turn_session g n)
+
+-- A turn with its `session`: the session it is part of, unless it has one.
+pub with_turn_session : &crate::model::Graph -> crate::model::Node -> crate::model::Node
+with_turn_session g n =
+  owner = (g.edges.values ().find (\e -> e.from == n.id && e.pred == "part_of" && (g.nodes.get (e.to.as_str ())).is_some_and (\s -> s.kind == crate::model::Kind::Agent))).map (\e -> e.to.clone ())
+  | crate::model::kind_name (&n.kind) == "Turn" && (crate::model::node_prop (&n) "session").is_none () && owner is Some s = crate::commands::with_prop (&n) "session" (&s)
+  | _ = n
+
+test "--on names a node, a session by vpilot's id, a host's by HOST/ID; a turn gets its session"
+  g = crate::model::as_of (&crate::source::log_of (&crate::source::demo_source ())) i64::MAX
+  assert_eq! \-> (node_called (&g) "agent:s2").map (\n -> n.id) \-> Some ("agent:s2".to_string ())
+  assert_eq! \-> (node_called (&g) "v1-3").map (\n -> n.id) \-> Some ("agent:s2".to_string ())
+  assert_eq! \-> (node_called (&g) "turn:s2/1").and_then (\n -> crate::model::node_prop (&n) "session") \-> Some ("agent:s2".to_string ())
+  assert! \-> (node_called (&g) "nobody").is_none ()
 
 -- `--act`: the window's sources and commands, without a window. Once the
 -- node is in the graph (60 s at most), the action goes where the window
@@ -934,10 +1030,16 @@ window_code how r =
     eprintln! \-> "vatlas: {why}"
     std::process::ExitCode::from 2
 
+-- The window, on the source it was given (said on stderr): 1 when it could
+-- not open (no display).
 opened : crate::cpu::Renderer -> Wiring -> std::process::ExitCode
 opened how w =
-  window how w
-  std::process::ExitCode::SUCCESS
+  -- The source's label only (no call the shell answers, so not in the model).
+  src = w.source.clone ()
+  source = src.0.name ()
+  eprintln! \-> "vatlas: the window on {source}"
+  | window how w = std::process::ExitCode::SUCCESS
+  | _            = std::process::ExitCode::FAILURE
 
 @cfg test
 shot_options : Option String -> Options

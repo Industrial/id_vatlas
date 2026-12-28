@@ -1,7 +1,463 @@
 -- Area: cli. The command line: options, the fleet file, the environment.
 -- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+--
+-- Most run vatlas to its end (`act (Cli …)`, the `none` fixture unless a
+-- source is needed) and read what it said (`query Output`: stdout, then
+-- stderr). A screenshot says what it shows, a line each (`  lens: …`,
+-- `  open: …`, `  hosts: …`; src/app.vlt's `shot_said`). The real window
+-- opens on an Xvfb of its own (spec/cli/window.sh) for a few seconds, and
+-- says which source it is on. Files a scenario needs (a fleet file, saved
+-- lenses, the default sockets) are written into the scratch root by a bash
+-- script first.
 
-import id_vbdd::tree::{Feature, feature}
+import id_vbdd::tree::{Feature, Scenario, Step, contains, exit_code, feature, given_act, given_fixture, lacks, output, rule, run_cli, run_query, scenario, then}
+
+import crate::spec::steps::{act, vpilot_says}
+
+-- `vatlas ARGS`, exercising these model ids; it must succeed.
+runs : &[&str] -> &[&str] -> Step
+runs ids args = act ids (run_cli args)
+
+-- `vatlas ARGS`, exercising these model ids; it must fail.
+refused : &[&str] -> &[&str] -> Step
+refused ids args =
+  mut all = ["!"].to_vec ()
+  all.extend_from_slice args
+  act ids (run_cli (&all))
+
+-- A bash script, exercising these model ids; it must succeed.
+script : &[&str] -> &str -> Step
+script ids s = act ids (run_cli (&["sh", "-c", s]))
+
+-- A bash script that sets the scene (writes a file); it exercises nothing.
+prepared : &str -> Step
+prepared s = given_act (run_cli (&["sh", "-c", s]))
+
+-- The last CLI act said `t` (stdout or stderr).
+said : &str -> Step
+said t = then (output ()) (contains t)
+
+-- The last CLI act did not say `t`.
+unsaid : &str -> Step
+unsaid t = then (output ()) (lacks t)
+
+-- The last CLI act exited with `c`.
+exited : i32 -> Step
+exited c = then (output ()) (exit_code c)
+
+-- A bash script run now answers with `t`.
+checked : &str -> &str -> Step
+checked s t = then (run_query (&["sh", "-c", s])) (contains t)
+
+-- A screenshot of the evening demo with these options (exercising these ids).
+shot : &[&str] -> &[&str] -> Step
+shot ids opts =
+  mut all = ["--screenshot", "$ROOT/shot.png", "--demo", "evening"].to_vec ()
+  all.extend_from_slice opts
+  runs ids (&all)
+
+-- A scenario of these steps, with `fixture` first.
+on : &str -> &str -> &str -> Vec Step -> Scenario
+on fixture slug title steps =
+  mut all = [given_fixture fixture].to_vec ()
+  all.extend steps
+  scenario slug title all
+
+-- help ---------------------------------------------------------------------
+
+usage_shown : Scenario
+usage_shown = on "none" "usage" "--help and -h print the usage and exit 0" ([
+  runs (&["cli.help"]) (&["--help"]),
+  said "usage:",
+  said "--test-driver [--window]",
+  said "The fleet file, one setting per line",
+  exited 0,
+  runs (&["cli.help"]) (&["-h"]),
+  said "usage:",
+  exited 0,
+].to_vec ())
+
+-- demo ---------------------------------------------------------------------
+
+demo_evening : Scenario
+demo_evening = on "none" "evening" "--demo evening: a screenshot of the evening's hosts" ([
+  runs (&["cli.demo@=evening", "cli.screenshot@demo"]) (&["--screenshot", "$ROOT/evening.png", "--demo", "evening"]),
+  said "vatlas: wrote $ROOT/evening.png (1400x900,",
+  said "  status: demo, as of",
+  said "  hosts: host:drakkar, host:mimir, host:muninn",
+  checked "test -s $ROOT/evening.png && echo written" "written",
+].to_vec ())
+
+demo_fleet : Scenario
+demo_fleet = on "none" "fleet" "--demo fleet: two hosts, two sources merged" ([
+  runs (&["cli.demo@=fleet"]) (&["--screenshot", "$ROOT/fleet.png", "--demo", "fleet"]),
+  said "host:drakkar online",
+  said "host:muninn",
+].to_vec ())
+
+demo_target : Scenario
+demo_target = on "none" "target" "--demo target: the design's morning, s2 open" ([
+  runs (&["cli.demo@=target"]) (&["--screenshot", "$ROOT/target.png", "--demo", "target", "--size", "1440x900"]),
+  said "(1440x900,",
+  said "  open: agent:s2",
+  said "  selected: agent:s2",
+].to_vec ())
+
+-- screenshot ---------------------------------------------------------------
+
+shot_vpilot : Scenario
+shot_vpilot = on "vpilot" "vpilot" "--screenshot --vpilot SOCKET: vpilot as it is now" ([
+  runs (&["cli.screenshot@vpilot", "cli.vpilot"]) (&["--screenshot", "$ROOT/vpilot.png", "--vpilot", "$ROOT/run/api.sock"]),
+  said "  status: vpilot $ROOT/run/api.sock, as of now",
+  checked "test -s $ROOT/vpilot.png && echo written" "written",
+].to_vec ())
+
+shot_graph : Scenario
+shot_graph = on "graph" "graph" "--screenshot --graph ENDPOINT --graph-token FILE: the graph as of now" ([
+  runs (&["cli.screenshot@graph", "cli.graph", "cli.graph-token"]) (&["--screenshot", "$ROOT/graph.png", "--graph", "ws://$GRAPH/rpc/ws", "--graph-token", "$ROOT/run/graph.token"]),
+  said "  status: graph ws://$GRAPH/rpc/ws, as of now",
+].to_vec ())
+
+shot_open_texts : Scenario
+shot_open_texts = on "graph" "open-texts" "a screenshot opens a session and fetches its long texts first" ([
+  runs (&["cli.open", "source.blob.screenshot@headless"]) (&["--screenshot", "$ROOT/open.png", "--graph", "ws://$GRAPH/rpc/ws", "--graph-token", "$ROOT/run/graph.token", "--open", "$S"]),
+  said "  open: ",
+  said "  long texts: ",
+].to_vec ())
+
+shot_gpu : Scenario
+shot_gpu = on "none" "gpu" "--gpu is the window's renderer; a screenshot is drawn on the CPU all the same" ([
+  runs (&["cli.gpu"]) (&["--gpu", "--screenshot", "$ROOT/gpu.png", "--demo"]),
+  said "vatlas: wrote $ROOT/gpu.png",
+].to_vec ())
+
+shot_capture : Scenario
+shot_capture = on "none" "capture" "ATLAS_CAPTURE is the GPU canvas's: a CPU screenshot writes no capture" ([
+  script (&["cli.env.capture"]) "ATLAS_CAPTURE=$ROOT/capture.png $VATLAS --screenshot $ROOT/cpu.png --demo && test ! -e $ROOT/capture.png && echo no-capture",
+  said "vatlas: wrote $ROOT/cpu.png",
+  said "no-capture",
+].to_vec ())
+
+-- options (a screenshot's) -------------------------------------------------
+
+opt_select : Scenario
+opt_select = on "none" "select" "--select ID selects a node" ([
+  shot (&["cli.select"]) (&["--select", "agent:s1"]),
+  said "  selected: agent:s1",
+].to_vec ())
+
+opt_open : Scenario
+opt_open = on "none" "open" "--open ID opens sessions in place (repeatable)" ([
+  shot (&["cli.open"]) (&["--open", "agent:s2", "--open", "agent:s1"]),
+  said "  open: agent:s1, agent:s2",
+].to_vec ())
+
+opt_open_by_session : Scenario
+opt_open_by_session = on "none" "open-by-session" "--open takes vpilot's session id too" ([
+  shot (&["cli.open"]) (&["--open", "v1-3"]),
+  said "  open: agent:s2",
+].to_vec ())
+
+opt_search : Scenario
+opt_search = on "none" "search" "--search TEXT opens the jump palette on TEXT" ([
+  shot (&["cli.search"]) (&["--search", "vgateway"]),
+  said "  search: vgateway",
+].to_vec ())
+
+opt_mark : Scenario
+opt_mark = on "none" "mark" "--mark ID marks nodes (repeatable)" ([
+  shot (&["cli.mark"]) (&["--mark", "agent:s1", "--mark", "agent:stig"]),
+  said "  marked: agent:s1, agent:stig",
+].to_vec ())
+
+opt_zoom : Scenario
+opt_zoom = on "none" "zoom" "--zoom Z sets the zoom on the opened node; not a number is refused" ([
+  shot (&["cli.zoom@=ok"]) (&["--open", "agent:s2", "--zoom", "0.5"]),
+  said "  zoom: 0.50",
+  refused (&["cli.zoom@=malformed"]) (&["--screenshot", "$ROOT/z.png", "--zoom", "near"]),
+  said "--zoom near: a number",
+  said "usage:",
+  exited 2,
+].to_vec ())
+
+opt_drawer : Scenario
+opt_drawer = on "none" "drawer" "--drawer lenses|history opens a drawer" ([
+  shot (&["cli.drawer@=lenses"]) (&["--drawer", "lenses"]),
+  said "  drawer: lenses",
+  shot (&["cli.drawer@=history"]) (&["--drawer", "history"]),
+  said "  drawer: history",
+].to_vec ())
+
+opt_size : Scenario
+opt_size = on "none" "size" "--size WxH: at least 600x400, else refused" ([
+  shot (&["cli.size@=ok"]) (&["--size", "1200x800"]),
+  said "(1200x800,",
+  refused (&["cli.size@=too-small"]) (&["--screenshot", "$ROOT/s.png", "--size", "300x200"]),
+  said "--size 300x200: at least 600x400",
+  exited 2,
+  refused (&["cli.size@=malformed"]) (&["--screenshot", "$ROOT/s.png", "--size", "big"]),
+  said "--size big: WxH",
+  exited 2,
+].to_vec ())
+
+-- lenses -------------------------------------------------------------------
+
+lens_shot : &str -> &str -> &str -> Scenario
+lens_shot name title slug =
+  id = "cli.lens@={name}"
+  heading = "--lens {name} opens with {title}"
+  line = "  lens: {title}"
+  on "none" slug (&heading) ([
+    shot (&[id.as_str ()]) (&["--lens", name]),
+    said (&line),
+  ].to_vec ())
+
+lens_saved : Scenario
+lens_saved = on "none" "saved" "--lens NAME: a saved lens from $XDG_CONFIG_HOME/vatlas/lenses; an unknown name keeps Everything" ([
+  prepared "mkdir -p $ROOT/config/vatlas && printf '%s\\n' 'Agents = show(A) :- kind(A, \"Agent\").' > $ROOT/config/vatlas/lenses",
+  shot (&["cli.lens@=saved", "cli.env.config-home"]) (&["--lens", "Agents"]),
+  said "  lens: Agents",
+  shot (&["cli.lens@=saved"]) (&["--lens", "Nobody"]),
+  said "  lens: Everything",
+].to_vec ())
+
+-- test driver --------------------------------------------------------------
+
+driver_demo : Scenario
+driver_demo = on "none" "demo" "--test-driver --demo: headless on a test clock, answering a line each" ([
+  prepared "printf '%s\\n' '{{\"advance\":{{\"ms\":250}}}}' '{{\"dump\":{{}}}}' > $ROOT/lines",
+  script (&["cli.test-driver@headless", "cli.test-driver@demo"]) "$VATLAS --test-driver --demo < $ROOT/lines",
+  said "{{\"now\":250.0,\"ok\":true}}",
+  said "\"id\":\"node:agent:s2\"",
+].to_vec ())
+
+driver_vpilot : Scenario
+driver_vpilot = on "vpilot" "vpilot" "--test-driver --vpilot SOCKET: vpilot's sessions in the dump" ([
+  prepared "printf '%s\\n' '{{\"dump\":{{}}}}' > $ROOT/lines",
+  script (&["cli.test-driver@vpilot"]) "(for i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; cat $ROOT/lines; done) | $VATLAS --test-driver --vpilot $ROOT/run/api.sock",
+  said "\"id\":\"node:agent:$S\"",
+].to_vec ())
+
+driver_graph : Scenario
+driver_graph = on "graph" "graph" "--test-driver --graph ENDPOINT: the graph's sessions in the dump" ([
+  prepared "printf '%s\\n' '{{\"dump\":{{}}}}' > $ROOT/lines",
+  script (&["cli.test-driver@graph"]) "(for i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; cat $ROOT/lines; done) | $VATLAS --test-driver --graph ws://$GRAPH/rpc/ws --graph-token $ROOT/run/graph.token",
+  said "\"tag\":\"node\"",
+  said "1 needs you",
+].to_vec ())
+
+driver_window : Scenario
+driver_window = on "none" "window" "--test-driver --window: the real window (its own Xvfb) answers the same lines" ([
+  prepared "printf '%s\\n' '{{\"dump\":{{}}}}' > $ROOT/lines",
+  script (&["cli.window@window"]) "bash $SPEC/cli/window.sh 60 bash -c '$VATLAS --test-driver --window --demo < $ROOT/lines'",
+  said "exited 0",
+  said "\"id\":\"node:agent:s2\"",
+].to_vec ())
+
+-- the window ---------------------------------------------------------------
+
+window_demo : Scenario
+window_demo = on "none" "demo" "vatlas with no source there opens the window on the demo" ([
+  script (&["cli.run@demo"]) "bash $SPEC/cli/window.sh 4 $VATLAS",
+  said "up 4 s",
+  said "vatlas: the window on scripted demo",
+].to_vec ())
+
+window_vpilot : Scenario
+window_vpilot = on "vpilot" "vpilot" "vatlas opens on vpilot's socket in $XDG_RUNTIME_DIR when it exists" ([
+  prepared "mkdir -p $ROOT/xdg/vpilot && ln -s $ROOT/run/api.sock $ROOT/xdg/vpilot/api.sock",
+  script (&["cli.run@vpilot", "cli.env.runtime-dir.vpilot"]) "bash $SPEC/cli/window.sh 4 $VATLAS",
+  said "up 4 s",
+  said "vatlas: the window on vpilot $ROOTxdg/vpilot/api.sock",
+].to_vec ())
+
+window_graph : Scenario
+window_graph = on "graph" "graph" "vatlas --graph opens on the Graph service, its token from $XDG_RUNTIME_DIR" ([
+  prepared "mkdir -p $ROOT/xdg/vpilot && cp $ROOT/run/graph.token $ROOT/xdg/vpilot/graph.token",
+  script (&["cli.run@graph", "cli.env.runtime-dir.graph", "cli.graph"]) "bash $SPEC/cli/window.sh 4 $VATLAS --graph ws://$GRAPH/rpc/ws",
+  said "up 4 s",
+  said "vatlas: the window on graph ws://$GRAPH/rpc/ws",
+].to_vec ())
+
+window_fleet : Scenario
+window_fleet = on "none" "fleet" "vatlas --remote opens the fleet: the remotes beside this host's source" ([
+  script (&["cli.run@fleet", "cli.remote@=ok"]) "bash $SPEC/cli/window.sh 4 $VATLAS --remote muninn=127.0.0.1:9 --mesh-dir $ROOT/mesh",
+  said "up 4 s",
+  said "vatlas: the window on the fleet: muninn",
+].to_vec ())
+
+window_no_display : Scenario
+window_no_display = on "none" "no-display" "with no display the window says so and exits 1 (no panic)" ([
+  refused (&["cli.run@demo"]) (&["--demo"]),
+  said "vatlas: the window: ",
+  said "DISPLAY",
+  unsaid "panicked",
+  exited 1,
+].to_vec ())
+
+-- the fleet ----------------------------------------------------------------
+
+fleet_remote : Scenario
+fleet_remote = on "none" "remote" "--remote NAME=HOST[:PORT] with --mesh-dir: a screenshot waits for the host, then shows it offline" ([
+  runs (&["cli.remote@=ok", "cli.mesh-dir", "timer.settle@headless"]) (&["--screenshot", "$ROOT/remote.png", "--remote", "muninn=127.0.0.1:9", "--mesh-dir", "$ROOT/mesh"]),
+  said "  status: the fleet: muninn, as of now",
+  said "  hosts: atlas:host/muninn offline (Not reachable: the mesh's cookie $ROOT/mesh/cookie",
+].to_vec ())
+
+fleet_malformed : Scenario
+fleet_malformed = on "none" "malformed" "--remote that is not NAME=HOST[:PORT] is refused" ([
+  refused (&["cli.remote@=malformed"]) (&["--remote", "100.64.0.7:7818"]),
+  said "--remote 100.64.0.7:7818: NAME=HOST[:PORT]",
+  exited 2,
+].to_vec ())
+
+fleet_state_home : Scenario
+fleet_state_home = on "none" "state-home" "without --mesh-dir the mesh directory is vpilot's, under $XDG_STATE_HOME" ([
+  runs (&["cli.env.state-home"]) (&["--screenshot", "$ROOT/remote.png", "--remote", "muninn=127.0.0.1:9"]),
+  said "the mesh's cookie $ROOTstate-home/vpilot/mesh/cookie",
+].to_vec ())
+
+fleet_file : Scenario
+fleet_file = on "none" "file" "--fleet FILE: its remotes, mesh directory and key; a bad line is refused with its number" ([
+  prepared "printf '%s\\n' '# hosts' 'remote muninn 127.0.0.1:9' 'mesh-dir $ROOT/fleet-mesh' 'key $ROOT/fleet-key' > $ROOT/fleet",
+  runs (&["cli.fleet", "cli.fleet-file.remote", "cli.fleet-file.mesh-dir", "cli.fleet-file.key"]) (&["--screenshot", "$ROOT/fleet.png", "--fleet", "$ROOT/fleet"]),
+  said "  status: the fleet: muninn, as of now",
+  said "the mesh's cookie $ROOT/fleet-mesh/cookie",
+  prepared "printf '%s\\n' 'remote muninn 127.0.0.1:9' 'key' > $ROOT/bad-fleet",
+  refused (&["cli.fleet", "cli.fleet-file.key"]) (&["--screenshot", "$ROOT/fleet.png", "--fleet", "$ROOT/bad-fleet"]),
+  said "the fleet file, line 2: \"key\" is not remote NAME HOST[:PORT], mesh-dir DIR or key FILE",
+].to_vec ())
+
+fleet_config_home : Scenario
+fleet_config_home = on "none" "config-home" "the fleet file in $XDG_CONFIG_HOME/vatlas is read without --fleet" ([
+  prepared "mkdir -p $ROOT/config/vatlas && printf '%s\\n' 'remote mimir 127.0.0.1:9' > $ROOT/config/vatlas/fleet",
+  runs (&["cli.env.config-home", "cli.fleet-file.remote"]) (&["--screenshot", "$ROOT/home.png"]),
+  said "  status: the fleet: mimir, as of now",
+  said "atlas:host/mimir offline",
+].to_vec ())
+
+fleet_key : Scenario
+fleet_key = on "none" "key" "an act on another host goes to its daemon's commands (signed with --key, else ~/.ssh's)" ([
+  refused (&["cli.key", "cli.act@=start"]) (&["--act", "start", "--on", "atlas:host/muninn", "--remote", "muninn=127.0.0.1:9", "--key", "$ROOT/key"]),
+  said "Start session on muninn refused: atlas:host/muninn: no vpilot session for it in the graph",
+  refused (&["cli.env.home"]) (&["--act", "start", "--on", "atlas:host/muninn", "--remote", "muninn=127.0.0.1:9"]),
+  said "Start session on muninn refused",
+  exited 1,
+].to_vec ())
+
+-- acts ---------------------------------------------------------------------
+
+-- `vatlas --act ACTION --on ON ARGS…` on the fixture's vpilot.
+on_vpilot : &[&str] -> &str -> &str -> &[&str] -> Step
+on_vpilot ids action target more =
+  mut all = ["--act", action, "--on", target, "--vpilot", "$ROOT/run/api.sock"].to_vec ()
+  all.extend_from_slice more
+  runs ids (&all)
+
+-- `vatlas --demo --act ACTION --on ON ARGS…`.
+on_demo : &[&str] -> &str -> &str -> &[&str] -> Step
+on_demo ids action target more =
+  mut all = ["--demo", "--act", action, "--on", target].to_vec ()
+  all.extend_from_slice more
+  runs ids (&all)
+
+act_allow : Scenario
+act_allow = on "vpilot" "allow" "--act allow --on a request: vpilot runs the tool, the session goes idle" ([
+  on_vpilot (&["cli.act@=allow", "cli.on", "timer.act-wait", "timer.act-hold"]) "allow" "perm:$S" (&[]),
+  said "Allow once on",
+  exited 0,
+  vpilot_says (&["ls"]) (contains "\tidle\t"),
+].to_vec ())
+
+act_always : Scenario
+act_always = on "vpilot" "always" "--act always --on a request: allowed from now on" ([
+  on_vpilot (&["cli.act@=always", "cli.on"]) "always" "perm:$S" (&[]),
+  said "Always allow on",
+  vpilot_says (&["ls"]) (lacks "awaiting-permission"),
+].to_vec ())
+
+act_deny : Scenario
+act_deny = on "vpilot" "deny" "--act deny --text REASON: the request denied with a reason" ([
+  on_vpilot (&["cli.act@=deny", "cli.text"]) "deny" "perm:$S" (&["--text", "not in this tree"]),
+  said "Deny on",
+  exited 0,
+].to_vec ())
+
+act_send : Scenario
+act_send = on "vpilot:idle" "send" "--act send --on SESSION-ID --text: the prompt typed into the session" ([
+  on_vpilot (&["cli.act@=send", "cli.on", "cli.text", "timer.act-wait"]) "send" "$S" (&["--text", "hello from the cli"]),
+  said "Send prompt on",
+  exited 0,
+  checked "cat $ROOT/play/log" "hello from the cli",
+].to_vec ())
+
+act_stop : Scenario
+act_stop = on "vpilot:idle" "stop" "--act stop: the session stopped" ([
+  on_vpilot (&["cli.act@=stop"]) "stop" "agent:$S" (&[]),
+  said "Stop on",
+  exited 0,
+  vpilot_says (&["ls"]) (lacks "\tidle\t"),
+].to_vec ())
+
+act_interrupt : Scenario
+act_interrupt = on "none" "interrupt" "--act interrupt on a running session" ([
+  on_demo (&["cli.act@=interrupt"]) "interrupt" "agent:s1" (&[]),
+  said "Interrupt on s1 · transcript facts: sent to scripted vpilot",
+].to_vec ())
+
+act_start : Scenario
+act_start = on "none" "start" "--act start on an idle slot" ([
+  on_demo (&["cli.act@=start"]) "start" "slot:muninn/agent-2" (&[]),
+  said "Start session on agent-2: sent to scripted vpilot",
+].to_vec ())
+
+act_fork : Scenario
+act_fork = on "none" "fork" "--act fork on a session, and at a turn" ([
+  on_demo (&["cli.act@=fork"]) "fork" "agent:s2" (&[]),
+  said "Fork on s2 · vgateway: sent to scripted vpilot",
+  on_demo (&["cli.act@=fork"]) "fork" "turn:s2/1" (&[]),
+  said "Fork on turn 1: sent to scripted vpilot",
+].to_vec ())
+
+act_retry : Scenario
+act_retry = on "none" "retry" "--act retry at a turn: its session tries it again" ([
+  on_demo (&["cli.act@=retry"]) "retry" "turn:s2/1" (&[]),
+  said "Retry on turn 1: sent to scripted vpilot",
+].to_vec ())
+
+act_edit : Scenario
+act_edit = on "none" "edit" "--act edit at a turn with --text: the prompt edited and resent" ([
+  on_demo (&["cli.act@=edit", "cli.text"]) "edit" "turn:s2/1" (&["--text", "Refuse with a 401"]),
+  said "Edit and resend on turn 1: sent to scripted vpilot",
+].to_vec ())
+
+act_unknown : Scenario
+act_unknown = on "none" "unknown" "--act with an unknown action is refused with the list" ([
+  refused (&["cli.act@=unknown"]) (&["--act", "explode", "--on", "agent:s2"]),
+  said "--act explode: one of allow, always, deny, send, interrupt, stop, start, fork, retry, edit",
+  exited 2,
+].to_vec ())
 
 pub area : Feature
-area = feature "cli" "The command line: options, the fleet file, the environment" (Vec::new ())
+area =
+  rules = [
+    rule "help" "--help prints the usage" ([usage_shown ()].to_vec ()),
+    rule "demo" "--demo NAME: the scripted demos" ([demo_evening (), demo_fleet (), demo_target ()].to_vec ()),
+    rule "screenshot" "--screenshot FILE renders without a window, from the window's source" ([shot_vpilot (), shot_graph (), shot_open_texts (), shot_gpu (), shot_capture ()].to_vec ()),
+    rule "options" "A screenshot's options: what is selected, open, searched, marked, the zoom, a drawer, the size" ([opt_select (), opt_open (), opt_open_by_session (), opt_search (), opt_mark (), opt_zoom (), opt_drawer (), opt_size ()].to_vec ()),
+    rule "lens" "--lens NAME: the lens to open with" ([
+      lens_shot "all" "Everything" "all",
+      lens_shot "waiting" "Waiting on me" "waiting",
+      lens_shot "running" "Running now" "running",
+      lens_shot "today" "Changed today" "today",
+      lens_shot "repo" "By repository" "repo",
+      lens_shot "ticket" "By ticket" "ticket",
+      lens_shot "fleet" "Fleet" "fleet",
+      lens_saved (),
+    ].to_vec ()),
+    rule "test-driver" "--test-driver: JSON lines on stdin, an answer each on stdout" ([driver_demo (), driver_vpilot (), driver_graph (), driver_window ()].to_vec ()),
+    rule "window" "vatlas with no action: the window on the first source there" ([window_demo (), window_vpilot (), window_graph (), window_fleet (), window_no_display ()].to_vec ()),
+    rule "fleet" "Other hosts: --remote, --mesh-dir, --key, --fleet and the fleet file" ([fleet_remote (), fleet_malformed (), fleet_state_home (), fleet_file (), fleet_config_home (), fleet_key ()].to_vec ()),
+    rule "act" "--act ACTION --on ID [--text T]: one action through the same sources, then exit" ([act_allow (), act_always (), act_deny (), act_send (), act_stop (), act_interrupt (), act_start (), act_fork (), act_retry (), act_edit (), act_unknown ()].to_vec ()),
+  ].to_vec ()
+  feature "cli" "The command line: options, the fleet file, the environment" rules

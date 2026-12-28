@@ -1,0 +1,9 @@
+-- `--on ID` and `--open ID` take "vpilot's session id" (the usage), but only
+-- matched a node's `id` property, which the graph source sets; vpilot's
+-- socket and the demo name a session's id `session`. `--act … --on v1-3`
+-- then waited its 60 s and failed, and `--open v1-3` opened nothing.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0004-on-session-id" "--on and --open find a session by vpilot's id on every source" "With vpilot's socket or the demo as the source, a session named by its vpilot id was never found: --act waited 60 s and failed, --open opened nothing.") (&["cli/act/send", "cli/options/open-by-session"])
