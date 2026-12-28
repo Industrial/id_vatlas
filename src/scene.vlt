@@ -1003,7 +1003,7 @@ late_reply out m said x y w z =
 -- A turn with its own prompt, thought and reply.
 turn_item : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
 turn_item out m chat x y w z =
-  y1 = ((node_prop m "prompt").map (\p -> branched_prompt out (&p) (m.id.clone ()) x y w z (chat.hover == Some (m.id.clone ())))).unwrap_or y
+  y1 = ((node_prop m "prompt").map (\p -> branched_prompt out (&p) (m.id.clone ()) x y w z chat)).unwrap_or y
   y2 = ((node_prop m "thought").map (\t -> thought_line out (&"Thought for {t}") x y1 w z None)).unwrap_or y1
   r = (node_prop m "reply").or (node_prop m "error")
   (r.map (\t -> reply out (&t) x y2 w z)).unwrap_or y2
@@ -1013,7 +1013,7 @@ message out m chat x y w z =
   text = (crate::chat::text_of m "text" chat).unwrap_or_default ()
   user = node_prop m "role" == Some ("user".to_string ())
   | text.is_empty () = y
-  | user && (node_prop m "turn") is Some t = branched_prompt out (&text) (t.clone ()) x y w z (chat.hover == Some t)
+  | user && (node_prop m "turn") is Some t = branched_prompt out (&text) t x y w z chat
   | user             = bubble out (&text) x y w z
   | _                = reply out (&text) x y w z
 
@@ -1133,35 +1133,41 @@ bubble_at out text x y w z dashed =
 
 -- A prompt's bubble, with fork, retry and edit beside it (left of the
 -- bubble, at its foot): each a new session hanging off this turn. They show
--- while the pointer is over the prompt (`shown`); their hotspots stay, and
--- the prompt's own (`prompt:TURN`) tells the shell where the pointer is.
-branched_prompt : &mut Vec Mark -> &String -> String -> f64 -> f64 -> f64 -> f64 -> bool -> f64
-branched_prompt out text turn x y w z shown =
+-- only while the pointer is over the prompt's row (`hover:TURN` marks the
+-- row; a click never lands on it).
+branched_prompt : &mut Vec Mark -> &String -> String -> f64 -> f64 -> f64 -> f64 -> &Chat -> f64
+branched_prompt out text turn x y w z chat =
   below = bubble out text x y w z
-  out.push (Hot x y w (below - step z - y) "prompt:{turn}")
   foot = below - step z - 14.0 * z
-  branch_row out turn foot x w z text shown
+  -- The row runs from the leftmost icon (three of 14 + 8) to the card's edge.
+  left = (branch_right text x w z - 3.0 * 22.0 * z - 3.0 * z).min x
+  out.push (Hot left y (x + w - left) (below - step z - y + 3.0 * z) "hover:{turn}")
+  | chat.hovered.as_deref () == Some (turn.as_str ()) =
+    branch_row out turn foot x w z text
   below
+
+-- Where the icon row ends: left of the bubble.
+branch_right : &String -> f64 -> f64 -> f64 -> f64
+branch_right text x w z =
+  size = 13.0 * z
+  inner = (tw text size 400).min (w * 0.84)
+  x + w - inner - 24.0 * z - 10.0 * z
 
 -- Fork, retry and edit as small icons, right to left, ending left of the
 -- bubble.
-branch_row : &mut Vec Mark -> String -> f64 -> f64 -> f64 -> f64 -> &String -> bool -> ()
-branch_row out turn y x w z text shown =
-  size = 13.0 * z
-  inner = (tw text size 400).min (w * 0.84)
-  right = x + w - inner - 24.0 * z - 10.0 * z
-  x3 = hot_icon out right y z Icon::Edit (&"edit:{turn}") shown
-  x2 = hot_icon out x3 y z Icon::Retry (&"retry:{turn}") shown
-  _x1 = hot_icon out x2 y z Icon::Fork (&"fork:{turn}") shown
+branch_row : &mut Vec Mark -> String -> f64 -> f64 -> f64 -> f64 -> &String -> ()
+branch_row out turn y x w z text =
+  right = branch_right text x w z
+  x3 = hot_icon out right y z Icon::Edit (&"edit:{turn}")
+  x2 = hot_icon out x3 y z Icon::Retry (&"retry:{turn}")
+  _x1 = hot_icon out x2 y z Icon::Fork (&"fork:{turn}")
   ()
 
--- A faint icon link ending at `right` (drawn when `shown`); returns where
--- the next one ends.
-hot_icon : &mut Vec Mark -> f64 -> f64 -> f64 -> Icon -> &str -> bool -> f64
-hot_icon out right y z icon action shown =
+-- A faint icon link ending at `right`; returns where the next one ends.
+hot_icon : &mut Vec Mark -> f64 -> f64 -> f64 -> Icon -> &str -> f64
+hot_icon out right y z icon action =
   s = 14.0 * z
-  | shown =
-    icon_at out icon (right - s) y s (faint ())
+  icon_at out icon (right - s) y s (faint ())
   out.push (Hot (right - s - 3.0 * z) (y - 3.0 * z) (s + 6.0 * z) (s + 6.0 * z) action.to_string ())
   right - s - 8.0 * z
 
@@ -1697,15 +1703,21 @@ rect_mark m =
   | m is Rect _ _ _ _ _ _ _ _ _ = true
   | _ = false
 
-test "a prompt's fork, retry and edit show while the pointer is over it; their hotspots stay"
+test "a prompt's fork, retry and edit show only while the pointer is over its row"
   plain = target_open ()
   assert_eq! \-> retry_count (&plain) \-> 0
   hs = hots (&plain)
-  assert! \-> hs.iter ().any (\h -> h.starts_with "fork:")
-  turn = (hs.iter ().find_map (\h -> h.strip_prefix "prompt:")).map (\t -> t.to_string ())
+  turn = (hs.iter ().find_map (\h -> h.strip_prefix "hover:")).map (\t -> t.to_string ())
+  t = turn.clone ().unwrap_or_default ()
+  assert! \-> !(hs.contains (&"fork:{t}") || hs.contains (&"retry:{t}") || hs.contains (&"edit:{t}"))
   assert! \-> turn.is_some ()
-  over = target_open_with (&crate::chat::hovered (Chat::default ()) turn)
+  over = target_open_with (&Chat {
+    hovered = turn,
+    ...Chat::default ()
+  })
   assert_eq! \-> retry_count (&over) \-> 1
+  more = hots (&over)
+  assert! \-> more.contains (&"fork:{t}") && more.contains (&"edit:{t}")
 
 @cfg test
 retry_count : &[Mark] -> usize

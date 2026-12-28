@@ -12,7 +12,7 @@ import crate::query::Saved
 import crate::nav::{Place, minimap_jump, visited}
 import crate::model::{Delta, Graph, Node, apply_all, empty, kind_name}
 import crate::actions::Action
-import crate::chat::{Chat, hover_from, hovered, mentioned, scrolled, toggled_thought, wanted}
+import crate::chat::{Chat, mentioned, scrolled, toggled_thought, wanted}
 import crate::scene::{Mark, detail_at, detail_name, marks}
 import crate::view::{Camera, camera, centred_on, fitted, hit_test, panned, resized, zoomed_at}
 
@@ -183,18 +183,7 @@ picked a x y =
 -- What a click at (x, y) on the canvas hits that is not a box: a hotspot
 -- of an open chat (the topmost).
 pub hot_under : &Atlas -> f64 -> f64 -> Option String
-hot_under a x y = (hot_at (&marks_of a) x y).filter (\h -> !h.starts_with "prompt:")
-
--- The pointer moved to (x, y) (no drag): the turn whose prompt it is over,
--- so its fork, retry and edit show (§4.1). None when nothing changed.
-pub pointed : &Atlas -> f64 -> f64 -> Option Atlas
-pointed a x y =
-  turn = hover_from (hot_at (&marks_of a) x y)
-  | turn == a.chat.hover = None
-  | _ = Some Atlas {
-    chat = hovered (a.chat.clone ()) turn,
-    ...a.clone ()
-  }
+hot_under a x y = hot_at (&marks_of a) x y
 
 pub hot_at : &[Mark] -> f64 -> f64 -> Option String
 hot_at ms x y = ((ms.iter ().rev ()).find_map (\m -> hot_hit m x y))

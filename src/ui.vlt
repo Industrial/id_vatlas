@@ -25,7 +25,7 @@ import crate::lens::{Lens, lens_count, lens_name, lens_query, lenses}
 import crate::model::{Delta, Node, clock, kind_counts}
 import crate::source::{DriverTool, SourceTool}
 import crate::chat::{asked_for, suggestions, to_watch, watched, with_blob, with_partial}
-import crate::state::{Atlas, Drawer, blobs_wanted, composer_box, dragged, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pointed, pressed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, with_prompt, with_span, with_status, zoomed}
+import crate::state::{Atlas, Drawer, blobs_wanted, composer_box, dragged, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pressed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, with_prompt, with_span, with_status, zoomed}
 
 -- The canvas's origin in the window: the rail's width, the top bar's height
 -- (theme.vlt, which the CSS reads too).
@@ -640,9 +640,6 @@ app = rust
                               let p = e.client_coordinates();
                               let n = dragged(current(atlas, &s_move), p.x - canvas_left(), p.y - canvas_top());
                               atlas.set(n);
-                          } else {
-                              let p = e.client_coordinates();
-                              if let Some(n) = pointed(&current(atlas, &s_move), p.x - canvas_left(), p.y - canvas_top()) { atlas.set(n); }
                           }
                       },
                       onmouseup: move |e: Event<MouseData>| {
