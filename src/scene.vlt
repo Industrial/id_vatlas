@@ -284,17 +284,19 @@ tw : &str -> f64 -> u16 -> f64
 tw text size weight = text_width text size weight
 
 -- A host's region: its box and header (icon, name, what it is, online);
--- an offline host is a dashed outline with why. Far out its name sits above
--- it, with a count per state.
+-- an offline or reconnecting host is a dashed outline with why. Far out
+-- its name sits inside its top-left corner (above it when the box is too
+-- small), with a count per state.
 region_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> ()
 region_marks out g l id b c d =
   s = screen_box b c
   z = c.zoom
   n = g.nodes.get (id.as_str ())
-  off = n.is_some_and (\n -> crate::layout::offline n)
+  off = n.is_some_and (\n -> crate::layout::not_reached n)
+  gone = n.is_some_and (\n -> crate::layout::offline n)
   outside = *id == crate::layout::elsewhere ()
   | off =
-    out.push (Rect s.0 s.1 s.2 s.3 ((14.0 * z).max 3.0) 0x00000000 (line2 ()) 1.0 true)
+    out.push (Rect s.0 s.1 s.2 s.3 ((14.0 * z).max 3.0) 0x00000000 (line ()) 1.0 true)
   | _ =
     out.push (Rect s.0 s.1 s.2 s.3 ((14.0 * z).max 3.0) (crate::theme::region ()) (line ()) 1.0 false)
   icon =
@@ -304,9 +306,7 @@ region_marks out g l id b c d =
   icol =
     | off = faint ()
     | _   = accent ()
-  name_col =
-    | off = mute ()
-    | _   = fg ()
+  name_col = fg ()
   label =
     | outside = region_forge g l id
     | _       = b.label.clone ()
@@ -327,7 +327,7 @@ region_marks out g l id b c d =
     nx = s.0 + 14.0 * z + 24.0 * size / 13.0
     text_at out nx hy size name_col (&label) 600 (s.2 - 40.0)
     sx = nx + tw (&label) size 600 + 8.0 * size / 13.0
-    word = host_word n off
+    word = host_word n gone
     right =
       | !word.is_empty () = tw (&word) (size * 0.885) 600 + 26.0 * z
       | _ = 0.0
@@ -1576,3 +1576,33 @@ test "the model chip carries the effort; only a mode other than default is a chi
   assert_eq! \-> model_chip (Some ("haiku".to_string ())) None \-> Some ("haiku".to_string ())
   assert_eq! \-> mode_chip (Some ("default".to_string ())) \-> None
   assert_eq! \-> mode_chip (Some ("plan".to_string ())) \-> Some ("plan".to_string ())
+
+@cfg test
+region_rects : &[Mark] -> f64 -> f64 -> Vec Mark
+region_rects ms x y = ((ms.iter ().filter (\m -> matches!(m, Rect(rx, ry, ..) if (*rx - x).abs () < 0.5 && (*ry - y).abs () < 0.5)))).cloned ().collect ()
+
+test "an offline or reconnecting host is a dashed outline, faint, with why; reconnecting says so"
+  gvl = design ()
+  c = crate::view::Camera {
+    zoom = 1.0,
+    ...fitted (camera 4000.0 3000.0) (&gvl.2)
+  }
+  b = gvl.2.bodies["host:drakkar"].clone ()
+  s = screen_box (&b) (&c)
+  states = ["reconnecting", "offline"].to_vec ()
+  states.iter ().for_each (\st -> region_drawn_as (&gvl.0) (&gvl.2) (&b) (&c) s st)
+
+@cfg test
+region_drawn_as : &Graph -> &Layout -> &Body -> &Camera -> (f64, f64, f64, f64) -> &&str -> ()
+region_drawn_as g0 l b c s st =
+  mut g = g0.clone ()
+  h = crate::commands::with_prop (&crate::commands::with_prop (&g.nodes["host:drakkar"]) "state" st) "why" "Lost the connection (timed out); reconnecting."
+  g.nodes.insert ("host:drakkar".to_string ()) h
+  mut out = Vec::new ()
+  region_marks (&mut out) (&g) l (&"host:drakkar".to_string ()) b c Glance
+  rects = region_rects (&out) s.0 s.1
+  assert! \-> rects.iter ().any (\m -> matches!(m, Rect(_, _, _, _, _, 0x00000000, _, _, true)))
+  assert! \-> out.iter ().any (\m -> matches!(m, Glyph(Icon::Offline, ..)))
+  assert! \-> (texts (&out)).iter ().any (\t -> t.contains "reconnecting.")
+  assert_eq! \-> (texts (&out)).contains (&"reconnecting".to_string ()) \-> (*st == "reconnecting")
+  ()
