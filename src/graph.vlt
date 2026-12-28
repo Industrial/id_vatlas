@@ -320,8 +320,98 @@ stmt_of row = rust
   let (o, entity) = text(row.get(2)?);
   Some(Stmt { s, p, o, entity })
 
-stmts_of : &[Row] -> Vec Stmt
+pub stmts_of : &[Row] -> Vec Stmt
 stmts_of rows = (rows.iter ().filter_map (\r -> stmt_of r)).collect ()
+
+-- How a source's daemon is reached now: "" before the first try, then
+-- "online", "reconnecting" (it was reached, the last tries failed) or
+-- "offline" (never reached, or three tries in a row failed), with why; and
+-- whether the store holds a stand-in host (the daemon reported none yet).
+@derive Debug Clone PartialEq Default
+pub data Link
+  pub state String
+  pub why   String
+  pub fails u32
+  pub ever  bool
+  pub held  bool
+
+-- Reached.
+pub link_up : &Link -> Link
+link_up l = Link {
+  state = "online".to_string (),
+  why = String::new (),
+  fails = 0,
+  ever = true,
+  held = l.held,
+}
+
+-- A try failed with `why`.
+pub link_down : &Link -> &str -> Link
+link_down l why =
+  fails = l.fails + 1
+  | l.ever && fails < 3 = Link {
+    state = "reconnecting".to_string (),
+    why = "Lost the connection ({why}); reconnecting.",
+    fails,
+    ...l.clone ()
+  }
+  | _ = Link {
+    state = "offline".to_string (),
+    why = "Not reachable: {why}. Atlas tries again every 2 s.",
+    fails,
+    ...l.clone ()
+  }
+
+-- A host as its source's link shows it: its state, why, and where it lives
+-- (`place`, after what the host says it is) as its region's subtitle.
+pub host_linked : &Link -> &str -> &Node -> Node
+host_linked l place n =
+  st =
+    | l.state.is_empty () = "connecting".to_string ()
+    | _                   = l.state.clone ()
+  role = role_with (crate::model::node_prop n "role") place
+  crate::commands::with_prop (&crate::commands::with_prop (&crate::commands::with_prop n "state" (&st)) "role" (&role)) "why" (&l.why)
+
+role_with : Option String -> &str -> String
+role_with old place =
+  | old is Some r && (place.is_empty () || r.contains place) = r
+  | old is Some r && !r.is_empty () = "{r} · {place}"
+  | _ = place.to_string ()
+
+-- The stand-in for a host its daemon has not reported (it was never reached).
+pub standin_id : &str -> String
+standin_id name = "atlas:host/{name}"
+
+pub standin : &str -> Node
+standin name =
+  mut h = crate::model::node (&standin_id name) Kind::Host 0
+  h.label := name.to_string ()
+  h
+
+-- The facts a link change makes: every host of the source as the link shows
+-- it, or the stand-in while there is none; the stand-in goes once a host is
+-- there. Also whether the stand-in is held after.
+pub relinked_changes : &Graph -> &str -> &str -> &Link -> (Vec Change, bool)
+relinked_changes g name place l =
+  sid = standin_id name
+  hosts = ((g.nodes.values ().filter (\n -> n.kind == Kind::Host && n.id != sid)).map (\n -> Change::NodeUp (host_linked l place n))).collect () : Vec Change
+  | hosts.is_empty () = ([Change::NodeUp (host_linked l place (&standin name))].to_vec (), true)
+  | l.held = (((hosts.into_iter ()).chain ([Change::Gone sid])).collect (), false)
+  | _ = (hosts, false)
+
+-- What a watch change asserts, its hosts as the link shows them (and the
+-- stand-in gone once a host is there). Also whether the stand-in is held after.
+pub linked_changes : Vec Change -> &str -> &str -> &Link -> (Vec Change, bool)
+linked_changes cs name place l =
+  shown = ((cs.into_iter ()).map (\c -> linked_change c place l)).collect () : Vec Change
+  host = shown.iter ().any (\c -> matches!(c, Change::NodeUp(n) if n.kind == Kind::Host))
+  | host && l.held = (((shown.into_iter ()).chain ([Change::Gone (standin_id name)])).collect (), false)
+  | _ = (shown, l.held)
+
+linked_change : Change -> &str -> &Link -> Change
+linked_change c place l =
+  | &c is Change::NodeUp n && n.kind == Kind::Host = Change::NodeUp (host_linked l place n)
+  | _ = c
 
 -- The graph source.
 @derive Clone
@@ -334,6 +424,11 @@ pub data GraphSource
   pub store      Scripted
   pub cursor     (Arc (Mutex (Option u64)))
   pub stmts      (Arc (Mutex (BTreeSet Stmt)))
+  -- How the daemon is reached, what its host is called before it says, and
+  -- where it lives (its host region's subtitle).
+  pub link       (Arc (Mutex Link))
+  pub host       String
+  pub place      String
 
 pub graph_source : String -> String -> GraphSource
 graph_source endpoint token = GraphSource {
@@ -344,7 +439,41 @@ graph_source endpoint token = GraphSource {
   store = scripted_with $ Vec::new (),
   cursor = Arc::new $ Mutex::new None,
   stmts = Arc::new $ Mutex::new $ BTreeSet::new (),
+  link = Arc::new $ Mutex::new $ Link::default (),
+  host = crate::vpilot::host_name (),
+  place = String::new (),
 }
+
+-- The source's link now.
+pub link_of : &GraphSource -> Link
+link_of s = (s.link.lock ().map (\l -> l.clone ())).unwrap_or_default ()
+
+set_link : &GraphSource -> Link -> ()
+set_link s l = rust
+  if let Ok(mut held) = s.link.lock() {
+      *held = l;
+  }
+
+set_held : &GraphSource -> bool -> ()
+set_held s held = rust
+  if let Ok(mut l) = s.link.lock() {
+      l.held = held;
+  }
+
+-- The link becomes `next`: its hosts' facts change when its state or why does.
+pub relinked : &GraphSource -> Link -> Effect () Never HNil
+relinked s next =
+  before = link_of s
+  | before.state == next.state && before.why == next.why =
+    set_link s next
+    succeed (())
+  | _ =
+    r = relinked_changes (&graph_now s) (&s.host) (&s.place) (&next)
+    set_link s (Link {
+      held = r.1,
+      ...next
+    })
+    append (&s.store) (crate::vpilot::now_ms ()) r.0
 
 -- vpilot writes a new token at every start: read the file again at every
 -- connect (the token given is the fallback when the file is gone).
@@ -358,8 +487,11 @@ received_change s cursor added removed =
   old = (s.stmts.lock ().map (\g -> g.clone ())).unwrap_or_default ()
   r = rows_applied (&old) (&added) (&removed) at
   stored s r.0 cursor
-  | r.1.is_empty () = succeed (())
-  | _               = append (&s.store) at r.1
+  l = link_of s
+  shown = linked_changes r.1 (&s.host) (&s.place) (&l)
+  set_held s shown.1
+  | shown.0.is_empty () = succeed (())
+  | _                   = append (&s.store) at shown.0
 
 stored : &GraphSource -> BTreeSet Stmt -> u64 -> ()
 stored s set cursor = rust
@@ -397,7 +529,7 @@ connected endpoint token = rust
   })
 
 -- Run an effect on the client's tokio runtime.
-on_tokio : Effect () String HNil -> Effect () String HNil
+pub on_tokio : Effect () String HNil -> Effect () String HNil
 on_tokio eff = rust
   from_async(move || async move {
       let handle = tokio_runtime().handle();
@@ -405,6 +537,7 @@ on_tokio eff = rust
           .spawn(async move {
               match TokioRuntime::from_handle(tokio::runtime::Handle::current()).run(eff).await {
                   Exit::Success(()) => Ok(()),
+                  Exit::Failure(id_effect::Cause::Fail(e)) => Err(e),
                   Exit::Failure(cause) => Err(format!("{cause:?}")),
               }
           })
@@ -420,7 +553,7 @@ on_tokio eff = rust
 -- whole span first and the halves of a window whose answer does not fit, and
 -- the watch only follows what changed after a cursor taken before the reading.
 pub over_frame : &str -> bool
-over_frame msg = msg.contains "InternalError" || msg.contains "max_frame"
+over_frame msg = msg.contains "InternalError" || msg.contains "max_frame" || msg.contains "frame too" || msg.contains "too large"
 
 -- The span of valid-from times the windows split (ms; 2^42 is the year 2109).
 pub whole_span : (i64, i64)
@@ -509,14 +642,14 @@ loaded client s = rust
 -- connect reads the graph again.
 followed : GraphSource -> Effect () String HNil
 followed s = rust
-  let (s1, s2, s3, s4) = (s.clone(), s.clone(), s.clone(), s.clone());
+  let (s1, s2, s3, s4, s5) = (s.clone(), s.clone(), s.clone(), s.clone(), s.clone());
   connected(s.endpoint.clone(), token_now(&s)).flat_map(move |client| {
       let c2 = client.clone();
       let ready = match s1.cursor.lock().ok().and_then(|c| *c) {
           Some(_) => succeed::<(), String, HNil>(()),
           None => on_tokio(loaded(client, s1.clone())),
       };
-      ready.flat_map(move |()| {
+      ready.flat_map(move |()| went_live(&s5)).flat_map(move |()| {
           let after = s2.cursor.lock().ok().and_then(|c| *c).map(Cursor);
           on_tokio(
               c2.watch(everything(), after)
@@ -542,11 +675,23 @@ followed s = rust
   })
 
 -- Follow for as long as the window is open: reconnect two seconds after any
--- failure, resuming from the last cursor.
+-- failure, resuming from the last cursor. Every failure is the link's too.
 pub following : GraphSource -> Effect () Never HNil
 following s = rust
-  Effect::retry(move || followed(s.clone()), Schedule::spaced(Duration::from_secs(2)))
+  Effect::retry(move || went_wrong(s.clone(), followed(s.clone())), Schedule::spaced(Duration::from_secs(2)))
       .catch(|_| succeed::<(), Never, HNil>(()))
+
+-- The link is up (the graph is read, the watch about to start).
+pub went_live : &GraphSource -> Effect () String HNil
+went_live s = (relinked s (link_up (&link_of s))).widen ()
+
+-- An attempt's failure, also the link's.
+pub went_wrong : GraphSource -> Effect () String HNil -> Effect () String HNil
+went_wrong s eff = rust
+  eff.catch(move |why: String| {
+      let next = link_down(&link_of(&s), &why);
+      relinked(&s, next).widen().flat_map(move |()| fail::<(), String, HNil>(why))
+  })
 
 -- The graph at valid time `t`, from the graph itself (in windows).
 pub graph_at : GraphSource -> i64 -> Effect Graph SourceError HNil
@@ -656,7 +801,9 @@ target_or s id = (vpilot_target (&graph_now s) id).ok_or (crate::common::Command
 
 instance crate::commands::AtlasCommands GraphCommands
   name : &Self -> String
-  name it = "vpilot {it.vpilot.socket}"
+  name it = it.vpilot.name ()
+  name_for : &Self -> String -> String
+  name_for it _id = it.vpilot.name ()
   send_prompt : &Self -> String -> String -> Effect () crate::common::CommandError HNil
   send_prompt it session text = through (target_or (&it.source) (&session)) (move \t -> it.vpilot.send_prompt t (text.clone ()))
   answer_permission : &Self -> String -> crate::commands::Answer -> Effect () crate::common::CommandError HNil
@@ -1044,3 +1191,42 @@ test "an answer over one RPC frame is asked again in windows; other failures are
   assert! \-> over_frame "watch: ResourceExhausted {{ what: \"max_frame\" }}"
   assert! \-> !(over_frame "ws://127.0.0.1:1: connection refused")
   assert_eq! \-> whole_span () \-> (0, 1 << 42)
+
+test "a source's link: online once reached, reconnecting after, offline when never reached or three tries failed"
+  never = link_down (&Link::default ()) "connection refused"
+  assert_eq! \-> never.state \-> "offline"
+  assert! \-> never.why.contains "connection refused"
+  up = link_up (&never)
+  assert_eq! \-> up.state \-> "online"
+  once = link_down (&up) "timed out"
+  assert_eq! \-> once.state \-> "reconnecting"
+  twice = link_down (&once) "timed out"
+  assert_eq! \-> twice.state \-> "reconnecting"
+  assert_eq! \-> (link_down (&twice) "timed out").state \-> "offline"
+
+test "a host shows its link and where it lives; a stand-in holds its place until it reports"
+  mut h = crate::model::node "vpilot.muninn@1#1" Kind::Host 1
+  h.label := "muninn".to_string ()
+  shown = host_linked (&link_up (&Link::default ())) "over the mesh · 100.64.0.7:7818" (&h)
+  assert_eq! \-> crate::model::state_of (&shown) \-> "online"
+  assert_eq! \-> crate::model::node_prop (&shown) "role" \-> Some ("over the mesh · 100.64.0.7:7818".to_string ())
+  again = host_linked (&link_up (&Link::default ())) "over the mesh · 100.64.0.7:7818" (&shown)
+  assert_eq! \-> crate::model::node_prop (&again) "role" \-> Some ("over the mesh · 100.64.0.7:7818".to_string ())
+  -- Never reached: a stand-in, offline, says why.
+  off = link_down (&Link::default ()) "dialling 100.64.0.7:7818: timed out"
+  r = relinked_changes (&crate::model::empty ()) "muninn" "over the mesh" (&off)
+  assert! \-> r.1
+  | &r.0[0] is Change::NodeUp n =
+    assert_eq! \-> n.id \-> standin_id "muninn"
+    assert! \-> crate::layout::offline n
+    assert! \-> (crate::model::node_prop n "why").is_some_and (\w -> w.contains "timed out")
+  | _ = panic! \-> "no stand-in"
+  -- The host reports: the stand-in goes.
+  held = Link {
+    held = true,
+    ...link_up (&off)
+  }
+  cs = linked_changes ([Change::NodeUp h].to_vec ()) "muninn" "over the mesh" (&held)
+  assert! \-> !cs.1
+  assert! \-> cs.0.iter ().any (\c -> matches!(c, Change::Gone(id) if *id == standin_id("muninn")))
+  assert! \-> cs.0.iter ().any (\c -> matches!(c, Change::NodeUp(n) if crate::model::state_of(n) == "online"))

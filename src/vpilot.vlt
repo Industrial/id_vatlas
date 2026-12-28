@@ -387,10 +387,19 @@ instance Driver VpilotSource
 @derive Clone
 pub data VpilotCommands
   pub socket String
+  -- Another host's daemon over the mesh (acts signed with its key) instead of the socket.
+  pub mesh   (Option crate::mesh::MeshTo)
 
 -- Send one request; a refusal is Refused, no answer is Offline.
 pub called : String -> String -> Effect () CommandError HNil
 called socket line = suspend $ move \-> answered_by (request (&socket) (&line))
+
+-- Send one request where the commands go: the socket, or over the mesh as
+-- an operator's act.
+pub called_by : &VpilotCommands -> String -> Effect () CommandError HNil
+called_by c line =
+  | c.mesh.clone () is Some m = crate::mesh::acted m line
+  | _                         = called (c.socket.clone ()) line
 
 answered_by : Result String String -> Effect () CommandError HNil
 answered_by reply =
@@ -401,32 +410,34 @@ answered_by reply =
 session_or : &str -> Result String CommandError
 session_or id = (session_in id).ok_or (CommandError::Refused "{id}: not a vpilot session")
 
-sent_to : String -> Result String CommandError -> (String -> String) -> Effect () CommandError HNil
-sent_to socket sid line =
-  | sid is Ok s  = called socket (line s)
+sent_to : VpilotCommands -> Result String CommandError -> (String -> String) -> Effect () CommandError HNil
+sent_to c sid line =
+  | sid is Ok s  = called_by (&c) (line s)
   | sid is Err e = fail e
 
 instance AtlasCommands VpilotCommands
   name : &Self -> String
-  name it = "vpilot".to_string ()
+  name it = ((it.mesh.as_ref ()).map (\m -> "{m.name} over the mesh")).unwrap_or ("vpilot".to_string ())
+  name_for : &Self -> String -> String
+  name_for it _id = it.name ()
   send_prompt : &Self -> String -> String -> Effect () CommandError HNil
-  send_prompt it session text = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> send_line (&s) (&text))
+  send_prompt it session text = sent_to (it.clone ()) (session_or (&session)) (move \s -> send_line (&s) (&text))
   answer_permission : &Self -> String -> Answer -> Effect () CommandError HNil
-  answer_permission it id answer = sent_to (it.socket.clone ()) (session_or (&id)) (move \s -> answer_for (&s) answer)
+  answer_permission it id answer = sent_to (it.clone ()) (session_or (&id)) (move \s -> answer_for (&s) answer)
   deny_because : &Self -> String -> String -> Effect () CommandError HNil
-  deny_because it id why = sent_to (it.socket.clone ()) (session_or (&id)) (move \s -> deny_line (&s) (&why))
+  deny_because it id why = sent_to (it.clone ()) (session_or (&id)) (move \s -> deny_line (&s) (&why))
   stop : &Self -> String -> Effect () CommandError HNil
-  stop it session = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> stop_line (&s))
+  stop it session = sent_to (it.clone ()) (session_or (&session)) (move \s -> stop_line (&s))
   interrupt : &Self -> String -> Effect () CommandError HNil
-  interrupt it session = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> interrupt_line (&s))
+  interrupt it session = sent_to (it.clone ()) (session_or (&session)) (move \s -> interrupt_line (&s))
   start : &Self -> String -> Effect () CommandError HNil
-  start it slot = started_in (it.socket.clone ()) slot
+  start it slot = started_in (it.clone ()) slot
   fork : &Self -> String -> Option String -> Effect () CommandError HNil
-  fork it session turn = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> fork_line (&s) (turn.clone ()))
+  fork it session turn = sent_to (it.clone ()) (session_or (&session)) (move \s -> fork_line (&s) (turn.clone ()))
   retry : &Self -> String -> String -> Effect () CommandError HNil
-  retry it session turn = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> retry_line (&s) (&turn))
+  retry it session turn = sent_to (it.clone ()) (session_or (&session)) (move \s -> retry_line (&s) (&turn))
   edit : &Self -> String -> String -> String -> Effect () CommandError HNil
-  edit it session turn text = sent_to (it.socket.clone ()) (session_or (&session)) (move \s -> edit_line (&s) (&turn) (&text))
+  edit it session turn text = sent_to (it.clone ()) (session_or (&session)) (move \s -> edit_line (&s) (&turn) (&text))
 
 -- What a running session's assistant is writing, from vpilot's `watch` on
 -- its socket: each element the latest partial text, "" once the turn's
@@ -523,10 +534,10 @@ answer_for s answer =
   | answer == Answer::AllowAlways = always_line s
   | _                             = answer_line s (answer == Answer::AllowOnce)
 
-started_in : String -> String -> Effect () CommandError HNil
-started_in socket slot =
+started_in : VpilotCommands -> String -> Effect () CommandError HNil
+started_in c slot =
   branch = "atlas/{now_ms ()}"
-  | slot_in (&slot) is Some n = called socket (start_line n (&branch))
+  | slot_in (&slot) is Some n = called_by (&c) (start_line n (&branch))
   | _                         = fail $ CommandError::Refused "{slot}: not a vpilot slot"
 
 @cfg test

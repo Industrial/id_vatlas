@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+M6, the fleet over the mesh: Atlas shows other hosts' vpilot daemons beside
+its own, live, and acts on them.
+
+- `--remote NAME=HOST[:PORT]` (repeatable; port 7818) adds another host's
+  vpilot 0.8 daemon over id_effect's mesh. `--mesh-dir DIR` and `--key FILE`
+  default to vpilot's own. The fleet file (`$XDG_CONFIG_HOME/atlas/fleet`,
+  or `--fleet FILE`) holds the same settings, one per line.
+- Every source's graph is merged into one picture, one host region per host.
+  Remote hosts look the same as local ones; only the region's subtitle says
+  where they live (*over the mesh · 100.64.0.7:7818*, or *here*).
+- Remotes are live through `Pilot.watch`, resumed after the last cursor. A
+  hello every 5 s notices a host that went away, and Atlas dials again every
+  2 s. Each host region and its status-bar entry say *online*,
+  *reconnecting* or *offline*, in the target UI's offline style. A host
+  never reached gets a stand-in region that says why.
+- Send, answer (allow, always, deny), interrupt, stop, fork, retry, edit and
+  start go to the daemon that owns the node. A remote one is an operator's
+  `Pilot.act`, signed with the key. A refusal shows in the status bar in the
+  daemon's words, e.g. *Stop on work · 2 refused: testb: the signature is not
+  by an operator's key*.
+- `--act ACTION --on ID [--text T]` performs one action through the same
+  sources and commands without a window, and prints what the status line
+  would say.
+- `--demo fleet` is two hosts, each its own source, merged. `--demo` alone
+  (or `--demo evening`) is the one-source demo as before.
+
+
 ## 0.7.0
 
 M7, the target UI (#32, docs/design/target-ui.md): Atlas looks like the

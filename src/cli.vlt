@@ -7,8 +7,10 @@ usage = """atlas: a graph browser for everything your coding agents do
 
 usage:
   atlas                              open the window on vpilot (its socket exists) or the demo
-  atlas --demo [fleet|target]        open the window on the scripted demo fleet (target: the design's morning)
+  atlas --remote NAME=HOST[:PORT]    and other hosts' vpilot over the mesh, merged into one picture (repeatable)
+  atlas --demo [evening|fleet|target]  the scripted demo (fleet: two hosts, one over the mesh; target: the design's morning)
   atlas --screenshot FILE [options]  render to a PNG without a window (same source as the window)
+  atlas --act ACTION --on ID [--text T]  one action through the same sources, then exit (the result on stdout)
   atlas --gpu                        the window on the GPU (wgpu); may hang some AMD/radv GPUs
   atlas --help
 
@@ -24,11 +26,27 @@ options:
   --graph ENDPOINT                   an id_effect_graph Graph service (default ws://127.0.0.1:7817/rpc/ws)
   --graph-token FILE                 its bearer token (default $XDG_RUNTIME_DIR/vpilot/graph.token)
   --vpilot SOCKET                    vpilot's local API (default $XDG_RUNTIME_DIR/vpilot/api.sock)
+  --remote NAME=HOST[:PORT]          another host's vpilot daemon over the mesh (vpilot 0.8 --mesh-listen; port 7818)
+  --mesh-dir DIR                     this node's certificate, the pinned peers and the cookie (default vpilot's: STATE/vpilot/mesh)
+  --key FILE                         the SSH key acts on other hosts are signed with (default vpilot's; an ssh-agent key works)
+  --fleet FILE                       the fleet file (default $XDG_CONFIG_HOME/atlas/fleet, when it exists)
+  --act ACTION                       allow, always, deny, send, interrupt, stop, start, fork, retry or edit
+  --on ID                            the node it acts on: a node id, vpilot's session id, or HOST/ID
+  --text T                           the prompt (send, edit) or the reason (deny)
 
 The window opens on the first source that is there: the Graph service when
 its token file exists (watched live, rewound with the graph's own as_of),
 else vpilot's socket (its sessions polled once a second), else the demo.
-Actions go to vpilot: send, answer, stop, start, fork, retry and edit."""
+With remotes (--remote, or the fleet file) it shows them beside it, one host
+region each, live over the mesh (Pilot.watch), saying whether each is online,
+reconnecting or offline. Actions go to the vpilot that owns the session:
+send, answer, stop, start, fork, retry and edit; on another host as an
+operator's act, signed with the key.
+
+The fleet file, one setting per line (# comments):
+  remote muninn 100.64.0.7:7818
+  mesh-dir DIR
+  key FILE"""
 
 @derive Debug Clone PartialEq
 pub data Options
@@ -50,11 +68,22 @@ pub data Options
   -- The jump palette open with a query, and nodes marked (screenshots).
   pub search     (Option String)
   pub mark       (Vec String)
-  -- The demo's scene: "fleet" (the default) or "target" (the target UI's
+  -- The demo's scene: "evening" (the default, one source), "fleet" (two hosts, two
+  -- sources merged: the fleet over the mesh, scripted) or "target" (the target UI's
   -- picture, docs/mockups/target).
   pub scene      String
   -- A drawer open in a screenshot: "lenses" or "history".
   pub drawer     (Option String)
+  -- Other hosts' daemons over the mesh (NAME, HOST[:PORT]), the mesh directory, the
+  -- key acts are signed with, the fleet file.
+  pub remotes    (Vec (String, String))
+  pub mesh_dir   (Option String)
+  pub key        (Option String)
+  pub fleet      (Option String)
+  -- One action (`--act`) on a node (`--on`), with its text (`--text`).
+  pub act        (Option String)
+  pub on         (Option String)
+  pub text       (Option String)
 
 @derive Debug Clone PartialEq
 pub data Command
@@ -78,8 +107,15 @@ defaults = Options {
   lens_name = None,
   search = None,
   mark = Vec::new (),
-  scene = "fleet".to_string (),
+  scene = "evening".to_string (),
   drawer = None,
+  remotes = Vec::new (),
+  mesh_dir = None,
+  key = None,
+  fleet = None,
+  act = None,
+  on = None,
+  text = None,
 }
 
 pub lens_named : &str -> Result Lens String
@@ -112,7 +148,7 @@ parse_args args =
 parsed : &[String] -> Options -> Result Options String
 parsed args o =
   | args.is_empty () = Ok o
-  | args[0] == "--demo" && args.len () > 1 && (args[1] == "fleet" || args[1] == "target") = parsed (&args[2..args.len ()]) (Options {
+  | args[0] == "--demo" && args.len () > 1 && (args[1] == "fleet" || args[1] == "target" || args[1] == "evening") = parsed (&args[2..args.len ()]) (Options {
     demo = true,
     scene = args[1].clone (),
     ...o
@@ -193,8 +229,115 @@ parsed args o =
       vpilot = Some v,
       ...o
     })
+    | flag == "--remote"     =
+      r = (crate::mesh::remote_named (&v))?
+      mut more = o.remotes.clone ()
+      more.push (r)
+      parsed rest (Options {
+        remotes = more,
+        ...o
+      })
+    | flag == "--mesh-dir"   = parsed rest (Options {
+      mesh_dir = Some v,
+      ...o
+    })
+    | flag == "--key"        = parsed rest (Options {
+      key = Some v,
+      ...o
+    })
+    | flag == "--fleet"      = parsed rest (Options {
+      fleet = Some v,
+      ...o
+    })
+    | flag == "--act" && (crate::app::action_named (&v)).is_some () = parsed rest (Options {
+      act = Some v,
+      ...o
+    })
+    | flag == "--act"        = Err "--act {v}: one of allow, always, deny, send, interrupt, stop, start, fork, retry, edit"
+    | flag == "--on"         = parsed rest (Options {
+      on = Some v,
+      ...o
+    })
+    | flag == "--text"       = parsed rest (Options {
+      text = Some v,
+      ...o
+    })
     | _                      = Err "{flag}: unknown option"
 
+
+-- The fleet file ($XDG_CONFIG_HOME/atlas/fleet): one setting per line,
+--   remote NAME HOST[:PORT]
+--   mesh-dir DIR
+--   key FILE
+-- blank lines and `#` comments skipped.
+@derive Debug Clone PartialEq Default
+pub data FleetFile
+  pub remotes  (Vec (String, String))
+  pub mesh_dir (Option String)
+  pub key      (Option String)
+
+pub fleet_in : &str -> Result FleetFile String
+fleet_in text = (((text.lines ()).enumerate ()).try_fold (FleetFile::default ()) (\acc p -> fleet_line acc (p.0 + 1) p.1))
+
+fleet_line : FleetFile -> usize -> &str -> Result FleetFile String
+fleet_line f n line =
+  words = (line.split_whitespace ()).collect () : Vec (&str)
+  | words.is_empty () || words[0].starts_with '#' = Ok f
+  | words[0] == "remote" && words.len () == 3 =
+    mut more = f.remotes.clone ()
+    more.push ((words[1].to_string (), words[2].to_string ()))
+    Ok FleetFile {
+      remotes = more,
+      ...f
+    }
+  | words[0] == "mesh-dir" && words.len () == 2 = Ok FleetFile {
+    mesh_dir = Some (words[1].to_string ()),
+    ...f
+  }
+  | words[0] == "key" && words.len () == 2 = Ok FleetFile {
+    key = Some (words[1].to_string ()),
+    ...f
+  }
+  | _ = Err "the fleet file, line {n}: \"{line.trim ()}\" is not remote NAME HOST[:PORT], mesh-dir DIR or key FILE"
+
+-- The remotes, mesh directory and key: the options', over the fleet file's
+-- (a remote named in both is the option's).
+pub fleet_settings : &Options -> &FleetFile -> (Vec (String, String), Option String, Option String)
+fleet_settings o file =
+  mine = ((file.remotes.iter ().filter (\r -> !o.remotes.iter ().any (\q -> q.0 == r.0))).cloned ()).collect () : Vec (String, String)
+  all = ((mine.into_iter ()).chain (o.remotes.iter ().cloned ())).collect () : Vec (String, String)
+  (all, (o.mesh_dir.clone ()).or (file.mesh_dir.clone ()), (o.key.clone ()).or (file.key.clone ()))
+
+test "the fleet file names remotes, the mesh directory and the key"
+  text = "# the fleet\nremote muninn 100.64.0.7:7818\n\nremote mimir mimir\nmesh-dir /m\nkey /k\n"
+  got = (fleet_in text).expect "a fleet file"
+  assert_eq! \-> got.remotes \-> [("muninn".to_string (), "100.64.0.7:7818".to_string ()), ("mimir".to_string (), "mimir".to_string ())].to_vec ()
+  assert_eq! \-> got.mesh_dir \-> Some ("/m".to_string ())
+  assert_eq! \-> got.key \-> Some ("/k".to_string ())
+  assert! \-> ((fleet_in "remote muninn").err ().unwrap_or_default ()).contains "line 1"
+  assert! \-> (fleet_in "frobnicate x").is_err ()
+
+test "--remote and the fleet file: the option wins for the same name"
+  o = ((parse_args (&args (&["--remote", "muninn=127.0.0.1:9", "--remote", "b=10.0.0.2:7818", "--key", "/kk"]))).ok ().and_then (\c -> run_options c)).expect "options"
+  assert_eq! \-> o.remotes.len () \-> 2
+  file = (fleet_in "remote muninn 100.64.0.7:7818\nremote mimir mimir\nkey /k\nmesh-dir /m").expect "file"
+  s = fleet_settings (&o) (&file)
+  assert_eq! \-> s.0 \-> [("mimir".to_string (), "mimir".to_string ()), ("muninn".to_string (), "127.0.0.1:9".to_string ()), ("b".to_string (), "10.0.0.2:7818".to_string ())].to_vec ()
+  assert_eq! \-> s.1 \-> Some ("/m".to_string ())
+  assert_eq! \-> s.2 \-> Some ("/kk".to_string ())
+  assert! \-> (parse_args (&args (&["--remote", "100.64.0.7:7818"]))).is_err ()
+
+test "--act takes an action, --on a node, --text its words"
+  got = parse_args (&args (&["--act", "send", "--on", "muninn/v1", "--text", "hello"]))
+  want = Options {
+    act = Some ("send".to_string ()),
+    on = Some ("muninn/v1".to_string ()),
+    text = Some ("hello".to_string ()),
+    ...defaults ()
+  }
+  assert_eq! \-> got \-> Ok (Command::Run want)
+  assert! \-> (parse_args (&args (&["--act", "explode", "--on", "x"]))).is_err ()
+  assert_eq! \-> (defaults ()).scene \-> "evening"
 @cfg test
 args : &[&str] -> Vec String
 args xs = (xs.iter ().map (\s -> s.to_string ())).collect ()
@@ -250,3 +393,9 @@ test "--demo takes a scene; --drawer opens one"
   }
   assert_eq! \-> got \-> Ok (Command::Run want)
   assert! \-> (parse_args (&args (&["--drawer", "nope"]))).is_err ()
+
+@cfg test
+run_options : Command -> Option Options
+run_options c =
+  | c is Command::Run o = Some o
+  | _                   = None

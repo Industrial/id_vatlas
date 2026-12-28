@@ -285,6 +285,7 @@ test "the target morning: one thing needs you, s2 waits on git push"
 pub scene_history : &str -> Vec Delta
 scene_history name =
   | name == "target" = target ()
+  | name == "fleet"  = crate::fleet::demo_fleet_log ()
   | _                = history ()
 
 pub scene_t0 : &str -> i64
@@ -296,3 +297,55 @@ pub scene_now : &str -> i64
 scene_now name =
   | name == "target" = target_now ()
   | _                = now ()
+
+-- `--demo fleet`: the same afternoon as two hosts, each its own source, as
+-- the fleet sees them: drakkar here, muninn over the mesh. muninn's part is
+-- what is about muninn (its host, slots and the STIG session); drakkar's the
+-- rest, but mimir.
+pub on_muninn : &Change -> bool
+on_muninn c =
+  | c is Change::NodeUp n = about_muninn (&n.id)
+  | c is Change::EdgeUp e = about_muninn (&e.id) || about_muninn (&e.from) || about_muninn (&e.to)
+  | c is Change::Gone id  = about_muninn id
+
+about_muninn : &str -> bool
+about_muninn id = id.contains "muninn" || id.contains "stig"
+
+about_mimir : &Change -> bool
+about_mimir c =
+  | c is Change::NodeUp n = n.id.contains "mimir"
+  | c is Change::EdgeUp e = e.id.contains "mimir"
+  | c is Change::Gone id  = id.contains "mimir"
+
+-- Whether a change is `host`'s part of the fleet.
+pub in_part : &str -> &Change -> bool
+in_part host c =
+  | host == "muninn" = on_muninn c
+  | _                = !on_muninn c && !about_mimir c
+
+-- A host as the fleet shows it: online, and where it lives.
+fleet_host : Change -> Change
+fleet_host c =
+  | &c is NodeUp h && h.id == "host:muninn" = n "host:muninn" Host "muninn" (&[("role", "laptop · over the mesh · 100.64.0.7:7818"), ("state", "online")]) h.since
+  | &c is NodeUp h && h.id == "host:drakkar" = n "host:drakkar" Host "drakkar" (&[("role", "desktop · 2 slots · here"), ("state", "online")]) h.since
+  | _ = c
+
+-- `host`'s part of the afternoon, numbered from 1.
+pub fleet_history : &str -> Vec Delta
+fleet_history host =
+  part = ((((history_changes ()).into_iter ()).filter (\p -> in_part host (&p.1))).map (\p -> (p.0, fleet_host p.1))).collect () : Vec (i64, Change)
+  numbered part 1
+
+-- `host`'s part of the live script.
+pub fleet_live : &str -> Vec (u64, i64, Change)
+fleet_live host = ((live ()).into_iter ().filter (\s -> in_part host (&s.2))).collect ()
+
+test "the fleet demo splits the afternoon in two hosts, mimir left out"
+  d = apply_all empty (&fleet_history "drakkar")
+  m = apply_all empty (&fleet_history "muninn")
+  assert! \-> d.nodes.contains_key ("agent:s2") && !d.nodes.contains_key ("agent:stig")
+  assert! \-> m.nodes.contains_key ("agent:stig") && m.nodes.contains_key ("slot:muninn/agent-2")
+  assert! \-> !d.nodes.contains_key ("host:mimir") && !m.nodes.contains_key ("host:mimir")
+  assert! \-> d.nodes.keys ().all (\k -> !m.nodes.contains_key (k.as_str ()))
+  assert_eq! \-> crate::model::node_prop (&m.nodes["host:muninn"]) "state" \-> Some ("online".to_string ())
+  assert_eq! \-> (fleet_live "muninn").len () + (fleet_live "drakkar").len () \-> live ().len ()

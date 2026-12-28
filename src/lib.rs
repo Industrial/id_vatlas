@@ -50,6 +50,8 @@ voltaic!(source);
 voltaic!(commands);
 voltaic!(vpilot);
 voltaic!(graph);
+voltaic!(mesh);
+voltaic!(fleet);
 voltaic!(query);
 voltaic!(chat);
 voltaic!(scene);

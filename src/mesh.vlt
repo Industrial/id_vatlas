@@ -1,0 +1,585 @@
+-- Other hosts' vpilot daemons as Atlas's sources and commands, over
+-- id_effect's process mesh as vpilot 0.8 serves it (`--mesh-listen`; its
+-- README, "The mesh"): the service `vpilot.HOST`, served by node
+-- `vpilot@HOST`, every payload a JSON string.
+--
+--   source    one node of Atlas's own (`atlas-PID@HOST`) dialled to the
+--             daemon: QUIC with mutual TLS (this node's certificate and the
+--             pinned peers in MESH_DIR, as vpilot keeps them), then the
+--             cluster cookie's handshake. `Pilot.hello` first (it waits for
+--             the service's name to reach this node), then the graph read
+--             once with `Pilot.query` (in windows, as the local graph is) at
+--             a position `Pilot.watch` gave, then `Pilot.watch` resumed after
+--             that cursor. Each change goes into the source's own log the way
+--             the local graph's do (`GraphSource`, its `received_change`). On
+--             any failure the link goes reconnecting or offline, and the
+--             source dials again 2 s later (`Effect::retry` +
+--             `Schedule::spaced`), resuming from the last cursor.
+--   as_of     `Pilot.query` at a valid time.
+--   commands  vpilot's request lines (the same as the local socket's), each
+--             sent as an operator's act through id_vpilot's own client
+--             (`mesh::remote_requested`: a node of its own, `Pilot.act`, the
+--             request signed by `ssh-keygen -Y sign -n vpilot` with the key,
+--             so an ssh-agent key works). A refusal comes back in the
+--             daemon's words.
+--
+-- Long texts (`blobs/HEX`) and partial text (`watch` on the socket) are not
+-- served over the mesh: a remote session's chat shows what the graph holds.
+
+import std::sync::{Arc, Mutex}
+import std::time::Duration
+
+import id_effect::{Effect, Exit, HNil, Never, Schedule, Stream, fail, from_async, succeed, suspend}
+import id_effect_graph::{AsOf, Query, Timestamp}
+import id_effect_tokio::TokioRuntime
+
+import crate::common::{CommandError, SourceError}
+import crate::graph::{GraphCommands, GraphSource, Stmt, everything, everything_from, graph_of_rows, graph_source, on_tokio, over_frame, received_change, stmt_of, stmts_of, tokio_runtime, went_live, went_wrong, whole_span}
+import crate::model::{Delta, Graph}
+import crate::source::{AtlasSource, Driver, subscribed}
+import crate::vpilot::VpilotCommands
+
+-- A remote daemon: what Atlas calls its host, its address (HOST[:PORT],
+-- vpilot's mesh port 7818 when none is given), the mesh directory (this
+-- node's certificate, the pinned peers, the cookie) and the SSH key acts are
+-- signed with.
+@derive Debug Clone PartialEq Eq
+pub data MeshTo
+  pub name String
+  pub at   String
+  pub dir  String
+  pub key  String
+
+-- id_vpilot's own client's remote.
+pub remote_of : &MeshTo -> id_vpilot::mesh::Remote
+remote_of m = id_vpilot::mesh::Remote {
+  at = m.at.clone (),
+  dir = m.dir.clone (),
+  key = m.key.clone (),
+}
+
+-- vpilot's defaults: the mesh directory STATE_DIR/mesh
+-- (`$XDG_STATE_HOME/vpilot/mesh`, else `~/.local/state/vpilot/mesh`), the key
+-- `~/.ssh/id_ed25519`.
+pub default_mesh_dir : String
+default_mesh_dir =
+  state = ((std::env::var "XDG_STATE_HOME").ok ()).or (((std::env::var "HOME").ok ()).map (\h -> "{h}/.local/state"))
+  "{state.unwrap_or_default ()}/vpilot/mesh"
+
+pub default_key : String
+default_key =
+  home = ((std::env::var "HOME").ok ()).unwrap_or_default ()
+  "{home}/.ssh/id_ed25519"
+
+-- `--remote NAME=HOST[:PORT]`, or a bare HOST (named as itself).
+pub remote_named : &str -> Result (String, String) String
+remote_named s =
+  | s.split_once '=' is Some (n, a) && !n.is_empty () && !a.is_empty () = Ok (n.to_string (), a.to_string ())
+  | !s.is_empty () && !s.contains '=' && !s.contains ':' = Ok (s.to_string (), s.to_string ())
+  | _ = Err "--remote {s}: NAME=HOST[:PORT] (or a bare HOST)"
+
+-- A remote daemon's source: a graph mirror (log, cursor, statements, link)
+-- fed over the mesh.
+@derive Clone
+pub data MeshSource
+  pub to     MeshTo
+  pub mirror GraphSource
+
+pub mesh_source : MeshTo -> MeshSource
+mesh_source to = MeshSource {
+  to = to.clone (),
+  mirror = GraphSource {
+    host = to.name.clone (),
+    place = "over the mesh · {to.at}",
+    ...graph_source ("mesh:{to.name}".to_string ()) (String::new ())
+  },
+}
+
+-- Its commands: vpilot's, addressed through the mirror's graph, sent over
+-- the mesh.
+pub mesh_commands : &MeshSource -> GraphCommands
+mesh_commands s = GraphCommands {
+  source = s.mirror.clone (),
+  vpilot = VpilotCommands {
+    socket = String::new (),
+    mesh = Some (s.to.clone ()),
+  },
+}
+
+-- A node of Atlas's own dialled to a remote daemon: its RPC layer, the
+-- session pump and transport (held while the connection is used), and the
+-- daemon's host as its node names it.
+@derive Clone
+pub data Dialled
+  pub rpc  id_effect_rpc::transport::mesh::MeshRpc
+  pub pump (Arc id_effect_node::SessionPump)
+  pub quic (Arc id_effect_node::transport::quic::QuicTransport)
+  pub host String
+
+-- Dial: this node's certificate, the pinned peers and the cookie from the
+-- mesh directory (as vpilot reads them), QUIC to the address, the cookie's
+-- handshake, the session pumped into the RPC layer.
+pub dialled_to : MeshTo -> Effect Dialled String HNil
+dialled_to m = rust
+  from_async(move || async move {
+      use id_effect_node::transport::Transport;
+      use id_effect_node::transport::quic::{QuicConfig, QuicTransport};
+      use id_effect_node::{BehaviorRegistry, Mesh, NodeId};
+      use id_effect_process::{NodeName, ProcessNode};
+      use id_effect_rpc::transport::mesh::MeshRpc;
+      let dir = m.dir.clone();
+      let path = format!("{dir}/cookie");
+      let bytes = std::fs::read(&path).map_err(|e| format!("the mesh's cookie {path}: {e}"))?;
+      let cookie = id_effect_node::Cookie::try_new(bytes.strip_suffix(b"\n").unwrap_or(&bytes).to_vec())
+          .map_err(|e| format!("the mesh's cookie {path}: {e}"))?;
+      let cert = id_vpilot::mesh::identity_in(&dir)?;
+      let peers = format!("{dir}/peers");
+      let text = std::fs::read_to_string(&peers).map_err(|e| format!("the mesh's peers {peers}: {e}"))?;
+      let pins = id_vpilot::mesh::pins_of(&text)?;
+      if pins.is_empty() {
+          return Err(format!("{peers} pins no peer: nothing would be trusted"));
+      }
+      let config = QuicConfig::from_certificate(&cert).map_err(|e| format!("this node's certificate: {e}"))?;
+      let config = pins.iter().fold(config, |c, p| {
+          let mut f = [0u8; 32];
+          f.copy_from_slice(p);
+          c.with_pinned_peer_cert_sha256(f)
+      });
+      let quic = Arc::new(QuicTransport::try_new(config).map_err(|e| format!("the mesh's QUIC: {e}"))?);
+      let mut registry = BehaviorRegistry::new();
+      MeshRpc::register_behavior(&mut registry);
+      let name = format!("atlas-{}@{}", std::process::id(), crate::vpilot::host_name());
+      let id = NodeId::fresh(&NodeName::new(name.as_str()));
+      let mesh = Mesh::new(id.clone(), ProcessNode::new(NodeName::new(id.name())), registry);
+      let rpc = MeshRpc::new(id.clone(), mesh).map_err(|e| format!("the mesh's RPC: {e}"))?;
+      let at = id_vpilot::mesh::dial_of(&m.at);
+      let addr = tokio::net::lookup_host(at.as_str()).await.ok().and_then(|mut a| a.next()).ok_or_else(|| format!("{at}: no such host"))?;
+      let conn = quic.connect(&addr.to_string()).await.map_err(|e| format!("dialling {at}: {e}"))?;
+      let session = id_effect_node::Session::initiate(conn, &id, &cookie).await.map_err(|e| format!("the mesh's handshake with {at}: {e}"))?;
+      let host = id_vpilot::mesh::host_of_node(session.peer().name())
+          .ok_or_else(|| format!("{at} is {}, not a vpilot daemon", session.peer().name()))?;
+      let pump = Arc::new(id_effect_node::SessionPump::start(rpc.clone(), session));
+      Ok(Dialled { rpc, pump, quic, host })
+  })
+
+-- The daemon's hello (queries are retried while the service's name has not
+-- reached this node yet).
+pub hello_of : Dialled -> Effect () String HNil
+hello_of d = rust
+  let host = d.host.clone();
+  d.rpc
+      .client(id_vpilot::mesh::service_of(&d.host))
+      .query::<String, String, HNil>("Pilot.hello", &String::new())
+      .map(|_| ())
+      .map_err(move |e| format!("Pilot.hello on {host}: {e}"))
+
+-- The statements of `everything` at `point` over `Pilot.query`, a window at
+-- a time as the local graph's (`crate::graph::rows_in`).
+pub mesh_rows_in : Dialled -> AsOf -> Option (i64, i64) -> Effect (Vec Stmt) String HNil
+mesh_rows_in d point span = rust
+  let q = match span {
+      None => everything(),
+      Some((lo, hi)) => everything_from(lo, hi),
+  };
+  let payload = match serde_json::to_string(&q.as_of(point)) {
+      Ok(p) => p,
+      Err(e) => return fail(format!("a query that is not JSON: {e}")),
+  };
+  let d2 = d.clone();
+  let host = d.host.clone();
+  d.rpc
+      .client(id_vpilot::mesh::service_of(&d.host))
+      .query::<String, String, HNil>("Pilot.query", &payload)
+      .map_err(move |e| format!("Pilot.query on {host}: {e}"))
+      .flat_map(|s: String| match serde_json::from_str::<id_effect_graph::Rows>(&s) {
+          Ok(rows) => succeed(rows.rows.iter().filter_map(stmt_of).collect::<Vec<Stmt>>()),
+          Err(e) => fail(format!("Pilot.query: an answer that is not Rows: {e}")),
+      })
+      .catch(move |msg: String| {
+          let (lo, hi) = span.unwrap_or(whole_span());
+          if !over_frame(&msg) || hi - lo < 2 {
+              return fail(msg);
+          }
+          let mid = lo + (hi - lo) / 2;
+          let d3 = d2.clone();
+          mesh_rows_in(d2, point, Some((lo, mid))).flat_map(move |mut a| {
+              mesh_rows_in(d3, point, Some((mid, hi))).map(move |b| {
+                  a.extend(b);
+                  a
+              })
+          })
+      })
+
+-- `Pilot.watch` of `q` resumed after `after`: the graph's changes, one at a
+-- time from the mesh stream (`Stream::unfold_effect`).
+pub mesh_watch : Dialled -> Query -> Option u64 -> Effect (Stream id_effect_graph::Change String HNil) String HNil
+mesh_watch d q after = rust
+  let payload = match serde_json::to_string(&q) {
+      Ok(p) => p,
+      Err(e) => return fail(format!("a query that is not JSON: {e}")),
+  };
+  let host = d.host.clone();
+  d.rpc
+      .client(id_vpilot::mesh::service_of(&d.host))
+      .subscribe::<String, String, HNil>("Pilot.watch", &payload, after.map(id_effect_rpc::wire::Cursor::events))
+      .map_err(move |e| format!("Pilot.watch on {host}: {e}"))
+      .map(|stream| {
+          let held = Arc::new(tokio::sync::Mutex::new(stream));
+          Stream::unfold_effect((), move |()| {
+              let held = held.clone();
+              from_async(move || async move {
+                  match held.lock().await.recv().await {
+                      None => Ok(None),
+                      Some(Err(e)) => Err(format!("Pilot.watch: {e}")),
+                      Some(Ok(s)) => serde_json::from_str::<id_effect_graph::Change>(&s)
+                          .map(|c| Some((c, ())))
+                          .map_err(|e| format!("Pilot.watch: a change that is not one: {e}")),
+                  }
+              })
+          })
+      })
+
+-- The graph log's position now: the cursor of the first change of a watch
+-- that matches nothing.
+pub mesh_position : Dialled -> Effect u64 String HNil
+mesh_position d = rust
+  use id_effect_graph::{kind, v};
+  let seen: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+  let out = seen.clone();
+  mesh_watch(d, Query::find([v("s")]).when(kind(v("s"), "atlas:nothing")), None)
+      .flat_map(move |changes| {
+          changes.take(1).run_for_each_effect(move |c| {
+              if let Ok(mut s) = out.lock() {
+                  *s = Some(c.cursor.0);
+              }
+              succeed::<(), String, HNil>(())
+          })
+      })
+      .flat_map(move |()| match seen.lock().ok().and_then(|s| *s) {
+          Some(c) => succeed(c),
+          None => fail("Pilot.watch ended before its first change".to_string()),
+      })
+
+-- Read the whole graph (in windows) into the mirror, as the answer at the
+-- position taken first.
+mesh_loaded : Dialled -> GraphSource -> Effect () String HNil
+mesh_loaded d s = rust
+  let d2 = d.clone();
+  mesh_position(d).flat_map(move |at| {
+      mesh_rows_in(d2, AsOf::now(), None).flat_map(move |rows| {
+          let old = s.stmts.lock().map(|g| g.clone()).unwrap_or_default();
+          let now: std::collections::BTreeSet<Stmt> = rows.iter().cloned().collect();
+          let gone: Vec<Stmt> = old.difference(&now).cloned().collect();
+          received_change(&s, at, rows, gone).map_err(|n: Never| match n {})
+      })
+  })
+
+-- Fails once the mesh session closes (looked at every second).
+pub pump_closed : Arc id_effect_node::SessionPump -> Effect () String HNil
+pump_closed pump = rust
+  let open = move || {
+      let p = pump.clone();
+      suspend(move || succeed::<bool, String, HNil>(p.is_open()))
+  };
+  let schedule = Schedule::spaced(Duration::from_secs(1)).while_input(|open: &bool| *open);
+  Effect::repeat(open, schedule).flat_map(|_| fail::<(), String, HNil>("the mesh connection closed".to_string()))
+
+
+-- `eff`, failed with `why` when it has not finished within `secs` seconds
+-- (`race` would wait for a success: a timeout is `timeout_fail`).
+pub within : Effect () String HNil -> u64 -> String -> Effect () String HNil
+within eff secs why = rust
+  eff.timeout_fail(Duration::from_secs(secs), move || why)
+
+-- Fails once the daemon stops answering: its hello every 5 s, each given
+-- 5 s (a host that went away is seen in seconds, not after QUIC's idle
+-- timeout).
+pub heartbeat : Dialled -> Effect () String HNil
+heartbeat d = rust
+  let host = d.host.clone();
+  let beat = move || {
+      let d = d.clone();
+      let host = host.clone();
+      id_effect::sleep::<String, HNil>(Duration::from_secs(5))
+          .flat_map(move |()| within(hello_of(d), 5, format!("{host} stopped answering (no hello in 5 s)")))
+  };
+  Effect::repeat(beat, Schedule::forever()).flat_map(|_| fail::<(), String, HNil>("the heartbeat ended".to_string()))
+-- One connection: dialled, hello, the graph read when there is no cursor,
+-- the link up, then the watch followed until it fails, ends or the session
+-- closes (a resume whose catch-up does not fit drops the cursor).
+mesh_followed : MeshSource -> Effect () String HNil
+mesh_followed s = rust
+  let m = s.mirror.clone();
+  let at = s.to.at.clone();
+  dialled_to(s.to.clone()).timeout_fail(Duration::from_secs(10), move || format!("dialling {at}: no answer in 10 s")).flat_map(move |d| {
+      let d2 = d.clone();
+      let pump = d.pump.clone();
+      let beating = d.clone();
+      hello_of(d.clone())
+          .flat_map(move |()| match m.cursor.lock().ok().and_then(|c| *c) {
+              Some(_) => succeed::<(), String, HNil>(()).flat_map(move |()| went_live(&m).map(move |()| m)),
+              None => {
+                  let m2 = m.clone();
+                  mesh_loaded(d2.clone(), m.clone()).flat_map(move |()| went_live(&m2).map(move |()| m2))
+              }
+          })
+          .flat_map(move |m: GraphSource| {
+              let after = m.cursor.lock().ok().and_then(|c| *c);
+              let (m3, m4) = (m.clone(), m.clone());
+              mesh_watch(d, everything(), after)
+                  .flat_map(move |changes| {
+                      changes.run_for_each_effect(move |c| {
+                          received_change(&m3, c.cursor.0, stmts_of(&c.added), stmts_of(&c.removed)).map_err(|n: Never| match n {})
+                      })
+                  })
+                  .flat_map(|()| fail::<(), String, HNil>("Pilot.watch ended".to_string()))
+                  .map_err(move |msg: String| {
+                      if over_frame(&msg) {
+                          if let Ok(mut c) = m4.cursor.lock() {
+                              *c = None;
+                          }
+                      }
+                      msg
+                  })
+                  .race_first(pump_closed(pump).race_first(heartbeat(beating)))
+          })
+  })
+
+-- Follow for as long as the window is open: dial again two seconds after
+-- any failure (the link's too), resuming from the last cursor.
+pub mesh_following : MeshSource -> Effect () Never HNil
+mesh_following s = rust
+  Effect::retry(move || went_wrong(s.mirror.clone(), on_tokio(mesh_followed(s.clone()))), Schedule::spaced(Duration::from_secs(2)))
+      .catch(|_| succeed::<(), Never, HNil>(()))
+
+-- The remote graph at valid time `t`.
+pub mesh_graph_at : MeshSource -> i64 -> Effect Graph SourceError HNil
+mesh_graph_at s t = rust
+  let rows: Arc<Mutex<Vec<Stmt>>> = Arc::new(Mutex::new(Vec::new()));
+  let out = rows.clone();
+  on_tokio(dialled_to(s.to.clone()).flat_map(move |d| {
+      let d2 = d.clone();
+      hello_of(d).flat_map(move |()| {
+          mesh_rows_in(d2, AsOf::valid_at(Timestamp(t)), None).map(move |answer| {
+              if let Ok(mut r) = out.lock() {
+                  *r = answer;
+              }
+          })
+      })
+  }))
+  .map(move |()| graph_of_rows(&rows.lock().map(|r| r.clone()).unwrap_or_default(), t))
+  .map_err(SourceError::Unreachable)
+
+instance AtlasSource MeshSource
+  name : &Self -> String
+  name it = "mesh {it.to.name} {it.to.at}"
+  subscribe : &Self -> String -> Stream (Vec Delta) SourceError HNil
+  subscribe it _query = subscribed (&it.mirror.store)
+  as_of : &Self -> i64 -> Effect Graph SourceError HNil
+  as_of it t = mesh_graph_at (it.clone ()) t
+  blob : &Self -> String -> Effect String SourceError HNil
+  blob it hex = fail $ SourceError::Unreachable "{it.to.name}: long texts are not served over the mesh ({hex})"
+  partials : &Self -> String -> Stream String SourceError HNil
+  partials it _id = Stream::from_vec (Vec::new ())
+
+instance Driver MeshSource
+  drive : &Self -> Effect () Never HNil
+  drive it = mesh_following $ it.clone ()
+
+-- An act's answer: the daemon's refusal in its words, named by the host.
+pub act_answer : &str -> &[serde_json::Value] -> Result () CommandError
+act_answer name answers =
+  first = answers.first ()
+  refused = first.is_some_and (\v -> v.get "ok" == Some (&serde_json::Value::Bool false))
+  why = ((first.and_then (\v -> v.get "error")).and_then (\e -> e.as_str ())).unwrap_or ("refused")
+  | refused = Err $ CommandError::Refused "{name}: {why}"
+  | _       = Ok ()
+
+-- A request line to the remote daemon, as an operator's act (id_vpilot's
+-- client: its own node, the line signed with the key by ssh-keygen). A
+-- refusal is Refused (also a key that cannot sign); no connection is Offline.
+pub acted : MeshTo -> String -> Effect () CommandError HNil
+acted m line = rust
+  from_async(move || async move {
+      let handle = tokio_runtime().handle();
+      handle
+          .spawn(async move {
+              let req = id_vpilot::api::parse_request(&line).map_err(CommandError::Refused)?;
+              let run = TokioRuntime::from_handle(tokio::runtime::Handle::current());
+              match run.run(id_vpilot::mesh::remote_requested(remote_of(&m), req)).await {
+                  Exit::Success(answers) => act_answer(&m.name, &answers),
+                  Exit::Failure(id_effect::Cause::Fail(id_vpilot::common::VpilotError::Usage(e))) => Err(CommandError::Refused(format!("{}: {e}", m.name))),
+                  Exit::Failure(id_effect::Cause::Fail(e)) => Err(CommandError::Offline(format!("{}: {e}", m.name))),
+                  Exit::Failure(cause) => Err(CommandError::Offline(format!("{}: {cause:?}", m.name))),
+              }
+          })
+          .await
+          .map_err(|e| CommandError::Offline(format!("{e}")))?
+  })
+
+@cfg test
+a_remote : MeshTo
+a_remote = MeshTo {
+  name = "muninn".to_string (),
+  at = "127.0.0.1:9".to_string (),
+  dir = "/nowhere".to_string (),
+  key = "/nowhere/key".to_string (),
+}
+
+test "a remote is NAME=HOST[:PORT] or a bare host"
+  assert_eq! \-> remote_named "muninn=100.64.0.7:7818" \-> Ok (("muninn".to_string (), "100.64.0.7:7818".to_string ()))
+  assert_eq! \-> remote_named "muninn" \-> Ok (("muninn".to_string (), "muninn".to_string ()))
+  assert! \-> (remote_named "100.64.0.7:7818").is_err ()
+  assert! \-> (remote_named "=x").is_err ()
+  assert! \-> (remote_named "").is_err ()
+
+test "a remote's source mirrors a graph that says where it lives"
+  s = mesh_source (a_remote ())
+  assert_eq! \-> s.mirror.host \-> "muninn"
+  assert_eq! \-> s.mirror.place \-> "over the mesh · 127.0.0.1:9"
+  assert_eq! \-> remote_of (&s.to) \-> id_vpilot::mesh::Remote { at = "127.0.0.1:9".to_string (), dir = "/nowhere".to_string (), key = "/nowhere/key".to_string () }
+  c = mesh_commands (&s)
+  assert_eq! \-> c.vpilot.mesh \-> Some (a_remote ())
+
+test "an act's refusal is the daemon's words, named by its host"
+  refused = [serde_json::json!({"ok": false, "error": "the act's time is too far from this host's clock"})].to_vec ()
+  assert_eq! \-> (act_answer "muninn" (&refused)).map_err (\e -> e.to_string ()) \-> Err ("refused: muninn: the act's time is too far from this host's clock".to_string ())
+  ok = [serde_json::json!({"ok": true})].to_vec ()
+  assert! \-> (act_answer "muninn" (&ok)).is_ok ()
+
+test "a remote with no mesh directory is unreachable, in words"
+  exit = (on_tokio ((dialled_to (a_remote ())).map (\_d -> ()))).block_on ()
+  why = format! \-> "{:?}" \-> exit.into_result ().err ()
+  assert! \-> why.contains "the mesh's cookie /nowhere/cookie"
+
+test "a mesh source with no mesh directory fails as unreachable"
+  s = mesh_source (a_remote ())
+  exit = (s.as_of 0).block_on ()
+  assert! \-> matches!(exit.into_result (), Err(id_effect::Cause::Fail(SourceError::Unreachable(_))))
+
+test "an act to a remote without a mesh directory never reaches it"
+  exit = (acted (a_remote ()) (crate::vpilot::stop_line "v1")).block_on ()
+  assert! \-> (exit.into_result ()).is_err ()
+
+-- A vpilot 0.8 daemon's mesh on loopback (its real `mesh::opened` and
+-- `served`, a file graph in a temp directory), as host `testb`, and Atlas's
+-- mesh source following it: the first read, then a session added after the
+-- watch began. Returned: the session labels seen first, the link then, the
+-- labels after the addition, an unpinned Atlas node's link, and the link once
+-- the daemon is gone (its heartbeat unanswered, within 20 s).
+@cfg test
+followed_over_mesh : (Vec String, String, Vec String, String, String)
+followed_over_mesh = rust
+  use id_effect_graph::TxDraft;
+  async fn run<A: Send + 'static, E: std::fmt::Debug + Send + 'static>(eff: Effect<A, E>) -> Result<A, String> {
+      match TokioRuntime::current().expect("tokio").run(eff).await {
+          Exit::Success(a) => Ok(a),
+          Exit::Failure(cause) => Err(format!("{cause:?}")),
+      }
+  }
+  let root = std::env::temp_dir().join(format!("atlas-mesh-{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&root);
+  let dir = |name: &str| root.join(name).to_string_lossy().to_string();
+  let (a, b, e) = (dir("daemon"), dir("atlas"), dir("stranger"));
+  for d in [&a, &b, &e] {
+      std::fs::create_dir_all(d).expect("dir");
+      std::fs::write(format!("{d}/cookie"), "a-test-cookie-of-thirty-two-bytes-or-more").expect("cookie");
+  }
+  let print = |d: &str| id_vpilot::mesh::hex_of(&id_vpilot::mesh::identity_in(d).expect("identity").cert_sha256());
+  let pins = format!("{} daemon\n{} atlas\n", print(&a), print(&b));
+  let _ = print(&e);
+  for d in [&a, &b, &e] {
+      std::fs::write(format!("{d}/peers"), &pins).expect("peers");
+  }
+  let session = |id: &'static str| {
+      let mut t = TxDraft::new(id_vpilot::store::SPACE).source("vpilot");
+      let h = t.entity("Host");
+      t.assert(h, "name", "testb");
+      let s = t.entity("Session");
+      t.assert(s, "id", id);
+      t.assert(s, "dir", "/w/thing");
+      t.assert(s, "backend", "host");
+      t.assert(s, "part_of", h);
+      t
+  };
+  // The daemon on a runtime of its own: shut down, every task of its mesh
+  // goes, as when the process dies.
+  let daemon_rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime");
+  let (addr, store) = daemon_rt
+      .block_on(async {
+          let mut o = id_vpilot::cli::defaults(Some(dir("run")), Some(dir("state")), Some(dir("home")));
+          o.host = "testb".to_string();
+          o.graph = Some(dir("graph"));
+          o.graph_listen = "off".to_string();
+          o.mesh_listen = "127.0.0.1:0".to_string();
+          o.mesh_dir = Some(a.clone());
+          let graph = run(id_vpilot::store::opened(o.clone())).await?.expect("a graph");
+          let mesh = run(id_vpilot::mesh::opened(o.clone())).await?.expect("a mesh");
+          let addr = mesh.listener.local_addr();
+          let d = id_vpilot::app::daemon_for(o.clone(), "/bin/vpilot".to_string(), None);
+          let store = graph.facts.graph.clone();
+          run(store.transact(session("v1-1"))).await?;
+          tokio::spawn(TokioRuntime::current().expect("tokio").run(id_vpilot::mesh::served(d, Some(mesh), Some(graph))));
+          Ok::<_, String>((addr, store))
+      })
+      .expect("the daemon");
+  let handle = tokio_runtime().handle().clone();
+  let got = handle.block_on(async {
+      let to = MeshTo { name: "testb".to_string(), at: addr.clone(), dir: b.clone(), key: String::new() };
+      let src = mesh_source(to.clone());
+      tokio::spawn(TokioRuntime::current().expect("tokio").run(mesh_following(src.clone())));
+      let labels = |s: &MeshSource| -> Vec<String> {
+          let g = crate::model::apply_all(crate::model::empty(), &crate::source::log_of(&s.mirror.store));
+          let mut l: Vec<String> = g.nodes.values().filter(|n| n.kind == crate::model::Kind::Agent).map(|n| n.label.clone()).collect();
+          l.sort();
+          l
+      };
+      let mut first = Vec::new();
+      for _ in 0..100 {
+          first = labels(&src);
+          if !first.is_empty() && crate::graph::link_of(&src.mirror).state == "online" {
+              break;
+          }
+          tokio::time::sleep(Duration::from_millis(100)).await;
+      }
+      let link = crate::graph::link_of(&src.mirror).state;
+      run(store.transact(session("v1-2"))).await?;
+      let mut after = Vec::new();
+      for _ in 0..100 {
+          after = labels(&src);
+          if after.len() > 1 {
+              break;
+          }
+          tokio::time::sleep(Duration::from_millis(100)).await;
+      }
+      let stranger = mesh_source(MeshTo { dir: e.clone(), ..to });
+      tokio::spawn(TokioRuntime::current().expect("tokio").run(mesh_following(stranger.clone())));
+      let mut refused = String::new();
+      for _ in 0..100 {
+          refused = crate::graph::link_of(&stranger.mirror).state;
+          if !refused.is_empty() {
+              break;
+          }
+          tokio::time::sleep(Duration::from_millis(100)).await;
+      }
+      daemon_rt.shutdown_background();
+      let mut gone = String::new();
+      for _ in 0..200 {
+          gone = crate::graph::link_of(&src.mirror).state;
+          if gone != "online" {
+              break;
+          }
+          tokio::time::sleep(Duration::from_millis(100)).await;
+      }
+      Ok::<_, String>((first, link, after, refused, gone))
+  });
+  let _ = std::fs::remove_dir_all(&root);
+  got.expect("over the mesh")
+
+test "a vpilot daemon's graph over the mesh: read, watched live, an unpinned node offline, a gone daemon noticed"
+  (first, link, after, refused, gone) = followed_over_mesh ()
+  assert_eq! \-> first \-> ["thing · 1".to_string ()].to_vec ()
+  assert_eq! \-> link \-> "online"
+  assert_eq! \-> after \-> ["thing · 1".to_string (), "thing · 2".to_string ()].to_vec ()
+  assert_eq! \-> refused \-> "offline"
+  assert_eq! \-> gone \-> "reconnecting"

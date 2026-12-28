@@ -327,12 +327,13 @@ region_marks out g l id b c d =
     nx = s.0 + 14.0 * z + 24.0 * size / 13.0
     text_at out nx hy size name_col (&label) 600 (s.2 - 40.0)
     sx = nx + tw (&label) size 600 + 8.0 * size / 13.0
+    word = host_word n off
     right =
-      | !off && n.is_some_and (\n -> state_of n == "online") = tw "online" (size * 0.885) 600 + 26.0 * z
+      | !word.is_empty () = tw (&word) (size * 0.885) 600 + 26.0 * z
       | _ = 0.0
     sub_w = s.0 + s.2 - sx - right - 10.0
     region_sub out (&sub) sx hy (size * 0.96) sub_w
-    region_online out (right > 0.0) (s.0 + s.2 - 14.0 * z) hy (size * 0.885) z
+    region_online out (&word) (s.0 + s.2 - 14.0 * z) hy (size * 0.885) z
     region_why out (off && d >= Glance) n s z
   ()
 
@@ -342,12 +343,25 @@ region_sub out sub x y size width =
     text_at out x y size (mute ()) sub 400 width
   ()
 
--- A reachable host's "online", at the header's right.
-region_online : &mut Vec Mark -> bool -> f64 -> f64 -> f64 -> f64 -> ()
-region_online out on right y size z =
-  | on && size >= 9.0 =
-    out.push (Text right y size (green ()) ("online".to_string ()) 600 Align::End)
-    out.push (Figure Shape::Disc (right - tw "online" size 600 - 9.0 * z) y (3.5 * z) (green ()) (green ()) 0.0)
+-- What a host's header says at its right: "online" (green), or, while its
+-- source is being reached, "connecting" or "reconnecting" (amber); nothing
+-- for an offline one (its outline is dashed and says why).
+pub host_word : Option (&Node) -> bool -> String
+host_word n off =
+  st = (n.map (\n -> state_of n)).unwrap_or_default ()
+  | off = String::new ()
+  | st == "online" || st == "reconnecting" || st == "connecting" = st
+  | _ = String::new ()
+
+-- A host's word at the header's right, with its dot.
+region_online : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> ()
+region_online out word right y size z =
+  colour =
+    | word == "online" = green ()
+    | _                = amber ()
+  | !word.is_empty () && size >= 9.0 =
+    out.push (Text right y size colour (word.to_string ()) 600 Align::End)
+    out.push (Figure Shape::Disc (right - tw word size 600 - 9.0 * z) y (3.5 * z) colour colour 0.0)
   ()
 
 -- Why an offline host has nothing in it.

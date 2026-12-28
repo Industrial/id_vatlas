@@ -1,0 +1,355 @@
+-- The fleet: several sources (this host's vpilot, other hosts' over the
+-- mesh, or the demo's scripted ones) merged into one picture, and every
+-- command routed to the source that owns its node.
+--
+-- Each member keeps its own log; the fleet subscribes to each and appends
+-- what it says to the fleet's own log (a `Scripted` store, which answers the
+-- window's subscription). A node or edge belongs to the member that first
+-- asserted it: vpilot 0.8's ids are writer-scoped (`vpilot.HOST@hlc#n`), so
+-- two daemons never clash, and if two members did name the same id the first
+-- keeps it (the other's facts about it, retractions too, are left out). A
+-- host's sessions are `part_of` its Host, so every member is one host region.
+--
+-- A command goes to the member that owns the node it is on (`owners`); its
+-- refusals come back from there.
+
+import std::collections::BTreeMap
+import std::sync::{Arc, Mutex}
+
+import id_effect::{Effect, HNil, Never, Stream, fail, succeed}
+
+import crate::commands::{Answer, AtlasCommands, CommandsTool}
+import crate::common::{CommandError, SourceError}
+import crate::model::{Change, Delta, Graph, Kind, apply_all, empty, node_prop}
+import crate::source::{AtlasSource, Driver, DriverTool, Scripted, SourceTool, append_timed, log_of, scripted_with, subscribed}
+
+-- One source of the fleet: what Atlas calls it, its source and commands,
+-- and what it needs running.
+@derive Clone
+pub data Member
+  pub name     String
+  pub source   SourceTool
+  pub commands CommandsTool
+  pub driver   (Option DriverTool)
+
+@derive Clone
+pub data Fleet
+  pub members (Vec Member)
+  pub store   Scripted
+  pub owners  (Arc (Mutex (BTreeMap String usize)))
+
+pub fleet_of : Vec Member -> Fleet
+fleet_of members = Fleet {
+  members,
+  store = scripted_with $ Vec::new (),
+  owners = Arc::new $ Mutex::new $ BTreeMap::new (),
+}
+
+-- The id a change is about.
+pub change_id : &Change -> String
+change_id c =
+  | c is Change::NodeUp n = n.id.clone ()
+  | c is Change::EdgeUp e = e.id.clone ()
+  | c is Change::Gone id  = id.clone ()
+
+-- Member `i`'s deltas against who owns what: what the fleet's log takes (at
+-- their valid times), and the owners after.
+pub merged : BTreeMap String usize -> usize -> &[Delta] -> (BTreeMap String usize, Vec (i64, Change))
+merged owners i ds = ds.iter ().fold ((owners, Vec::new ())) (\acc d -> merged_one acc i d)
+
+merged_one : (BTreeMap String usize, Vec (i64, Change)) -> usize -> &Delta -> (BTreeMap String usize, Vec (i64, Change))
+merged_one acc i d =
+  mut owners = acc.0
+  mut out = acc.1
+  id = change_id (&d.change)
+  owner = (owners.get (&id)).copied ()
+  gone = matches!(d.change, Change::Gone(_))
+  | gone && owner == Some i =
+    _ = owners.remove (&id)
+    out.push ((d.at, d.change.clone ()))
+    (owners, out)
+  | !gone && (owner.is_none () || owner == Some i) =
+    _ = owners.insert id i
+    out.push ((d.at, d.change.clone ()))
+    (owners, out)
+  | _ = (owners, out)
+
+-- The member that owns `id`.
+pub owner_of : &Fleet -> &str -> Option usize
+owner_of f id = ((f.owners.lock ()).ok ()).and_then (\o -> (o.get (id)).copied ())
+
+-- Member `i`'s batch into the fleet's log.
+owned : &Fleet -> usize -> &[Delta] -> Vec (i64, Change)
+owned f i ds = rust
+  let Ok(mut held) = f.owners.lock() else {
+      return Vec::new();
+  };
+  let (next, out) = merged(std::mem::take(&mut *held), i, ds);
+  *held = next;
+  out
+
+took_in : Fleet -> usize -> Vec Delta -> Effect () Never HNil
+took_in f i batch =
+  out = owned (&f) i (&batch)
+  | out.is_empty () = succeed (())
+  | _               = append_timed (&f.store) out
+
+-- Member `i`'s log, followed into the fleet's for as long as it runs.
+pub forwarded : Fleet -> usize -> Effect () Never HNil
+forwarded f i = rust
+  let stream = f.members[i].source.0.subscribe(String::new());
+  stream
+      .run_for_each_effect(move |batch| took_in(f.clone(), i, batch).widen())
+      .catch(|_e: SourceError| succeed::<(), Never, HNil>(()))
+
+-- Every member's driver and its forwarding, side by side.
+pub driven : Fleet -> Effect () Never HNil
+driven f = rust
+  let mut all: Vec<Effect<(), Never, HNil>> = Vec::new();
+  for (i, m) in f.members.iter().enumerate() {
+      if let Some(d) = &m.driver {
+          all.push(d.0.drive());
+      }
+      all.push(forwarded(f.clone(), i));
+  }
+  id_effect::all(all, id_effect::Concurrency::Unbounded).map(|_| ())
+
+-- Two graphs as one: what the first has, then what only the second has.
+pub united : Graph -> &Graph -> Graph
+united a b =
+  mut g = a
+  more_n = ((b.nodes.iter ().filter (\kv -> !g.nodes.contains_key (kv.0.as_str ()))).map (\kv -> (kv.0.clone (), kv.1.clone ()))).collect () : Vec (String, crate::model::Node)
+  more_e = ((b.edges.iter ().filter (\kv -> !g.edges.contains_key (kv.0.as_str ()))).map (\kv -> (kv.0.clone (), kv.1.clone ()))).collect () : Vec (String, crate::model::Edge)
+  g.nodes.extend more_n
+  g.edges.extend more_e
+  g.at := g.at.max b.at
+  g.cursor := g.cursor.max b.cursor
+  g
+
+-- The fleet now (its own log).
+pub fleet_now : &Fleet -> Graph
+fleet_now f = apply_all empty (&log_of (&f.store))
+
+-- The member whose session vpilot calls `id`.
+member_of_session : &Fleet -> &str -> Option usize
+member_of_session f id =
+  g = fleet_now f
+  n = g.nodes.values ().find (\n -> n.kind == Kind::Agent && node_prop n "id" == Some (id.to_string ()))
+  n.and_then (\n -> owner_of f (&n.id))
+
+instance AtlasSource Fleet
+  name : &Self -> String
+  name it = "the fleet: {member_names (&it.members)}"
+  subscribe : &Self -> String -> Stream (Vec Delta) SourceError HNil
+  subscribe it _query = subscribed (&it.store)
+  as_of : &Self -> i64 -> Effect Graph SourceError HNil
+  as_of it t = graphs_at (it.members.clone ()) t
+  blob : &Self -> String -> Effect String SourceError HNil
+  blob it hex = blob_from (it.members.clone ()) hex
+  partials : &Self -> String -> Stream String SourceError HNil
+  partials it id = partials_from it id
+
+-- Every member's graph at `t`, one after the other, as one; a member that
+-- cannot answer adds nothing.
+graphs_at : Vec Member -> i64 -> Effect Graph SourceError HNil
+graphs_at ms t = rust
+  ms.into_iter().fold(succeed::<Graph, SourceError, HNil>(empty()), move |acc, m| {
+      acc.flat_map(move |g| m.source.0.as_of(t).catch(|_e: SourceError| succeed(empty())).map(move |h| united(g, &h)))
+  })
+
+-- A long text from the first member that has it.
+blob_from : Vec Member -> String -> Effect String SourceError HNil
+blob_from ms hex = rust
+  let none = fail::<String, SourceError, HNil>(SourceError::Unreachable(format!("no source has the text {hex}")));
+  ms.into_iter().fold(none, move |acc, m| {
+      let h = hex.clone();
+      acc.catch(move |_e: SourceError| m.source.0.blob(h))
+  })
+
+partials_from : &Fleet -> String -> Stream String SourceError HNil
+partials_from f id =
+  | member_of_session f (&id) is Some i = f.members[i].source.0.partials id
+  | _                                   = Stream::from_vec (Vec::new ())
+
+instance Driver Fleet
+  drive : &Self -> Effect () Never HNil
+  drive it = driven $ it.clone ()
+
+-- The fleet's commands: each to the member that owns its node.
+@derive Clone
+pub data FleetCommands
+  pub fleet Fleet
+
+-- The commands of the member that owns `id`.
+pub routed : &Fleet -> &str -> Result (String, CommandsTool) CommandError
+routed f id =
+  | owner_of f id is Some i = Ok (f.members[i].name.clone (), f.members[i].commands.clone ())
+  | _                       = Err $ CommandError::Refused "{id}: no host in the fleet has it"
+
+member_names : &[Member] -> String
+member_names ms = ((ms.iter ().map (\m -> m.name.clone ())).collect () : Vec String).join ", "
+
+named_for : Result (String, CommandsTool) CommandError -> String -> String
+named_for r id =
+  | r is Ok (_, c) = c.0.name_for id
+  | _              = "the fleet".to_string ()
+
+via : Result (String, CommandsTool) CommandError -> (CommandsTool -> Effect () CommandError HNil) -> Effect () CommandError HNil
+via r go =
+  | r is Ok (_, c) = go c
+  | r is Err e     = fail e
+
+instance AtlasCommands FleetCommands
+  name : &Self -> String
+  name it = "the fleet".to_string ()
+  name_for : &Self -> String -> String
+  name_for it id = named_for (routed (&it.fleet) (&id)) id
+  send_prompt : &Self -> String -> String -> Effect () CommandError HNil
+  send_prompt it session text = via (routed (&it.fleet) (&session)) (move \c -> c.0.send_prompt (session.clone ()) (text.clone ()))
+  answer_permission : &Self -> String -> Answer -> Effect () CommandError HNil
+  answer_permission it id answer = via (routed (&it.fleet) (&id)) (move \c -> c.0.answer_permission (id.clone ()) answer)
+  deny_because : &Self -> String -> String -> Effect () CommandError HNil
+  deny_because it id why = via (routed (&it.fleet) (&id)) (move \c -> c.0.deny_because (id.clone ()) (why.clone ()))
+  stop : &Self -> String -> Effect () CommandError HNil
+  stop it session = via (routed (&it.fleet) (&session)) (move \c -> c.0.stop (session.clone ()))
+  interrupt : &Self -> String -> Effect () CommandError HNil
+  interrupt it session = via (routed (&it.fleet) (&session)) (move \c -> c.0.interrupt (session.clone ()))
+  start : &Self -> String -> Effect () CommandError HNil
+  start it slot = via (routed (&it.fleet) (&slot)) (move \c -> c.0.start (slot.clone ()))
+  fork : &Self -> String -> Option String -> Effect () CommandError HNil
+  fork it session turn = via (routed (&it.fleet) (&session)) (move \c -> c.0.fork (session.clone ()) (turn.clone ()))
+  retry : &Self -> String -> String -> Effect () CommandError HNil
+  retry it session turn = via (routed (&it.fleet) (&session)) (move \c -> c.0.retry (session.clone ()) (turn.clone ()))
+  edit : &Self -> String -> String -> String -> Effect () CommandError HNil
+  edit it session turn text = via (routed (&it.fleet) (&session)) (move \c -> c.0.edit (session.clone ()) (turn.clone ()) (text.clone ()))
+
+-- The demo's two hosts as a fleet: drakkar here and muninn "over the mesh",
+-- each its own scripted source and scripted vpilot, playing its part of the
+-- live script.
+pub demo_parts : Vec Scripted
+demo_parts = ((demo_hosts ().iter ()).map (\h -> scripted_with (crate::demo::fleet_history h))).collect ()
+
+pub demo_hosts : Vec (&'static str)
+demo_hosts = ["drakkar", "muninn"].to_vec ()
+
+pub demo_fleet_with : Vec Scripted -> Fleet
+demo_fleet_with parts = fleet_of $ ((demo_hosts ().iter ().zip (parts.iter ())).map (\p -> demo_member p.0 p.1)).collect ()
+
+pub demo_fleet : Fleet
+demo_fleet = demo_fleet_with (demo_parts ())
+
+demo_member : &str -> &Scripted -> Member
+demo_member host src = Member {
+  name = host.to_string (),
+  source = SourceTool $ Arc::new $ src.clone (),
+  commands = CommandsTool $ Arc::new $ crate::commands::ScriptedCommands {
+    source = src.clone (),
+  },
+  driver = Some $ DriverTool $ Arc::new $ crate::source::Part {
+    host = host.to_string (),
+    source = src.clone (),
+  },
+}
+
+-- The demo fleet's log, merged as the fleet merges it (for a screenshot,
+-- with nothing running).
+pub demo_fleet_log : Vec Delta
+demo_fleet_log =
+  r0 = merged (BTreeMap::new ()) 0 (&crate::demo::fleet_history "drakkar")
+  r1 = merged r0.0 1 (&crate::demo::fleet_history "muninn")
+  mut all = ((r0.1.into_iter ()).chain r1.1).collect () : Vec (i64, Change)
+  all.sort_by_key (\p -> p.0)
+  crate::demo::numbered all 1
+
+-- What the members' logs hold now, into the fleet's (once: their first batch).
+@cfg test
+forwarded_once : Fleet -> usize -> ()
+forwarded_once f i = rust
+  let stream = f.members[i].source.0.subscribe(String::new());
+  let _ = id_effect::testing::run_test(stream.take(1).run_for_each_effect(move |batch| took_in(f.clone(), i, batch).widen()))
+
+@cfg test
+import id_effect::testing::run_test
+@cfg test
+import crate::actions::Action
+@cfg test
+import crate::model::{delta, node}
+
+@cfg test
+up : &str -> Kind -> i64 -> Delta
+up id k at = delta 1 at (Change::NodeUp (node id k at))
+
+@cfg test
+edge_up : &str -> &str -> &str -> &str -> Delta
+edge_up id from to pred = delta 1 1 (Change::EdgeUp (crate::model::edge id from to pred 1))
+
+test "two hosts' graphs merge without clashes, each host its own region"
+  a = [up "vpilot.drakkar@1#1" Kind::Host 1, up "vpilot.drakkar@1#2" Kind::Agent 1, edge_up "vpilot.drakkar@1#3" "vpilot.drakkar@1#2" "vpilot.drakkar@1#1" "part_of"].to_vec ()
+  b = [up "vpilot.muninn@1#1" Kind::Host 2, up "vpilot.muninn@1#2" Kind::Agent 2, edge_up "vpilot.muninn@1#3" "vpilot.muninn@1#2" "vpilot.muninn@1#1" "part_of"].to_vec ()
+  r0 = merged (BTreeMap::new ()) 0 (&a)
+  r1 = merged r0.0 1 (&b)
+  assert_eq! \-> r0.1.len () + r1.1.len () \-> 6
+  assert_eq! \-> r1.0.get ("vpilot.muninn@1#2") \-> Some (&1)
+  assert_eq! \-> r1.0.get ("vpilot.drakkar@1#2") \-> Some (&0)
+  log = crate::demo::numbered (((r0.1.into_iter ()).chain r1.1).collect ()) 1
+  g = apply_all empty (&log)
+  assert_eq! \-> g.nodes.len () \-> 4
+  -- In the layout: two host regions, each session in its own host's.
+  v = crate::lens::view_of (&g) crate::lens::Lens::Everything (&std::collections::BTreeSet::new ())
+  l = crate::layout::laid_out (&g) (&v) (&std::collections::BTreeSet::new ())
+  regions = (l.bodies.values ().filter (\b -> b.role == crate::layout::Role::Region)).count ()
+  assert_eq! \-> regions \-> 2
+  da = (l.bodies.get ("vpilot.drakkar@1#2")).and_then (\b -> b.parent.clone ())
+  mu = (l.bodies.get ("vpilot.muninn@1#2")).and_then (\b -> b.parent.clone ())
+  assert! \-> da.is_some () && mu.is_some () && da != mu
+
+test "a clashing id stays with its first member; another member's retraction of it is left out"
+  a = [up "h" Kind::Host 1, up "x" Kind::Task 1].to_vec ()
+  b = [up "x" Kind::Agent 2, delta 2 2 (Change::Gone ("x".to_string ())), up "y" Kind::Task 2].to_vec ()
+  r0 = merged (BTreeMap::new ()) 0 (&a)
+  r1 = merged r0.0 1 (&b)
+  assert_eq! \-> r1.1.len () \-> 1
+  assert_eq! \-> change_id (&r1.1[0].1) \-> "y"
+  assert_eq! \-> r1.0.get ("x") \-> Some (&0)
+  -- Its own retraction frees it.
+  r2 = merged r1.0 0 (&[delta 3 3 (Change::Gone ("x".to_string ()))].to_vec ())
+  assert_eq! \-> r2.1.len () \-> 1
+  assert! \-> !r2.0.contains_key ("x")
+
+test "the demo fleet is two hosts, merged as the screenshot's log is"
+  f = demo_fleet ()
+  forwarded_once (f.clone ()) 0
+  forwarded_once (f.clone ()) 1
+  g = fleet_now (&f)
+  hosts = (g.nodes.values ().filter (\n -> n.kind == Kind::Host)).count ()
+  assert_eq! \-> hosts \-> 2
+  assert_eq! \-> owner_of (&f) "agent:stig" \-> Some 1
+  assert_eq! \-> owner_of (&f) "agent:s2" \-> Some 0
+  assert_eq! \-> (apply_all empty (&demo_fleet_log ())).nodes.len () \-> g.nodes.len ()
+
+test "an action goes to the member that owns its node"
+  parts = demo_parts ()
+  f = demo_fleet_with (parts.clone ())
+  forwarded_once (f.clone ()) 0
+  forwarded_once (f.clone ()) 1
+  c = CommandsTool $ Arc::new $ FleetCommands {
+    fleet = f.clone (),
+  }
+  g = fleet_now (&f)
+  before_d = (log_of (&parts[0])).len ()
+  before_m = (log_of (&parts[1])).len ()
+  -- muninn's STIG session: a prompt to it changes muninn's log only.
+  stig = g.nodes["agent:stig"].clone ()
+  assert! \-> (run_test $ crate::commands::perform (c.clone ()) (&stig) Action::SendPrompt ("go on".to_string ())).into_result ().is_ok ()
+  assert_eq! \-> (log_of (&parts[0])).len () \-> before_d
+  assert_eq! \-> (log_of (&parts[1])).len () \-> before_m + 1
+  -- drakkar's request: answered on drakkar.
+  perm = g.nodes["perm:s2/2"].clone ()
+  assert! \-> (run_test $ crate::commands::perform (c.clone ()) (&perm) Action::Allow (String::new ())).into_result ().is_ok ()
+  assert_eq! \-> (log_of (&parts[0])).len () \-> before_d + 2
+  assert_eq! \-> (log_of (&parts[1])).len () \-> before_m + 1
+  assert_eq! \-> c.0.name_for ("agent:stig".to_string ()) \-> "scripted vpilot"
+  -- A node no member has is refused before it goes anywhere.
+  nobody = node "agent:nobody" Kind::Agent 1
+  r = (run_test $ crate::commands::perform c (&nobody) Action::Stop (String::new ())).into_result ()
+  assert! \-> r.is_err ()

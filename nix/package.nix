@@ -16,6 +16,7 @@
   libxkbcommon,
   vulkan-loader,
   libGL,
+  openssh,
   xorg,
 }: let
   manifest = (lib.importTOML ../Cargo.toml).package;
@@ -54,9 +55,12 @@ in
     # source and vpilot, and a headless screenshot (vello_cpu, no GPU, no
     # window, the embedded font).
     doCheck = true;
+    # ssh-keygen: acts on other hosts are signed with it (id_vpilot's client);
+    # on PATH after the user's own, so an agent-backed key keeps working.
     postFixup = ''
       wrapProgram $out/bin/atlas \
-        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs}
+        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs} \
+        --suffix PATH : ${lib.makeBinPath [openssh]}
     '';
     meta = {
       inherit (manifest) description;
