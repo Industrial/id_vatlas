@@ -372,16 +372,34 @@ lens_icon l =
   | l == Lens::Fleet        = crate::icons::Icon::Mesh
   | _                       = crate::icons::Icon::Star
 
--- What needs the person longest: the oldest waiting request (else waiting
--- session), opened (its session) and flown to.
+-- What needs the person longest (the needs-you pill's click, §4.4): the
+-- oldest pending request or question across the fleet (else the oldest
+-- session waiting on an answer), its session opened and flown to. When the
+-- lens hides it, the lens goes back to Everything first.
 pub to_oldest_need : Atlas -> Atlas
 to_oldest_need a =
-  mut need = (((shown (&a)).nodes.values ()).filter (\n -> needs_me n)).cloned ().collect () : Vec Node
-  need.sort_by_key (\n -> (n.kind != crate::model::Kind::PermissionRequest, n.since, n.id.clone ()))
-  target = (need.first ()).map (\n -> ((crate::model::node_prop n "session")).unwrap_or (n.id.clone ()))
-  | target is Some id && !a.opened.contains (&id) = flown_to (crate::state::toggled_open a (id.clone ())) id
-  | target is Some id = flown_to a id
-  | _ = a
+  target = oldest_need (&a)
+  hidden = (target.as_ref ()).is_some_and (\id -> !a.layout.bodies.contains_key (id.as_str ()))
+  b =
+    | hidden = crate::state::chose_lens a Lens::Everything
+    | _      = a
+  | target is Some id && !b.opened.contains (&id) = flown_to (crate::state::toggled_open b (id.clone ())) id
+  | target is Some id = flown_to b id
+  | _ = b
+
+-- The session (or the thing itself, when it has none) that needs the
+-- person longest.
+pub oldest_need : &Atlas -> Option String
+oldest_need a =
+  mut need = (((shown a).nodes.values ()).filter (\n -> needs_me n)).cloned ().collect () : Vec Node
+  need.sort_by_key (\n -> (n.kind == crate::model::Kind::Agent, n.since, n.id.clone ()))
+  (need.first ()).map (\n -> owner_of n)
+
+-- A request's session (its `session` names the agent); a session is its own.
+owner_of : &Node -> String
+owner_of n =
+  | n.kind == crate::model::Kind::Agent = n.id.clone ()
+  | _ = (crate::model::node_prop n "session").unwrap_or (n.id.clone ())
 
 -- The hosts for the status bar: name, icon, and how it is reached
 -- ("offline", "reconnecting", "connecting"; "" when it is up). Offline
@@ -503,3 +521,25 @@ test "a lens drafted as Name = rules is saved and chosen"
   assert! \-> !b.layout.bodies.contains_key ("agent:s1")
   assert_eq! \-> lens_called (&b) "Files" \-> Some (Lens::Custom 0)
   assert! \-> (saved_draft (&with_draft (demo ()) ("nope".to_string ()))).is_err ()
+
+test "the needs-you pill flies to the oldest request and opens its session, whatever the lens"
+  a = demo ()
+  assert_eq! \-> oldest_need (&a) \-> Some ("agent:s2".to_string ())
+  b = to_oldest_need (a.clone ())
+  assert! \-> b.opened.contains ("agent:s2")
+  assert_eq! \-> b.selected \-> Some ("agent:s2".to_string ())
+  assert! \-> b.camera != a.camera
+  -- An older request goes first.
+  mut p = crate::model::node "perm:s1/9" crate::model::Kind::PermissionRequest 1
+  p.props := [("state".to_string (), "waiting".to_string ()), ("session".to_string (), "agent:s1".to_string ())].to_vec ()
+  c = received (demo ()) ([crate::model::delta 1000000 (crate::demo::now ()) (crate::model::Change::NodeUp p)].to_vec ())
+  assert_eq! \-> oldest_need (&c) \-> Some ("agent:s1".to_string ())
+  -- A lens that hides it gives way to Everything.
+  hidden = crate::state::chose_lens (demo ()) (Lens::Custom 7)
+  assert! \-> !hidden.layout.bodies.contains_key ("agent:s2")
+  d = to_oldest_need hidden
+  assert_eq! \-> d.lens \-> Lens::Everything
+  assert! \-> d.opened.contains ("agent:s2")
+  -- Nothing needs you: the pill's click changes nothing.
+  e = crate::state::received (crate::state::atlas 0 1 900.0 600.0) ([crate::model::delta 1 1 (crate::model::Change::NodeUp $ crate::model::node "agent:idle" crate::model::Kind::Agent 1)].to_vec ())
+  assert_eq! \-> oldest_need (&e) \-> None
