@@ -89,9 +89,8 @@ id_effect_axum = { git = "https://github.com/Industrial/id_effect", rev = "69ed6
 id_effect_authz = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = ["axum"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
 # The BDD tree (spec/, changes/, tests/spec.rs, tests/vbdd.rs): id_vbdd's model, tree, Driver
-# capability and runner. Its id_effect is the patched one below. 0.2.0 (a factory's patience): its
-# tag v0.2.0 is not pushed yet, so the release commit, by rev.
-id_vbdd = { git = "https://github.com/Industrial/id_vbdd", rev = "6e413dfd4344aee5d46a2ec98779dd347c78e4aa" }
+# capability and runner. Its id_effect is the patched one below. 0.2.0 (a factory's patience).
+id_vbdd = { git = "https://github.com/Industrial/id_vbdd", tag = "v0.2.0" }
 # The Driver signals the throwaway vpilot daemon and waits on vatlas's answers (spec/driver.vlt).
 libc = "0.2"
 
