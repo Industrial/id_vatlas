@@ -42,6 +42,26 @@ lens_name l =
   | l is Everything  = "Everything"
   | _                = "Saved lens"
 
+-- The lens in element ids and the test driver's dump (`rail-lens-waiting`):
+-- the `--lens` names, `saved-N` for a saved one.
+pub lens_slug : Lens -> String
+lens_slug l =
+  | l is WaitingOnMe  = "waiting".to_string ()
+  | l is Fleet        = "fleet".to_string ()
+  | l is ByTicket     = "ticket".to_string ()
+  | l is RunningNow   = "running".to_string ()
+  | l is ChangedToday = "today".to_string ()
+  | l is ByRepository = "repo".to_string ()
+  | l is Everything   = "all".to_string ()
+  | l is Custom i     = "saved-{i}"
+
+test "every lens has its own slug, the --lens name where there is one"
+  slugs = ((lenses ()).iter ().map (\l -> lens_slug (*l))).collect () : Vec String
+  want = (["all", "waiting", "running", "today", "repo", "ticket"].iter ().map (\s -> s.to_string ())).collect () : Vec String
+  assert_eq! \-> slugs \-> want
+  assert_eq! \-> lens_slug Lens::Fleet \-> "fleet"
+  assert_eq! \-> lens_slug (Lens::Custom 2) \-> "saved-2"
+
 -- The lens's query, as the store would be asked it (the status line shows it).
 pub lens_query : Lens -> &'static str
 lens_query l =

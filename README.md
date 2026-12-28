@@ -191,6 +191,7 @@ vatlas --screenshot now.png --vpilot $XDG_RUNTIME_DIR/vpilot/api.sock
 vatlas --screenshot atlas.png --lens fleet      # a PNG, no window, no GPU
 vatlas --demo --screenshot s2.png --open agent:s2 --zoom 1   # a session's chat
 vatlas --demo target --screenshot t.png --size 1440x900 --drawer history  # the target morning, History open
+vatlas --test-driver --demo evening             # JSON commands on stdin, no window (spec/ids.md)
 vatlas --help
 ```
 
@@ -300,6 +301,14 @@ vatlas
 [devenv](https://devenv.sh): `devenv shell`, then `check` (fmt, clippy,
 tests, packaging) and `check-nix` (the flake's checks). `devenv test` runs
 both, as CI does. See [AGENTS.md](AGENTS.md).
+
+`vatlas --test-driver` is for tests: it reads JSON commands on stdin (`dump`,
+`click`, `key`, `type`, `wheel`, `drag`, `advance`, `snapshot`) and answers each
+on stdout, with no window, on a clock that moves only on `advance`. With
+`--window` it drives the real window instead, for Xvfb and xdotool. Ids,
+selectors and answers: [spec/ids.md](spec/ids.md). `e2e/driver-smoke.sh` opens
+a session, allows its request and stops it that way; `e2e/vpilot-smoke.sh`
+does the same against a throwaway vpilot.
 
 The Inter font (`assets/InterVariable.ttf`, SIL Open Font License,
 `assets/OFL.txt`) is embedded, so the picture is the same on every machine.

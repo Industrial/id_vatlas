@@ -1,0 +1,139 @@
+-- `AtlasClock`: where every animation and timer of the shell gets its time.
+--
+--   now_ms  the time on this clock (ms since it began)
+--   sleep   an effect that ends once the clock has moved on by `ms`
+--
+-- The window uses the real clock (the wall clock, id_effect's timer). The
+-- test driver (`--test-driver`, src/driver.vlt) uses a test clock: id_effect's
+-- `TestExecutor` keeps its time, which moves only when the driver says
+-- (`advanced`), so motion and timers are the same at every run. The frame
+-- clock, the 6 s error in the status bar, the canvas-size tick and the error
+-- log's times all read this clock (src/ui.vlt).
+
+import std::sync::Arc
+import std::time::{Duration, Instant}
+
+import id_effect::{Effect, HNil, Never}
+import id_effect::testing::TestExecutor
+
+pub class AtlasClock
+  now_ms : &Self -> f64
+  sleep : &Self -> u64 -> Effect () Never HNil
+  -- The test clock behind this one, when it is one (the driver moves it).
+  test_clock : &Self -> Option TestClock
+
+pub newtype ClockTool = ClockTool (pub Arc (dyn AtlasClock + Send + Sync))
+
+instance Clone ClockTool
+  clone : &Self -> Self
+  clone it = ClockTool $ Arc::clone $ &it.0
+
+-- The wall clock, from when it was made.
+@derive Clone Copy
+pub data RealClock
+  pub epoch Instant
+
+-- A clock whose time moves only when it is advanced.
+@derive Clone
+pub data TestClock
+  pub exec  TestExecutor
+  pub epoch Instant
+
+pub real_clock : ClockTool
+real_clock = ClockTool $ Arc::new RealClock {
+  epoch = Instant::now (),
+}
+
+pub test_clock : TestClock
+test_clock =
+  exec = TestExecutor::new ()
+  epoch = id_effect::runtime::Executor::now (&exec)
+  TestClock {
+    exec,
+    epoch,
+  }
+
+pub test_tool : &TestClock -> ClockTool
+test_tool c = ClockTool $ Arc::new $ c.clone ()
+
+-- Move a test clock on by `ms`: every sleep that falls due on the way ends,
+-- in order.
+pub advanced : &TestClock -> u64 -> ()
+advanced c ms = c.exec.advance (Duration::from_millis ms)
+
+-- How many sleeps on a test clock have not ended yet.
+pub sleeping : &TestClock -> usize
+sleeping c = c.exec.pending_timers ()
+
+now_ms (it RealClock) = it.epoch.elapsed ().as_secs_f64 () * 1000.0
+
+sleep (it RealClock) ms = id_effect::sleep (Duration::from_millis ms)
+
+test_clock (it RealClock) = None
+
+now_ms (it TestClock) = test_now it
+
+sleep (it TestClock) ms = test_sleep it ms
+
+test_clock (it TestClock) = Some (it.clone ())
+
+test_now : &TestClock -> f64
+test_now c = rust
+  id_effect::runtime::Executor::now(&c.exec).duration_since(c.epoch).as_secs_f64() * 1000.0
+
+-- The test executor's own timer, as an effect any runtime can run: it ends
+-- when `advanced` reaches its deadline, whoever polls it.
+test_sleep : &TestClock -> u64 -> Effect () Never HNil
+test_sleep c ms = rust
+  let timer = id_effect::runtime::Executor::sleep(&c.exec, Duration::from_millis(ms));
+  id_effect::from_async(move || async move {
+      timer.await;
+      Ok(())
+  })
+
+test "a test clock stands still until it is advanced, and its sleeps end in order"
+  c = test_clock ()
+  t = test_tool (&c)
+  assert_eq! \-> t.0.now_ms () \-> 0.0
+  assert! \-> (t.0.test_clock ()).is_some ()
+  order = Arc::new $ std::sync::Mutex::new $ Vec::new ()
+  rt = id_effect::Runtime::global ()
+  o1 = order.clone ()
+  o2 = order.clone ()
+  a = rt.fork $ (t.0.sleep 50).map (move \_u -> pushed (&o1) 50)
+  b = rt.fork $ (t.0.sleep 16).map (move \_u -> pushed (&o2) 16)
+  settle ()
+  assert_eq! \-> sleeping (&c) \-> 2
+  advanced (&c) 15
+  settle ()
+  assert! \-> (order.lock ().map (\v -> v.is_empty ())).unwrap_or false
+  assert_eq! \-> t.0.now_ms () \-> 15.0
+  advanced (&c) 1
+  settle ()
+  assert_eq! \-> (order.lock ().map (\v -> v.clone ())).unwrap_or_default () \-> [16].to_vec ()
+  advanced (&c) 100
+  settle ()
+  assert_eq! \-> (order.lock ().map (\v -> v.clone ())).unwrap_or_default () \-> [16, 50].to_vec ()
+  assert_eq! \-> t.0.now_ms () \-> 116.0
+  assert_eq! \-> sleeping (&c) \-> 0
+  _ = (a, b)
+
+test "the real clock moves by itself and is no test clock"
+  t = real_clock ()
+  assert! \-> (t.0.test_clock ()).is_none ()
+  a = t.0.now_ms ()
+  std::thread::sleep (Duration::from_millis 2)
+  assert! \-> t.0.now_ms () > a
+
+@cfg test
+pushed : &Arc (std::sync::Mutex (Vec u64)) -> u64 -> ()
+pushed v n =
+  | v.lock () is Ok held =
+    mut l = held
+    l.push n
+  ()
+
+-- Let forked fibers on the global runtime reach their next wait.
+@cfg test
+settle : ()
+settle = std::thread::sleep (Duration::from_millis 30)

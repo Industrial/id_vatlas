@@ -77,6 +77,8 @@ single_wiring o =
       initial,
       shared = Arc::new $ Mutex::new $ Shared::default (),
       live = true,
+      clock = crate::clock::real_clock (),
+      driven = false,
     }
 
 -- The config directory's parent: `$XDG_CONFIG_HOME`, else ~/.config.
@@ -192,6 +194,8 @@ fleet_wiring o members =
     initial,
     shared = Arc::new $ Mutex::new $ Shared::default (),
     live = true,
+    clock = crate::clock::real_clock (),
+    driven = false,
   }
 
 -- `--demo fleet`: the demo's two hosts, each its own source, merged.
@@ -208,6 +212,8 @@ fleet_demo_wiring o =
     initial = with_status initial ("demo: the fleet, drakkar and muninn".to_string ()),
     shared = Arc::new $ Mutex::new $ Shared::default (),
     live = true,
+    clock = crate::clock::real_clock (),
+    driven = false,
   }
 
 -- This host's graph source: it lives here.
@@ -241,6 +247,8 @@ graph_wiring o endpoint token =
     initial,
     shared = Arc::new $ Mutex::new $ Shared::default (),
     live = true,
+    clock = crate::clock::real_clock (),
+    driven = false,
   }
 
 -- The graph as it is now, for a screenshot: its as_of now, as facts.
@@ -271,6 +279,8 @@ graph_snapshot o endpoint token width height =
     initial = with_status a1 "graph {endpoint}, as of now",
     shared = Arc::new $ Mutex::new $ Shared::default (),
     live = false,
+    clock = crate::clock::real_clock (),
+    driven = false,
   }
 
 -- A graph as one batch of facts.
@@ -300,6 +310,8 @@ vpilot_wiring o socket =
     initial,
     shared = Arc::new $ Mutex::new $ Shared::default (),
     live = true,
+    clock = crate::clock::real_clock (),
+    driven = false,
   }
 
 -- vpilot as it is now, for a screenshot: one poll, no live updates.
@@ -323,6 +335,8 @@ vpilot_snapshot o socket width height =
     initial = with_status a1 "vpilot {socket}, as of now",
     shared = Arc::new $ Mutex::new $ Shared::default (),
     live = false,
+    clock = crate::clock::real_clock (),
+    driven = false,
   }
 
 -- The saved lenses' file: `$XDG_CONFIG_HOME/vatlas/lenses` (or ~/.config;
@@ -401,10 +415,56 @@ window how w = rust
       echo: false,
       touched: false,
       painted: 0,
+      driver: None,
   };
   if let Err(e) = event_loop.run_app(&mut application) {
       eprintln!("vatlas: the window: {e}");
   }
+
+-- `--test-driver --window`: the CPU window, driven by the lines of stdin as
+-- the headless driver is (src/driver.vlt). Each line reaches the event loop
+-- as an event of its own (read on id_effect's runtime); its answer goes to
+-- stdout. The window closes when stdin ends.
+driven_window : crate::driver::Ctx -> u32 -> u32 -> std::process::ExitCode
+driven_window ctx width height = rust
+  let attrs = WindowAttributes::default()
+      .with_title(app_name())
+      .with_inner_size(LogicalSize::new(f64::from(width), f64::from(height)));
+  let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, app_name(), app_name());
+  let attrs = winit::platform::x11::WindowAttributesExtX11::with_name(attrs, app_name(), app_name());
+  crate::cpu::set_window_renderer(crate::cpu::Renderer::Cpu);
+  let event_loop = blitz_shell::create_default_event_loop::<blitz_shell::BlitzShellEvent>();
+  let mut vdom = dioxus::prelude::VirtualDom::new(app);
+  vdom.insert_any_root_context(Box::new(ctx.wiring.clone()));
+  let doc = dioxus_native::DioxusDocument::new(
+      vdom,
+      blitz_dom::DocumentConfig { font_ctx: Some(crate::paint::font_context()), ..Default::default() },
+  );
+  let renderer = softbuffer_window_renderer::SoftbufferWindowRenderer::<crate::cpu::AtlasCpu>::new();
+  let config = blitz_shell::WindowConfig::with_attributes(Box::new(doc) as _, renderer, attrs);
+  let proxy = event_loop.create_proxy();
+  let lines: id_effect::Queue<Option<String>> = id_effect::Queue::unbounded();
+  let _reader = id_effect::Runtime::global().fork(crate::driver::lines_to(lines.clone()));
+  let to_loop = proxy.clone();
+  let forward: id_effect::Stream<Option<String>, Never, HNil> = id_effect::Stream::from_queue(lines);
+  let _forward = id_effect::Runtime::global().fork(forward.run_for_each(move |l| {
+      let _ = to_loop.send_event(blitz_shell::BlitzShellEvent::Embedder(Arc::new(DriverLine(l))));
+      id_effect::succeed::<(), Never, HNil>(())
+  }));
+  let mut application = CpuWindow {
+      pending: Some(config),
+      inner: blitz_shell::BlitzApplication::new(proxy.clone()),
+      proxy,
+      echo: false,
+      touched: false,
+      painted: 0,
+      driver: Some(ctx),
+  };
+  if let Err(e) = event_loop.run_app(&mut application) {
+      eprintln!("vatlas: the window: {e}");
+      return std::process::ExitCode::FAILURE;
+  }
+  std::process::ExitCode::SUCCESS
 
 rust
   use winit::application::ApplicationHandler;
@@ -427,7 +487,12 @@ rust
       touched: bool,
       /// The app's render count (`Shared.frame`) at the last frame.
       painted: u64,
+      /// Driven by stdin (`--test-driver --window`).
+      driver: Option<crate::driver::Ctx>,
   }
+
+  /// A line of stdin for the driven window (`None`: stdin ended).
+  struct DriverLine(Option<String>);
 
   /// A text input (or text in one) that is still in the document.
   pub fn text_input_in(doc: &blitz_dom::BaseDocument, id: usize) -> bool {
@@ -447,10 +512,10 @@ rust
       false
   }
 
-  /// Focus the app root (`#atlas-app`) when no live text input has focus, or
+  /// Focus the app root (`#app`) when no live text input has focus, or
   /// on a press that is not on a text input.
   pub fn focus_kept(doc: &mut blitz_dom::BaseDocument, press: bool) {
-      let Some(app) = doc.get_element_by_id("atlas-app") else {
+      let Some(app) = doc.get_element_by_id("app") else {
           return;
       };
       let keep = if press {
@@ -478,8 +543,8 @@ rust
       let (x, y) = view.mouse_pos;
       let doc = view.downcast_doc_mut::<dioxus_native::DioxusDocument>();
       let hover = doc.get_hover_node_id()?;
-      let canvas = doc.get_element_by_id("atlas-canvas");
-      let canvas_box = doc.get_element_by_id("atlas-canvas-box");
+      let canvas = doc.get_element_by_id("canvas");
+      let canvas_box = doc.get_element_by_id("canvas-box");
       if Some(hover) != canvas && Some(hover) != canvas_box {
           return None;
       }
@@ -548,9 +613,27 @@ rust
       }
 
       fn user_event(&mut self, event_loop: &ActiveEventLoop, event: blitz_shell::BlitzShellEvent) {
-          if !matches!(event, blitz_shell::BlitzShellEvent::Embedder(_)) {
-              self.inner.user_event(event_loop, event);
+          if let blitz_shell::BlitzShellEvent::Embedder(data) = &event {
+              if let (Some(ctx), Some(line)) = (self.driver.as_ref(), data.downcast_ref::<DriverLine>()) {
+                  match &line.0 {
+                      None => event_loop.exit(),
+                      Some(l) if l.trim().is_empty() => {}
+                      Some(l) => {
+                          use std::io::Write as _;
+                          if let Some(view) = self.inner.windows.values_mut().next() {
+                              let answer = crate::driver::step(view.downcast_doc_mut::<dioxus_native::DioxusDocument>(), ctx, l);
+                              let mut out = std::io::stdout().lock();
+                              let _ = writeln!(out, "{answer}");
+                              let _ = out.flush();
+                              self.touched = true;
+                              view.request_redraw();
+                          }
+                      }
+                  }
+              }
+              return;
           }
+          self.inner.user_event(event_loop, event);
       }
   }
 
@@ -688,6 +771,8 @@ fleet_snapshot o members width height =
     initial = with_status a1 "{crate::source::AtlasSource::name (&f)}, as of now",
     shared = Arc::new $ Mutex::new $ Shared::default (),
     live = false,
+    clock = crate::clock::real_clock (),
+    driven = false,
   }
 
 -- Run `eff` (a driver) for `secs` seconds on the graph's tokio runtime.
@@ -811,9 +896,34 @@ main_code =
 ran : Options -> std::process::ExitCode
 ran o =
   shot_to = o.screenshot.clone ()
+  | o.test_driver        = driver_code (&o)
   | o.act.is_some ()     = act_code (&o)
   | shot_to is Some path = shot_code $ screenshot (&o) path
   | _                    = window_code (crate::cpu::renderer_for (&o)) $ wiring_for (&o)
+
+-- `--test-driver`: the window's wiring on a test clock, driven over JSON
+-- lines (src/driver.vlt), headless or (`--window`) in the CPU window. The
+-- demo stays still: its live script would move on the wall clock.
+driver_code : &Options -> std::process::ExitCode
+driver_code o =
+  w = wiring_for o
+  | w is Err why =
+    eprintln! \-> "vatlas: {why}"
+    std::process::ExitCode::from 2
+  | w is Ok wiring =
+    clock = crate::clock::test_clock ()
+    still =
+      | o.demo = Wiring {
+        driver = None,
+        ...wiring
+      }
+      | _ = wiring
+    ctx = crate::driver::Ctx {
+      wiring = crate::driver::driven still (&clock) o.width o.height,
+      clock,
+    }
+    | o.window = driven_window ctx o.width o.height
+    | _        = crate::driver::run_headless ctx o.width o.height
 
 shot_code : Result () String -> std::process::ExitCode
 shot_code r =

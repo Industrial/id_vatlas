@@ -72,6 +72,7 @@ states = [
   ("offline", "a source was never reached, or failed three times"),
   ("window", "the window (motion on)"),
   ("headless", "a screenshot (no window, nothing moves)"),
+  ("driven", "the test driver (--test-driver): time is a test clock, moved only by `advance`"),
   ("demo", "the scripted demo source"),
   ("vpilot", "vpilot's local API as source (polled)"),
   ("graph", "id_effect_graph's Graph service as source (watched)"),
@@ -305,9 +306,10 @@ events = [
 
 timers : Vec Entry
 timers = [
-  timer "timer.frame" "src/ui.vlt:frame_clock" "sleep" (&["window"]) "the frame clock: a frame every 16 ms while something moves, none when nothing does",
-  timer "timer.sync" "src/ui.vlt:synced" "sleep" (&["window"]) "every 50 ms the state's camera follows the canvas's painted size",
+  timer "timer.frame" "src/ui.vlt:frame_clock" "sleep" (&["window", "driven"]) "the frame clock: a frame every 16 ms while something moves, none when nothing does",
+  timer "timer.sync" "src/ui.vlt:synced" "sleep" (&["window", "driven"]) "every 50 ms the state's camera follows the canvas's painted size",
   timer "timer.error" "src/ui.vlt:errored" "sleep" (&["=same-error", "=newer-error"]) "an error shows in the status bar for 6 s (a newer one gets its own 6 s)",
+  timer "timer.test-clock" "src/clock.vlt:test_sleep" "sleep" (&["driven"]) "under the driver every sleep above waits on the test clock: it ends when `advance` reaches it",
   timer "timer.settle" "src/app.vlt:settled" "sleep" (&["headless"]) "a screenshot of a live source waits for its first facts (bounded)",
   timer "timer.act-wait" "src/app.vlt:act_now" "timeout" (&[]) "--act waits at most 60 s for its node to appear",
   timer "timer.act-hold" "src/app.vlt:act_now" "sleep" (&[]) "--act keeps the sources driven while it acts",
@@ -336,6 +338,8 @@ clis = [
   cli "cli.help" "src/cli.vlt:parse_args" "flag --help | flag -h" (&[]) "the usage",
   cli "cli.demo" "src/cli.vlt:parsed" "flag --demo" (&["=evening", "=fleet", "=target"]) "the scripted demo: evening (one source), fleet (two hosts over the mesh), target (the design's morning)",
   cli "cli.gpu" "src/cli.vlt:parsed" "flag --gpu" (&[]) "the window on the GPU (never in tests)",
+  cli "cli.test-driver" "src/cli.vlt:parsed" "flag --test-driver" (&["headless", "demo", "vpilot", "graph"]) "JSON commands on stdin (dump, click, key, type, wheel, drag, advance, snapshot), one answer per line on stdout; headless on a test clock",
+  cli "cli.window" "src/cli.vlt:parsed" "flag --window" (&["window"]) "with --test-driver: drive the real CPU window (Xvfb and xdotool), not a headless document",
   cli "cli.screenshot" "src/cli.vlt:parsed" "flag --screenshot" (&["demo", "vpilot", "graph"]) "render to a PNG without a window",
   cli "cli.lens" "src/cli.vlt:parsed" "flag --lens" (&["=all", "=waiting", "=running", "=today", "=repo", "=ticket", "=fleet", "=saved"]) "the lens to open with",
   cli "cli.select" "src/cli.vlt:parsed" "flag --select" (&[]) "a node selected (screenshot)",

@@ -15,6 +15,7 @@ stream, commands) run on id_effect's runtime, started from the shell.
 
 | Path | What |
 |------|------|
+| `src/clock.vlt` | `AtlasClock`: the time every animation and timer reads (the real clock, or the test clock the driver advances) |
 | `src/theme.vlt` | The colour tokens and the shell's fixed sizes (the canvas reads them, the CSS gets them as custom properties) |
 | `src/icons.vlt` | The outline icons (24-unit SVG paths) and which one a kind, state, tool or action gets |
 | `src/metrics.vlt` | Inter's advance widths, so the pure core measures text the way the painter draws it |
@@ -42,8 +43,11 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/cpu.vlt` | The window's renderer: the CPU (default) or `--gpu`; on the CPU one vello_cpu scene for the shell and the canvas (the canvas's custom fill painted as our marks), shown through softbuffer |
 | `src/canvas.vlt` | The Blitz custom paint source for `--gpu`: our Vello renderer into a wgpu texture |
 | `src/shot.vlt` | The headless screenshot (the window's CPU renderer into an image) and its test |
+| `src/driver.vlt` | `--test-driver`: JSON commands on stdin (dump, click, key, type, wheel, drag, advance, snapshot), headless or in the window; the canvas's things as nodes |
 | `src/cli.vlt` | Options and usage |
 | `src/app.vlt` | `main_code`: the window or a screenshot |
+| `spec/ids.md` | Every stable id, the canvas's node and hot ids, the driver's protocol and `data-anim` |
+| `e2e/` | Smokes over `--test-driver`: the demo (`driver-smoke.sh`, in `check`), a throwaway vpilot with a stand-in claude (`vpilot-smoke.sh`) |
 | `assets/` | The shell's CSS, the Inter and JetBrains Mono fonts and their licences |
 | `docs/decisions/` | Decisions and their spikes (0001: the chat is drawn by Vello, its composer is the DOM) |
 | `docs/design/target-ui.md`, `docs/mockups/target/` | The target UI's spec and its pictures: what a screenshot is compared with |
@@ -65,6 +69,7 @@ devenv shell -- coverage    # the tests under cargo-llvm-cov: target/coverage/ta
 devenv shell -- check-nix   # alejandra, nix flake check (the package with its tests)
 devenv test                 # both: the CI gate
 devenv shell -- cargo run -- --screenshot /tmp/vatlas.png   # look at it
+devenv shell -- cargo run -- --test-driver --demo evening  # drive it (spec/ids.md)
 ```
 
 Line coverage is gated (`bin/coverage`, the CI job `coverage`): the gate is the
@@ -95,7 +100,13 @@ in `bin/coverage` when tests lift the total; never lower it.
   - `src/mesh.vlt`: dialling the mesh (QUIC, the cookie's handshake, the
     pump), the RPC calls, JSON, the loopback test against a real vpilot daemon.
   - `src/fleet.vlt`: forwarding members' streams into the merged log.
-  - `src/app.vlt` also: `--act`'s wait-then-act, run on the graph runtime.
+  - `src/app.vlt` also: `--act`'s wait-then-act, run on the graph runtime,
+    and `--test-driver --window`'s stdin lines as the window's user events.
+  - `src/driver.vlt`: feeding the document Blitz events, reading its tree
+    for `dump`, stdin lines (on the graph runtime's blocking pool, into an
+    id_effect queue), JSON.
+  - `src/clock.vlt`: the wall clock and id_effect's `TestExecutor` behind
+    `AtlasClock`.
   - `src/graph.vlt`: the RPC client on its own tokio runtime (tokio-tungstenite
     needs one), connect with a bearer, Datum → statement, the loopback test server.
 - No hand-rolled threads, loops or retries: use id_effect's streams, queues
@@ -122,6 +133,9 @@ in `bin/coverage` when tests lift the total; never lower it.
   removed one loses it): the model lint (`cargo test --lib spec::`) fails
   otherwise and prints each missing or stale one. `spec/lint.vlt`'s only
   Rust is reading `src/*.vlt` in its test.
+- Every animation and timer reads `Wiring.clock` (`src/clock.vlt`), never
+  `Instant::now` or a bare sleep, so the test driver can step it. Interactive
+  elements get a stable `id`; list a new one in `spec/ids.md`.
 - Tests must not open a window or need a GPU: the screenshot test renders with
   vello_cpu and the embedded font.
 - Keep the binary name `vatlas` (it was `atlas` before 0.10.0; nixpkgs has another `atlas`, so there is no alias).
