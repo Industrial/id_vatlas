@@ -37,7 +37,7 @@ in
     src = lib.fileset.toSource {
       root = ../.;
       # The target pictures: the pixel tests compare the screenshot with them.
-      fileset = lib.fileset.unions [../Cargo.toml ../Cargo.lock ../build.rs ../src ../assets ../docs/mockups/target/Target.png ../docs/mockups/target/Target-Lenses.png ../docs/mockups/target/Target-History.png];
+      fileset = lib.fileset.unions [../Cargo.toml ../Cargo.lock ../build.rs ../src ../spec ../assets ../docs/mockups/target/Target.png ../docs/mockups/target/Target-Lenses.png ../docs/mockups/target/Target-History.png];
     };
     cargoLock = {
       lockFile = ../Cargo.lock;

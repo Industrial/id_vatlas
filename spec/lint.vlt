@@ -1,0 +1,547 @@
+-- The model's lint: the interaction model (spec/model.vlt) against the
+-- source. Every `.vlt` under src/ is scanned for the ways into the app, each
+-- found as a `Found` (its file, the definition it is in, and a hook naming
+-- it); each model entry names one or more of them (`source` is FILE:FN,
+-- `hook` the hooks, ` | ` between several). The test fails when a hook in
+-- the source is named by no entry (the model misses it), or an entry names
+-- a hook that is not there (it no longer exists).
+--
+-- What is found (test code is skipped: `test` blocks and `@cfg test` items):
+--
+--   handler    `onclick:` and the other DOM handlers in `rsx!` (`onclick`,
+--              or `onclick ~ NEEDLE` where a definition has several: the
+--              one whose line, else whose few lines around, hold NEEDLE);
+--              `Key::Enter` (`key Enter`), `eq_ignore_ascii_case("k")`
+--              (`key cmd+k`), a one-character `key == "h"` (`shortcut h`);
+--              winit's wheel and pinch (`wheel LineDelta`, `pinch`); the
+--              canvas's hotspots (`"allow:{…}"` drawn as a `Hot`: `hot allow`);
+--              a desktop notification's action (`notify default`)
+--   event      the graph's kinds (`k == "Session"`: `kind Session`), edges
+--              (`out stmts "waits_for"`: `edge waits_for`), a session's end
+--              (`lit ended`), a link's states (`link online`), vpilot's
+--              session states and watch events (`vpilot-state idle`,
+--              `watch partial`), the changes a source sends (`change Gone`),
+--              the source's calls the shell answers (`source subscribe`),
+--              the mesh's RPCs (`rpc Pilot.watch`)
+--   timer      `sleep`, `Schedule::spaced` (`spaced`), `timeout_fail`
+--              (`timeout`), a socket's read and write timeouts (`io-timeout`)
+--   animation  motion.vlt's durations (`pub drawer_ms : f64`: `anim drawer_ms`)
+--   cli        the options (`flag --demo`), the fleet file's settings
+--              (`fleet remote`), the environment read (`env XDG_RUNTIME_DIR`)
+--
+-- An entry may also name a definition itself (`=lens_key`): it must exist.
+
+import std::collections::BTreeSet
+
+import crate::spec::model::{Entry, Kind}
+
+-- A way into the app found in the source.
+@derive Debug Clone PartialEq Eq PartialOrd Ord
+pub data Found
+  pub file    String
+  pub func    String
+  pub hook    String
+  -- The line it is on, and the lines around it (for a `~` needle).
+  pub line    usize
+  pub text    String
+  pub context String
+
+-- Where a line of a `.vlt` file is: the definition it belongs to, whether
+-- that is test code, whether the next definition is (`@cfg test`), and
+-- whether the definition is a top-level `rust` block (its `fn`s are
+-- definitions of their own).
+@derive Debug Clone PartialEq Default
+pub data Place
+  pub func    String
+  pub in_test bool
+  pub pending bool
+  pub block   bool
+
+ident_char : char -> bool
+ident_char c = c.is_ascii_alphanumeric () || c == '_'
+
+-- The identifier `s` starts with.
+ident : &str -> String
+ident s = (s.chars ().take_while (\c -> ident_char (*c))).collect ()
+
+-- `s` without the visibility in front of it.
+unscoped : &str -> &str
+unscoped s = ((s.strip_prefix "pub(crate) ").or (s.strip_prefix "pub ")).unwrap_or s
+
+-- The name a `fn` line defines, if it is one.
+fn_name : &str -> Option String
+fn_name t =
+  rest = unscoped t
+  plain = (rest.strip_prefix "async ").unwrap_or rest
+  (plain.strip_prefix "fn ").map (\r -> ident r)
+
+-- The name a `data` or `type` line defines.
+data_name : &str -> String
+data_name line = ident (((line.split_whitespace ()).find (\w -> *w != "pub" && *w != "data" && *w != "type")).unwrap_or "")
+
+-- The place after `line`.
+pub placed : Place -> &str -> Place
+placed p line =
+  t = line.trim_start ()
+  top = !line.is_empty () && !line.starts_with ' '
+  word = ident (unscoped line)
+  | !top && p.block && (fn_name t) is Some f = Place {
+    func = f,
+    ...p
+  }
+  | !top || line.starts_with "--" = p
+  | line.starts_with "@cfg test" = Place {
+    pending = true,
+    ...p
+  }
+  | line.starts_with "@" = p
+  | line.starts_with "import " = Place {
+    pending = false,
+    ...p
+  }
+  | line.starts_with "test " = Place {
+    func = "test".to_string (),
+    in_test = true,
+    pending = false,
+    block = false,
+  }
+  | line.trim_end () == "rust" = Place {
+    func = "rust".to_string (),
+    in_test = p.pending,
+    pending = false,
+    block = true,
+  }
+  | word.is_empty () = p
+  | word == "data" || word == "type" = Place {
+    func = data_name line,
+    in_test = p.pending,
+    pending = false,
+    block = false,
+  }
+  | word == p.func = p
+  | _ = Place {
+    func = word,
+    in_test = p.pending,
+    pending = false,
+    block = false,
+  }
+
+-- Every line's place.
+pub places : &str -> Vec Place
+places text = (text.lines ()).fold (Vec::new () : Vec Place) (\acc line -> pushed acc line)
+
+pushed : Vec Place -> &str -> Vec Place
+pushed acc line =
+  prev = (acc.last ().cloned ()).unwrap_or_default ()
+  mut out = acc
+  out.push (placed prev line)
+  out
+
+-- The literal after each `pat` in `line` (up to its closing quote, or the
+-- end of an identifier when `quoted` is false).
+pub after_all : &str -> &str -> bool -> Vec String
+after_all line pat quoted = (((line.match_indices pat).map (\m -> taken (&line[m.0 + pat.len ()..line.len ()]) quoted)).filter (\s -> !s.is_empty ())).collect ()
+
+taken : &str -> bool -> String
+taken rest quoted =
+  | quoted = (rest.chars ().take_while (\c -> *c != '"')).collect ()
+  | _      = ident rest
+
+-- Whether a word starts at byte `i` of `line` (not inside another).
+word_at : &str -> usize -> bool
+word_at line i = i == 0 || !(ident_char ((((&line[0..i]).chars ()).last ()).unwrap_or ' '))
+
+-- Whether `line` has `word` where a word starts.
+starts_word : &str -> &str -> bool
+starts_word line word = (line.match_indices word).any (\m -> word_at line m.0)
+
+prefixed : &str -> Vec String -> Vec String
+prefixed p xs = (xs.into_iter ().map (\x -> "{p}{x}")).collect ()
+
+when : bool -> Vec String -> Vec String
+when b xs =
+  | b = xs
+  | _ = Vec::new ()
+
+one : &str -> Vec String
+one s = [s.to_string ()].to_vec ()
+
+-- The DOM events a `rsx!` handler can take.
+pub dom_events : Vec (&'static str)
+dom_events = ["click", "dblclick", "mousedown", "mousemove", "mouseup", "mouseenter", "mouseleave", "mouseover", "mouseout", "keydown", "keyup", "keypress", "input", "change", "submit", "focus", "blur", "focusin", "focusout", "wheel", "scroll", "drag", "dragstart", "dragend", "dragenter", "dragleave", "dragover", "drop", "pointerdown", "pointermove", "pointerup", "touchstart", "touchmove", "touchend", "contextmenu"].to_vec ()
+
+-- The DOM handlers on a line: `onclick` for `onclick:`.
+dom_hooks : &str -> Vec String
+dom_hooks line = (((dom_events ()).iter ().map (\e -> "on{e}")).filter (\h -> starts_word line (&"{h}: "))).collect ()
+
+key_hooks : &str -> Vec String
+key_hooks line =
+  keys = ((line.match_indices "Key::").filter_map (\m -> key_matched line (m.0 + 5))).collect () : Vec String
+  chars = ((after_all line "key == \"" true).into_iter ().filter (\k -> k.chars ().count () == 1)).collect () : Vec String
+  [prefixed "key " keys, prefixed "key cmd+" (after_all line "eq_ignore_ascii_case(\"" true), prefixed "shortcut " chars].concat ()
+
+-- A key a handler matches at byte `i` (`Key::Escape =>`, `Key::ArrowLeft if`,
+-- `Key::Backspace |`, `e.key() == Key::Enter`), not one an event is made of.
+key_matched : &str -> usize -> Option String
+key_matched line i =
+  name = ident (&line[i..line.len ()])
+  after = (&line[i + name.len ()..line.len ()]).trim_start ()
+  matched = after.starts_with "=>" || after.starts_with "if " || after.starts_with "|" || line.contains "key() =="
+  | name.is_empty () || name == "Character" || !matched = None
+  | _ = Some name
+
+window_hooks : &str -> Vec String
+window_hooks line = [prefixed "wheel " (after_all line "MouseScrollDelta::" false), when (line.contains "WindowEvent::PinchGesture") (one "pinch")].concat ()
+
+-- The hotspots drawn on a line: `"allow:{…}"` where a `Hot` is made.
+hots_in : &str -> Vec String
+hots_in line =
+  drawn = line.contains "Hot " || line.contains "hot_" || line.contains "icon_button" || line.contains "arrow_when" || starts_word line "hot ="
+  named = (((line.split '"').skip 1).step_by 2).filter_map (\s -> hot_name s line)
+  when drawn (named.collect ())
+
+hot_name : &str -> &str -> Option String
+hot_name s line =
+  name = (s.split_once ":{{").map (\p -> p.0)
+  lower = !s.is_empty () && s.chars ().all (\c -> c.is_ascii_lowercase ())
+  | name is Some n && !n.is_empty () && n.chars ().all (\c -> c.is_ascii_lowercase () || c == '!') = Some n.to_string ()
+  | lower && line.contains "out.push (Hot" && line.contains (&"(\"{s}\".to_string ())") = Some s.to_string ()
+  | _ = None
+
+-- A string literal after `out ` or `pointed `, past one argument: the edge.
+edges_in : &str -> Vec String
+edges_in line =
+  outs = ((line.match_indices "out ").filter (\m -> word_at line m.0)).map (\m -> m.0 + 4)
+  points = ((line.match_indices "pointed ").filter (\m -> word_at line m.0)).map (\m -> m.0 + 8)
+  ((outs.chain points).filter_map (\i -> edge_at (&line[i..line.len ()]))).collect ()
+
+edge_at : &str -> Option String
+edge_at rest =
+  arg = ((rest.split_once ' ').map (\p -> p.1)).unwrap_or ""
+  | rest.starts_with '"' = Some (taken (&rest[1..rest.len ()]) true)
+  | arg.starts_with '"'  = Some (taken (&arg[1..arg.len ()]) true)
+  | _                    = None
+
+-- The literals of a kinds list (`in_turn_kinds = ["ToolCall", …]`).
+listed : &str -> Vec String
+listed line = ((((line.split '"').skip 1).step_by 2).map (\s -> s.to_string ())).collect ()
+
+graph_hooks : &str -> &str -> Vec String
+graph_hooks file line =
+  kinds = [after_all line "k == \"" true, after_all line "k == Some (\"" true, when (line.starts_with "in_turn_kinds =" || line.starts_with "hidden_kinds =") (listed line)].concat ()
+  when (file.ends_with "/graph.vlt") ([prefixed "kind " kinds, prefixed "edge " (edges_in line), when (line.contains "\"ended\"") (one "lit ended"), prefixed "link " (after_all line "state = \"" true)].concat ())
+
+vpilot_hooks : &str -> &str -> Vec String
+vpilot_hooks file line =
+  states = [after_all line "s == \"" true, after_all line "s.starts_with \"" true].concat ()
+  when (file.ends_with "/vpilot.vlt") ([prefixed "vpilot-state " states, prefixed "watch " (after_all line "Some(\"" true), when (line.contains "\\\"event\\\":\\\"end\\\"") (one "watch end")].concat ())
+
+change_hooks : &str -> &str -> &str -> Vec String
+change_hooks file func line =
+  t = line.trim_start ()
+  variant = (((t.strip_prefix "= ").or (t.strip_prefix "| ")).map (\v -> ident v)).unwrap_or_default ()
+  when (file.ends_with "/model.vlt" && func == "Change" && !variant.is_empty ()) (one (&"change {variant}"))
+
+timer_hooks : &str -> Vec String
+timer_hooks line = [when (line.contains "sleep::<" || line.contains "sleep(" || line.contains "~sleep") (one "sleep"), when (line.contains "Schedule::spaced") (one "spaced"), when (line.contains "timeout_fail") (one "timeout"), when (line.contains "set_read_timeout" || line.contains "set_write_timeout") (one "io-timeout")].concat ()
+
+anim_hooks : &str -> &str -> Vec String
+anim_hooks file line = when (file.ends_with "/motion.vlt" && line.starts_with "pub " && line.trim_end ().ends_with "_ms : f64") (one (&"anim {ident (unscoped line)}"))
+
+cli_hooks : &str -> &str -> Vec String
+cli_hooks file line =
+  envs = [after_all line "env::var \"" true, after_all line "env::var(\"" true].concat ()
+  [when (file.ends_with "/cli.vlt") ([prefixed "flag -" (after_all line "== \"-" true), prefixed "fleet " (after_all line "words[0] == \"" true)].concat ()), prefixed "env " envs].concat ()
+
+-- The hooks on one line of `file`, in the definition `func`.
+pub hooks_on : &str -> &str -> &str -> Vec String
+hooks_on file func line = [dom_hooks line, key_hooks line, window_hooks line, prefixed "hot " (hots_in line), prefixed "notify " (after_all line ".action(\"" true), graph_hooks file line, vpilot_hooks file line, change_hooks file func line, prefixed "source " (after_all line ".source.0." false), prefixed "rpc Pilot." (after_all line ">(\"Pilot." false), timer_hooks line, anim_hooks file line, cli_hooks file line].concat ()
+
+-- Whether a line is a comment (Voltaic's or Rust's).
+comment : &str -> bool
+comment line =
+  t = line.trim_start ()
+  t.starts_with "--" || t.starts_with "//"
+
+-- Every way into the app in one file's text. A DOM handler is found once per
+-- line it is on; every other hook once per definition.
+pub found_in : &str -> &str -> Vec Found
+found_in file text =
+  lines = (text.lines ()).collect () : Vec (&str)
+  ps = places text
+  all = (((lines.iter ()).enumerate ()).flat_map (\p -> found_on file (&lines) (&ps) p.0)).collect () : Vec Found
+  deduped all
+
+found_on : &str -> &[&str] -> &[Place] -> usize -> Vec Found
+found_on file lines ps i =
+  pl = ps[i].clone ()
+  line = lines[i]
+  lo = i.saturating_sub 4
+  hi = (i + 4).min (lines.len ())
+  context = (lines[lo..hi]).join "\n"
+  | pl.in_test || comment line = Vec::new ()
+  | _ = ((hooks_on file (&pl.func) line).into_iter ().map (\h -> Found {
+    file = file.to_string (),
+    func = pl.func.clone (),
+    hook = h,
+    line = i + 1,
+    text = line.to_string (),
+    context = context.clone (),
+  })).collect ()
+
+deduped : Vec Found -> Vec Found
+deduped all = ((((all.iter ()).enumerate ()).filter (\p -> p.1.hook.starts_with "on" || !((all[0..p.0]).iter ().any (\q -> q.func == p.1.func && q.hook == p.1.hook)))).map (\p -> p.1.clone ())).collect ()
+
+-- The definitions in a file's text (for `=name` hooks).
+pub defined_in : &str -> &str -> Vec (String, String)
+defined_in file text = (((places text).into_iter ().filter (\p -> !p.in_test && !p.func.is_empty ())).map (\p -> (file.to_string (), p.func))).collect ()
+
+-- The kind of thing a hook is.
+pub kind_of_hook : &str -> Option Kind
+kind_of_hook h =
+  head = ((h.split ' ').next ()).unwrap_or ""
+  handler = ["key", "shortcut", "wheel", "pinch", "hot", "notify"].to_vec ()
+  event = ["kind", "edge", "lit", "link", "vpilot-state", "watch", "change", "source", "rpc"].to_vec ()
+  timer = ["sleep", "spaced", "timeout", "io-timeout"].to_vec ()
+  cli = ["flag", "fleet", "env"].to_vec ()
+  | h.starts_with "=" = None
+  | h.starts_with "on" || handler.contains (&head) = Some Kind::Handler
+  | event.contains (&head) = Some Kind::Event
+  | timer.contains (&head) = Some Kind::Timer
+  | head == "anim" = Some Kind::Animation
+  | cli.contains (&head) = Some Kind::Cli
+  | _ = None
+
+-- An entry's hooks: (hook, needle).
+pub hooks_of : &Entry -> Vec (String, Option String)
+hooks_of e = ((e.hook.split " | ").map (\h -> hook_and_needle h)).collect ()
+
+hook_and_needle : &str -> (String, Option String)
+hook_and_needle h =
+  | (h.split_once " ~ ") is Some (a, b) = (a.trim ().to_string (), Some (b.trim ().to_string ()))
+  | _                                   = (h.trim ().to_string (), None)
+
+-- The entry's file and definitions (`src/graph.vlt:shown,label_for`: the
+-- hooks are in each of them).
+pub file_fn : &Entry -> (String, Vec String)
+file_fn e = ((e.source.rsplit_once ':').map (\p -> (p.0.to_string (), ((p.1.split ',').map (\f -> f.trim ().to_string ())).collect ()))).unwrap_or ((e.source.clone (), Vec::new ()))
+
+-- What one of an entry's hooks names: the finds it resolves to (by index,
+-- one in each of its definitions), or why it names nothing (or more than one).
+pub resolved : &[Found] -> &Entry -> &str -> &Option String -> Result (Vec usize) String
+resolved found e hook needle =
+  ff = file_fn e
+  each = ((ff.1.iter ()).map (\f -> resolved_in found e (&ff.0) f hook needle)).collect () : Result (Vec (Vec usize)) String
+  each.map (\v -> v.concat ())
+
+resolved_in : &[Found] -> &Entry -> &str -> &str -> &str -> &Option String -> Result (Vec usize) String
+resolved_in found e file func hook needle =
+  same = ((((found.iter ()).enumerate ()).filter (\p -> p.1.file == file && p.1.func == func && p.1.hook == hook)).map (\p -> p.0)).collect () : Vec usize
+  on_line = ((same.iter ().copied ()).filter (\i -> needle.as_ref ().is_some_and (\n -> found[*i].text.contains (n.as_str ())))).collect () : Vec usize
+  around = ((same.iter ().copied ()).filter (\i -> needle.as_ref ().is_some_and (\n -> found[*i].context.contains (n.as_str ())))).collect () : Vec usize
+  picked =
+    | needle.is_none ()    = same.clone ()
+    | !on_line.is_empty () = on_line
+    | _                    = around
+  | picked.is_empty () = Err "{e.id}: {file}:{func} has no {hook}{needle_text needle}: it no longer exists (or moved)"
+  | picked.len () > 1 = Err "{e.id}: {file}:{func} has {picked.len ()} of {hook}{needle_text needle} (lines {lines_of found (&picked)}): add or sharpen a ` ~ needle`"
+  | _ = Ok picked
+
+needle_text : &Option String -> String
+needle_text n = (n.as_ref ().map (\s -> " ~ {s}")).unwrap_or_default ()
+
+lines_of : &[Found] -> &[usize] -> String
+lines_of found picked = (((picked.iter ()).map (\i -> found[*i].line.to_string ())).collect () : Vec String).join ", "
+
+-- What is wrong with one of an entry's hooks.
+hook_problems : &[Found] -> &[(String, String)] -> &Entry -> &(String, Option String) -> Vec String
+hook_problems found defs e hn =
+  ff = file_fn e
+  name = (hn.0.trim_start_matches '=').to_string ()
+  kind = kind_of_hook (&hn.0)
+  | hn.0.starts_with '=' && !defs.contains (&(ff.0.clone (), name.clone ())) = one (&"{e.id}: {ff.0} defines no {name}: it no longer exists")
+  | ff.1.is_empty () || ff.1.iter ().any (\f -> f.is_empty ()) = one (&"{e.id}: source {e.source} is not FILE:FN")
+  | hn.0.starts_with '=' = Vec::new ()
+  | kind.is_none () = one (&"{e.id}: {hn.0} is no kind of hook the lint knows")
+  | kind.is_some_and (\k -> k != e.kind) = one (&"{e.id}: {hn.0} is a {kind | ?}, the entry says {e.kind | ?}")
+  | (resolved found e (&hn.0) (&hn.1)) is Err why = one (&why)
+  | _ = Vec::new ()
+
+-- What is wrong with one entry, apart from its hooks.
+entry_problems : &[Found] -> &[(String, String)] -> &[String] -> &Entry -> Vec String
+entry_problems found defs vocabulary e =
+  frames = when (e.kind == Kind::Animation && e.keyframes.is_empty ()) (one (&"{e.id}: an animation without keyframes"))
+  states = ((e.states.iter ()).filter (\s -> !s.starts_with '=' && !vocabulary.contains (s))).map (\s -> "{e.id}: state {s} is not one of the model's states")
+  hooks = ((hooks_of e).into_iter ()).flat_map (\hn -> hook_problems found defs e (&hn))
+  ((frames.into_iter ().chain states).chain hooks).collect ()
+
+-- The finds an entry names.
+named_by : &[Found] -> &Entry -> Vec usize
+named_by found e = (((hooks_of e).into_iter ().filter (\hn -> !hn.0.starts_with '=')).flat_map (\hn -> (resolved found e (&hn.0) (&hn.1)).unwrap_or_default ())).collect ()
+
+-- Everything wrong between the model and the source: entries that name
+-- nothing (or something ambiguous, or of another kind), hooks no entry
+-- names, ids used twice, states the model does not declare, animations
+-- without keyframes.
+pub problems : &[Entry] -> &[Found] -> &[(String, String)] -> &[String] -> Vec String
+problems model found defs vocabulary =
+  twice = (((model.iter ()).enumerate ()).filter (\p -> (model[0..p.0]).iter ().any (\q -> q.id == p.1.id))).map (\p -> "{p.1.id}: the id is used twice")
+  own = (model.iter ()).flat_map (\e -> entry_problems found defs vocabulary e)
+  named = ((model.iter ()).flat_map (\e -> named_by found e)).collect () : BTreeSet usize
+  missing = (((found.iter ()).enumerate ()).filter (\p -> !named.contains (&p.0))).map (\p -> "missing from the model: {p.1.file}:{p.1.func} {p.1.hook} (line {p.1.line}: {p.1.text.trim ()})")
+  ((twice.chain own).chain missing).collect ()
+
+-- The model's entries per kind.
+pub counts : &[Entry] -> Vec (Kind, usize)
+counts model = (([Kind::Handler, Kind::Event, Kind::Timer, Kind::Animation, Kind::Cli].iter ()).map (\k -> (*k, (model.iter ().filter (\e -> e.kind == *k)).count ()))).collect ()
+
+-- What e2e coverage counts: one per (entry, state) pair (an entry with no
+-- states is one), and one per animation keyframe.
+pub pairs : &[Entry] -> usize
+pairs model = (model.iter ().map (\e -> (e.states.len ()).max 1 + e.keyframes.len ())).sum ()
+
+-- The source files: every src/*.vlt, by path from the crate's root.
+@cfg test
+sources : Vec (String, String)
+sources = rust
+  let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+  let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(root.join("src"))
+      .expect("src/ is readable")
+      .filter_map(|e| e.ok().map(|e| e.path()))
+      .filter(|p| p.extension().is_some_and(|x| x == "vlt"))
+      .collect();
+  files.sort();
+  files
+      .into_iter()
+      .map(|p| {
+          let text = std::fs::read_to_string(&p).expect("a source file is readable");
+          (format!("src/{}", p.file_name().unwrap_or_default().to_string_lossy()), text)
+      })
+      .collect()
+
+@cfg test
+import crate::spec::model::{model, states}
+
+@cfg test
+counted : &[Entry] -> String
+counted m = (((counts m).iter ().map (\c -> "  {c.0 | ?}: {c.1}")).collect () : Vec String).join "\n"
+
+test "the interaction model names every way into the app, and nothing that is gone"
+  files = sources ()
+  found = ((files.iter ()).flat_map (\f -> found_in (&f.0) (&f.1))).collect () : Vec Found
+  defs = ((files.iter ()).flat_map (\f -> defined_in (&f.0) (&f.1))).collect () : Vec (String, String)
+  vocabulary = ((states ()).iter ().map (\s -> s.0.to_string ())).collect () : Vec String
+  m = model ()
+  wrong = problems (&m) (&found) (&defs) (&vocabulary)
+  report = wrong.join "\n"
+  println! \-> "the interaction model: {m.len ()} entries, {pairs (&m)} (entry, state) pairs and keyframes\n{counted (&m)}"
+  eprintln! \-> "{report}"
+  assert_eq! \-> wrong.len () \-> 0
+
+@cfg test
+entry : &str -> Kind -> &str -> &str -> Entry
+entry id kind source hook = Entry {
+  id = id.to_string (),
+  kind,
+  source = source.to_string (),
+  hook = hook.to_string (),
+  states = Vec::new (),
+  keyframes = Vec::new (),
+  what = String::new (),
+}
+
+@cfg test
+sample : &'static str
+sample = """-- a sample
+pub app : Element
+app = rust
+  rsx! {{
+      span {{ class: "a", onclick: move |_| back(), {{ic(Icon::Back)}} }}
+      span {{ class: "b", onclick: move |_| forward(), {{ic(Icon::Forward)}} }}
+      input {{ oninput: move |e| typed(e) }}
+  }}
+
+keyed : Event -> ()
+keyed e = rust
+  match e.key() {{
+      Key::Escape => close(),
+      Key::Character(c) if c.eq_ignore_ascii_case("k") => palette(),
+      _ => {{}}
+  }}
+
+waited : ()
+waited = rust
+  let _ = id_effect::sleep::<Never, HNil>(Duration::from_secs(6));
+  let _ = id_effect::sleep::<Never, HNil>(Duration::from_secs(7));
+
+test "not a way in"
+  span {{ onclick: move |_| nothing() }}
+
+@cfg test
+helper : ()
+helper = rust
+  span {{ onmouseup: move |_| nothing() }}
+"""
+
+@cfg test
+hooks_found : &[Found] -> Vec String
+hooks_found found = ((found.iter ()).map (\f -> "{f.func} {f.hook}")).collect ()
+
+@cfg test
+strings : &[&str] -> Vec String
+strings xs = (xs.iter ().map (\s -> s.to_string ())).collect ()
+
+test "the lint finds handlers, keys and timers by definition, and skips test code"
+  found = found_in "src/ui.vlt" (sample ())
+  assert_eq! \-> hooks_found (&found) \-> strings (&["app onclick", "app onclick", "app oninput", "keyed key Escape", "keyed key cmd+k", "waited sleep"])
+
+test "an entry names one handler by its needle; a missing, stale or ambiguous one is a problem"
+  found = found_in "src/ui.vlt" (sample ())
+  defs = defined_in "src/ui.vlt" (sample ())
+  none = Vec::new () : Vec String
+  good = [entry "back" Kind::Handler "src/ui.vlt:app" "onclick ~ Icon::Back", entry "fwd" Kind::Handler "src/ui.vlt:app" "onclick ~ Icon::Forward", entry "type" Kind::Handler "src/ui.vlt:app" "oninput", entry "esc" Kind::Handler "src/ui.vlt:keyed" "key Escape | key cmd+k", entry "wait" Kind::Timer "src/ui.vlt:waited" "sleep", entry "fn" Kind::Handler "src/ui.vlt:keyed" "=keyed"].to_vec ()
+  assert_eq! \-> problems (&good) (&found) (&defs) (&none) \-> none.clone ()
+  -- The model misses one.
+  short = (good[1..good.len ()]).to_vec ()
+  assert! \-> (problems (&short) (&found) (&defs) (&none)).iter ().any (\p -> p.starts_with "missing from the model: src/ui.vlt:app onclick")
+  -- The model names one that is gone, or one of two without a needle.
+  mut stale = good.clone ()
+  stale.push (entry "gone" Kind::Handler "src/ui.vlt:app" "onclick ~ Icon::Gone")
+  stale.push (entry "vague" Kind::Handler "src/ui.vlt:app" "onclick")
+  stale.push (entry "nofn" Kind::Handler "src/ui.vlt:app" "=nowhere")
+  ps = problems (&stale) (&found) (&defs) (&none)
+  assert! \-> ps.iter ().any (\p -> p.starts_with "gone:" && p.contains "no longer exists")
+  assert! \-> ps.iter ().any (\p -> p.starts_with "vague:" && p.contains "has 2 of onclick")
+  assert! \-> ps.iter ().any (\p -> p.starts_with "nofn:")
+  -- An entry of the wrong kind, an id twice, an undeclared state.
+  mut odd = good.clone ()
+  odd.push (entry "back" Kind::Timer "src/ui.vlt:app" "onclick ~ Icon::Back")
+  mut st = entry "s" Kind::Handler "src/ui.vlt:app" "oninput"
+  st.states := ["nowhere".to_string ()].to_vec ()
+  odd.push st
+  qs = problems (&odd) (&found) (&defs) (&none)
+  assert! \-> qs.iter ().any (\p -> p.contains "used twice")
+  assert! \-> qs.iter ().any (\p -> p.contains "is a Some(Handler), the entry says Timer")
+  assert! \-> qs.iter ().any (\p -> p.contains "state nowhere")
+
+test "the lint reads hotspots, graph kinds and edges, the CLI's options"
+  hot = found_in "src/scene.vlt" "drawn : ()\ndrawn = out.push (Hot x y w h \"allow:{{p.id}}\")\n"
+  assert_eq! \-> hooks_found (&hot) \-> strings (&["drawn hot allow"])
+  g = found_in "src/graph.vlt" "shown : ()\nshown =\n  | k == \"Session\" = pointed tg \"waits_for\" id\n  | _ = (out (&stmts) \"part_of\").is_some ()\n"
+  assert_eq! \-> hooks_found (&g) \-> strings (&["shown kind Session", "shown edge waits_for", "shown edge part_of"])
+  c = found_in "src/cli.vlt" "parsed : ()\nparsed =\n  | args[0] == \"--demo\" = 1\n  | flag == \"--lens\" = 2\n"
+  assert_eq! \-> hooks_found (&c) \-> strings (&["parsed flag --demo", "parsed flag --lens"])
+
+test "an entry names a hook in each of several definitions; a key an event is made of is no handler"
+  text = "shown : ()\nshown = k == \"Turn\"\n\nlabel_for : ()\nlabel_for = k == \"Turn\"\n"
+  found = found_in "src/graph.vlt" text
+  defs = defined_in "src/graph.vlt" text
+  none = Vec::new () : Vec String
+  both = [entry "turn" Kind::Event "src/graph.vlt:shown,label_for" "kind Turn"].to_vec ()
+  assert_eq! \-> problems (&both) (&found) (&defs) (&none) \-> none.clone ()
+  half = [entry "turn" Kind::Event "src/graph.vlt:shown" "kind Turn"].to_vec ()
+  assert! \-> (problems (&half) (&found) (&defs) (&none)).iter ().any (\p -> p.starts_with "missing from the model: src/graph.vlt:label_for kind Turn")
+  wrong = [entry "turn" Kind::Event "src/graph.vlt:shown,label_for,nowhere" "kind Turn"].to_vec ()
+  assert! \-> (problems (&wrong) (&found) (&defs) (&none)).iter ().any (\p -> p.contains "src/graph.vlt:nowhere has no kind Turn")
+  made = found_in "src/shot.vlt" "steps : ()\nsteps = rust\n  let k = KeyEvent {{ key: Key::Escape, code: 1 }};\n"
+  assert! \-> made.is_empty ()

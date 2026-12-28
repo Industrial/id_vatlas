@@ -65,3 +65,17 @@ voltaic!(shot);
 voltaic!(cli);
 voltaic!(cpu);
 voltaic!(app);
+
+/// The interaction model (`spec/model.vlt`) and its lint (`spec/lint.vlt`).
+pub mod spec {
+    macro_rules! spec {
+        ($name:ident) => {
+            pub mod $name {
+                include!(concat!(env!("OUT_DIR"), "/spec/", stringify!($name), ".rs"));
+            }
+        };
+    }
+
+    spec!(model);
+    spec!(lint);
+}
