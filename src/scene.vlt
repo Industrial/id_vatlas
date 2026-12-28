@@ -1472,22 +1472,39 @@ curve_marks out l c d kept opened now =
     text =
       | *pred == "waits_for" && now > d.3 = "{edge_words pred} · {age (now - d.3)}"
       | _                                 = edge_words pred
-    -- Said once for the edges of one kind from one box (the first, the highest).
-    said = kept.iter ().any (\k -> k.0 == *from && k.2 == *pred && (k.1 < *to))
-    -- Just above where it leaves, clear of the line (and of an open card's
-    -- slot outline).
-    lx =
-      | open && away && chip.is_some () = x0 + 42.0 * z
-      | open                            = p.0 + p.2 + 24.0 * z
-      | horizontal && x1 >= x0          = x0 + 8.0 * z
-      | horizontal                      = x0 - 8.0 * z - tw (&text) ((10.5 * z).min 11.0) 400
-      | _                               = x0 + 6.0 * z
-    ly =
-      | horizontal = y0 - 9.0 * z
-      | _          = (y0 + y1) / 2.0
+    -- Said once for the edges of one kind from one box: from an open card
+    -- by the lowest (its label sits in that curve's bend, under the
+    -- others), elsewhere by the first.
+    said =
+      | open = kept.iter ().any (\k -> k.0 == *from && k.2 == *pred && k.1 != *to && (l.bodies.get (k.1.as_str ())).is_some_and (\o -> (o.y, &k.1) > (b.y, to)))
+      | _    = kept.iter ().any (\k -> k.0 == *from && k.2 == *pred && (k.1 < *to))
+    lx = label_x open (away && chip.is_some ()) horizontal (x0, x1) (tw (&text) ((10.5 * z).min 11.0) 400) z
+    ly = label_y open (away && chip.is_some ()) horizontal (y0, y1) z
     | !said =
       edge_label out (&text) lx ly c
   ()
+
+-- Where an edge's label starts. From an open card's side: 24 into the
+-- curve; from its branch chip (what it reached outside its region): 46 in.
+-- Elsewhere just beside where it leaves, clear of the line.
+label_x : bool -> bool -> bool -> (f64, f64) -> f64 -> f64 -> f64
+label_x open chipped horizontal xs w z =
+  | open && chipped            = xs.0 + 46.0 * z
+  | open                       = xs.0 + 24.0 * z
+  | horizontal && xs.1 >= xs.0 = xs.0 + 8.0 * z
+  | horizontal                 = xs.0 - 8.0 * z - w
+  | _                          = xs.0 + 6.0 * z
+
+-- The height an edge's label is centred on. From an open card's side: the
+-- curve's middle, in its bend (Target.dc.html's on branch, edited,
+-- spawned); from its branch chip: under the far end (opened). Elsewhere
+-- just above where it leaves.
+label_y : bool -> bool -> bool -> (f64, f64) -> f64 -> f64
+label_y open chipped horizontal ys z =
+  | open && chipped = ys.1 + 15.5 * z
+  | open            = (ys.0 + ys.1) / 2.0
+  | horizontal      = ys.0 - 9.0 * z
+  | _               = (ys.0 + ys.1) / 2.0
 
 -- Whether an open card's edge goes out of its region (it leaves from its
 -- branch's chip, not from the card's side).
@@ -1690,6 +1707,79 @@ test "an open card's edges: only what its tool calls edited is violet, each labe
   last_curve = ((ms.iter ().enumerate ()).filter (\p -> (curve_colour p.1).is_some ())).map (\p -> p.0)
   first_rect = ((ms.iter ().enumerate ()).find (\p -> rect_mark p.1)).map (\p -> p.0)
   assert! \-> last_curve.fold 0 (\a b -> a.max b) < first_rect.unwrap_or 0
+
+-- The target board as `--demo target` opens it: s2 open at 100 %.
+@cfg test
+target_board : (crate::ui::Wiring, crate::state::Atlas)
+target_board =
+  w = crate::shot::scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0
+  a = crate::state::opened_at (w.initial.clone ()) ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0
+  (w, a)
+
+-- Target.dc.html's edge text (canvas px: x where it starts, its baseline
+-- less 4.5 for the middle of 10.5 px Inter).
+test "an open card's edge labels sit in their curves' bends as in the target"
+  ms = crate::state::marks_of (&target_board ().1)
+  want = [("on branch", 584.0, 312.5), ("edited", 586.0, 387.5), ("opened", 886.0, 555.5), ("spawned", 580.0, 672.0)]
+  want.iter ().for_each (\w -> label_near (&ms) w.0 w.1 w.2)
+
+@cfg test
+label_near : &[Mark] -> &str -> f64 -> f64 -> ()
+label_near ms text x y =
+  at = (ms.iter ().find_map (\m -> label_at m text)).expect text
+  assert! \-> (at.0 - x).abs () <= 6.0 && (at.1 - y).abs () <= 8.0
+  ()
+
+@cfg test
+label_at : &Mark -> &str -> Option (f64, f64)
+label_at m want =
+  | m is Text x y _ _ t _ _ && t.as_str () == want = Some ((*x, *y))
+  | _ = None
+
+test "a change note's colours: a count with passed or failed takes its colour, one word alone stays plain"
+  rest = faint ()
+  assert_eq! \-> word_colours (&["+58"]) rest \-> vec![rest]
+  assert_eq! \-> word_colours (&["new"]) rest \-> vec![rest]
+  assert_eq! \-> word_colours (&["+5", "−4"]) rest \-> vec![green (), red ()]
+  assert_eq! \-> word_colours (&["33", "passed", "·", "1m", "12s"]) rest \-> vec![green (), green (), rest, rest, rest]
+  assert_eq! \-> word_colours (&["2", "failed"]) rest \-> vec![red (), red ()]
+  assert_eq! \-> word_colours (&["exit", "1", "error"]) rest \-> vec![rest, rest, red ()]
+  assert_eq! \-> word_colours (&["3", "files"]) rest \-> vec![rest, rest]
+
+-- The board as `atlas --screenshot F --demo target --size 1440x900` draws
+-- it, against docs/mockups/target/Target.png: over the canvas, at most this
+-- share of pixels may be off by more than 24 in a channel (0.8.0: 8.0 %,
+-- after the scene stream's fixes 4.5 %: antialiased text never matches).
+test "the target board's canvas matches Target.png"
+  board = target_board ()
+  s = (crate::shot::shot (crate::ui::Wiring { initial = board.1, ...board.0 }) 1440 900).expect "a shot"
+  target = target_png ()
+  off = off_share (&s.pixels) (&target) 1440 (56, 52, 1440, 900) 24
+  assert! \-> off < 0.05
+
+@cfg test
+target_png : Vec u8
+target_png = rust
+  let bytes: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/mockups/target/Target.png"));
+  let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+  let mut reader = decoder.read_info().expect("png header");
+  let mut buf = vec![0; reader.output_buffer_size()];
+  let info = reader.next_frame(&mut buf).expect("png frame");
+  let n = info.color_type.samples();
+  buf[..info.buffer_size()].chunks(n).flat_map(|p| [p[0], p[1], p[2], 255]).collect()
+
+-- The share of a box's pixels (x0, y0, x1, y1) whose colour is off by more
+-- than `tol` in some channel.
+@cfg test
+off_share : &[u8] -> &[u8] -> u32 -> (u32, u32, u32, u32) -> u8 -> f64
+off_share a b width area tol = rust
+  let (x0, y0, x1, y1) = area;
+  let total = f64::from((x1 - x0) * (y1 - y0));
+  let off = (y0..y1)
+      .flat_map(|y| (x0..x1).map(move |x| ((y * width + x) * 4) as usize))
+      .filter(|&i| (0..3).any(|k| a[i + k].abs_diff(b[i + k]) > tol))
+      .count();
+  off as f64 / total
 
 @cfg test
 curve_colour : &Mark -> Option Rgba
