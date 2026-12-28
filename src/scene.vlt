@@ -405,12 +405,12 @@ counted acc st =
 
 -- A slot: a dashed outline with its label sitting on the top border; an
 -- empty one is the button that starts a session there. A host's own
--- sessions have no outline.
+-- sessions have no outline, nor has a plain slot (its label is empty).
 container_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> ()
 container_marks out g l id b c d =
   bare = !(l.bodies.values ().any (\x -> x.parent.as_deref () == Some (id.as_str ())))
   z = c.zoom
-  | d >= Hosts && !id.starts_with "group:" =
+  | d >= Hosts && !id.starts_with "group:" && !b.label.is_empty () =
     s = screen_box b c
     out.push (Rect s.0 s.1 s.2 s.3 (11.0 * z) 0x00000000 (line2 ()) 1.0 true)
     | bare && d >= Glance =
