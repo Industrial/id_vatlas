@@ -1,7 +1,356 @@
--- Area: animations. Animations: drawers, the camera, the pulse, on the test clock.
--- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+-- Area: animations. The drawers' slides, the camera's flights, the minimap's
+-- pulse and the shell's timers, each stepped on the test clock (`advance`)
+-- and asserted keyframe by keyframe (spec/model.vlt's keyframes, verbatim).
+--
+-- The frame clock ticks every 16 ms while something moves; a motion starts
+-- at the first tick after the transition that asked for it, so a step's
+-- "0 ms" is one `advance 16` after the act. Progress shows in the dump as
+-- `data-anim` (`drawer-lenses:0.5`, linear, in thousandths); a drawer's
+-- offset as its inline `style`; the camera on screen as `#canvas`'s
+-- `camera` (centre and zoom, src/driver.vlt `camera_line`).
 
-import id_vbdd::tree::{Feature, feature}
+import id_vbdd::tree::{Expect, Feature, Scenario, Step, advance, attr, dump, feature, given_act, given_fixture, hidden, rule, scenario, text, then_frame}
+
+import crate::spec::steps::{act, clicks, has, lacks_node, sees, settle, shows}
+
+-- A keyframe of `entry`, asserted on the dump.
+frame : &str -> &str -> Expect -> Step
+frame entry kf e = then_frame entry kf (dump ()) e
+
+-- What animates on `sel`, as its `data-anim` ("" when still).
+anim_on : &str -> &str -> Expect
+anim_on sel v = attr sel "data-anim" v
+
+-- A drawer's inline style ("" when it rests open).
+style_of : &str -> &str -> Expect
+style_of sel v = attr sel "style" v
+
+-- The camera on screen.
+camera_at : &str -> Expect
+camera_at v = attr "#canvas" "camera" v
+
+-- The test clock moved on by `ms` while something moves: the frame clock's
+-- ticks, every sleep on the test clock.
+frames : u64 -> Step
+frames ms = act (&["timer.frame@driven", "timer.test-clock@driven"]) (advance ms)
+
+-- The lens drawer.
+pub const LENS : &str = "anim.drawer.lenses"
+pub const L0 : &str = "0 ms: off the canvas's left edge, shadow and all"
+pub const L1 : &str = "80 ms: more than half in (ease-out), no fade"
+pub const L2 : &str = "160 ms: at its edge, no inline style"
+pub const L3 : &str = "closing 80 ms: less than half in"
+pub const L4 : &str = "closing 160 ms: gone from the document"
+
+-- The History drawer.
+pub const HIST : &str = "anim.drawer.history"
+pub const H0 : &str = "0 ms: below the canvas's bottom edge"
+pub const H1 : &str = "80 ms: more than half up (ease-out), no fade"
+pub const H2 : &str = "160 ms: at its edge, no inline style"
+pub const H3 : &str = "closing 80 ms: less than half up"
+pub const H4 : &str = "closing 160 ms: gone from the document"
+
+-- The camera.
+pub const CAM : &str = "anim.camera"
+pub const C0 : &str = "0 ms: where the camera was on screen"
+pub const C1 : &str = "110 ms: halfway (ease in and out), the zoom geometric"
+pub const C2 : &str = "220 ms: at the target"
+
+-- The minimap's pulse.
+pub const PULSE : &str = "anim.pulse"
+pub const P0 : &str = "0 ms: a ring at each amber minimap dot"
+pub const P1 : &str = "300 ms: the ring grown and half faded"
+pub const P2 : &str = "600 ms: no ring"
+
+-- The target picture's camera (s2 open, framed as the picture) and the
+-- zoom buttons' 1.25 steps from it.
+pub const AT_100 : &str = "652.0 391.0 100.0%"
+pub const AT_MID : &str = "652.0 391.0 112.5%"
+pub const AT_125 : &str = "652.0 391.0 125.0%"
+pub const AT_156 : &str = "652.0 391.0 156.3%"
+
+-- The lens drawer opened from the rail: it slides in from the left, its
+-- edge (and shadow, 64 px) 320 px off at the start, 40 px at half time
+-- (ease-out: 7/8 of the way), its own CSS at the end; then closed, it
+-- slides out the same way and leaves the document.
+lens_drawer : Scenario
+lens_drawer =
+  d = "#drawer-lenses"
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    clicks (&["rail.lenses@=closed", "anim.drawer.lenses@=opening"]) "#rail-lenses",
+    -- Nothing moves until the clock does.
+    lacks_node d,
+    frames 16,
+    frame LENS L0 (style_of d "left: -320px;"),
+    frame LENS L0 (anim_on d "drawer-lenses:0"),
+    frames 80,
+    frame LENS L1 (style_of d "left: -40px;"),
+    frame LENS L1 (anim_on d "drawer-lenses:0.5"),
+    frames 80,
+    frame LENS L2 (style_of d ""),
+    frame LENS L2 (anim_on d ""),
+    sees d,
+    clicks (&["lenses.close@lenses", "anim.drawer.lenses@=closing"]) "#drawer-close",
+    frames 16,
+    shows (anim_on d "drawer-lenses:0"),
+    shows (style_of d ""),
+    frames 80,
+    frame LENS L3 (style_of d "left: -280px;"),
+    frame LENS L3 (anim_on d "drawer-lenses:0.5"),
+    frames 80,
+    frame LENS L4 (lacks_sel d),
+  ].to_vec ()
+  scenario "lens-drawer" "the lens drawer slides in from the left in 160 ms, and out again" steps
+
+-- No node matches `sel` (as an expectation, for a keyframe).
+lacks_sel : &str -> Expect
+lacks_sel sel = id_vbdd::tree::missing sel
+
+-- The History drawer opened from the top bar: it slides up from below the
+-- canvas (196 px and its 64 px shadow below at the start), and down again.
+history_drawer : Scenario
+history_drawer =
+  d = "#drawer-history"
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    clicks (&["top.history@=closed", "anim.drawer.history@=opening"]) "#history-toggle",
+    lacks_node d,
+    frames 16,
+    frame HIST H0 (style_of d "bottom: -260px;"),
+    frame HIST H0 (hidden d),
+    frame HIST H0 (anim_on d "drawer-history:0"),
+    frames 80,
+    frame HIST H1 (style_of d "bottom: -33px;"),
+    frame HIST H1 (anim_on d "drawer-history:0.5"),
+    frames 80,
+    frame HIST H2 (style_of d ""),
+    frame HIST H2 (anim_on d ""),
+    sees d,
+    clicks (&["history.close@history", "anim.drawer.history@=closing"]) "#history-close",
+    frames 16,
+    shows (anim_on d "drawer-history:0"),
+    frames 80,
+    frame HIST H3 (style_of d "bottom: -228px;"),
+    frame HIST H3 (anim_on d "drawer-history:0.5"),
+    frames 80,
+    frame HIST H4 (lacks_sel d),
+  ].to_vec ()
+  scenario "history-drawer" "the History drawer slides up from the bottom in 160 ms, and down again" steps
+
+-- Zoom in on the target picture: the camera eases 220 ms from 100% to
+-- 125%, its zoom geometric (halfway in time it is at 112.5%, where a
+-- straight line would be at 113.2%); the zoom shown is the target's at once.
+camera_flight : Scenario
+camera_flight =
+  steps = [
+    given_fixture "target",
+    sees "#node:agent:s2",
+    shows (camera_at AT_100),
+    shows (anim_on "#canvas" ""),
+    clicks (&["zoom.in", "anim.camera@=flight"]) "#zoom-in",
+    shows (text "#zoom-pct" "125%"),
+    frames 16,
+    frame CAM C0 (camera_at AT_100),
+    frame CAM C0 (anim_on "#canvas" "camera:0"),
+    frames 112,
+    frame CAM C1 (camera_at AT_MID),
+    frame CAM C1 (anim_on "#canvas" "camera:0.509"),
+    frames 112,
+    frame CAM C2 (camera_at AT_125),
+    frame CAM C2 (anim_on "#canvas" ""),
+  ].to_vec ()
+  scenario "flight" "the camera eases 220 ms to where a zoom put it, the zoom geometric" steps
+
+-- Zoom in again mid-flight: the new flight starts from where the camera is
+-- on screen (no jump back or forward), and ends at the new target.
+camera_retargeted : Scenario
+camera_retargeted =
+  steps = [
+    given_fixture "target",
+    sees "#node:agent:s2",
+    clicks (&["zoom.in"]) "#zoom-in",
+    frames 16,
+    frames 112,
+    shows (camera_at AT_MID),
+    clicks (&["zoom.in", "anim.camera@=retargeted"]) "#zoom-in",
+    shows (text "#zoom-pct" "156%"),
+    frames 16,
+    shows (camera_at AT_MID),
+    shows (anim_on "#canvas" "camera:0"),
+    frames 224,
+    shows (camera_at AT_156),
+    shows (anim_on "#canvas" ""),
+  ].to_vec ()
+  scenario "retargeted" "a new target mid-flight flies on from where the camera is" steps
+
+-- A press on the canvas mid-flight stops the camera where it is on screen,
+-- and it stays there: the zoom shown becomes that one.
+camera_pressed : Scenario
+camera_pressed =
+  steps = [
+    given_fixture "target",
+    sees "#node:agent:s2",
+    clicks (&["zoom.in"]) "#zoom-in",
+    frames 16,
+    frames 112,
+    shows (camera_at AT_MID),
+    clicks (&["canvas.press@live", "anim.camera@=pressed"]) "#canvas",
+    shows (anim_on "#canvas" ""),
+    shows (camera_at AT_MID),
+    frames 400,
+    shows (camera_at AT_MID),
+    shows (text "#zoom-pct" "112%"),
+  ].to_vec ()
+  scenario "pressed" "a press stops the flight where the camera is" steps
+
+-- A new event pulses the minimap's dots once, 600 ms; the events a window
+-- first sees (the evening's history) do not. Under the driver the demo
+-- stays still, so the new events are a command's: a prompt sent to STIG
+-- check (s2 still waits on a request: its minimap dot stays amber, and
+-- the ring grows from it).
+pulse : Scenario
+pulse =
+  steps = [
+    given_fixture "evening",
+    has "#node:agent:stig",
+    sees "#hot:minimap",
+    -- The first frames see the history (and the camera settles): no pulse.
+    frames 16,
+    frames 240,
+    shows (anim_on "#canvas" ""),
+    given_act (id_vbdd::tree::click "#node:agent:stig"),
+    given_act (id_vbdd::tree::click "#node:agent:stig"),
+    settle 400,
+    shows (anim_on "#canvas" ""),
+    sees "#composer-agent:stig",
+    given_act (id_vbdd::tree::click "#composer-agent:stig"),
+    given_act (id_vbdd::tree::type_text "go on"),
+    given_act (id_vbdd::tree::key "Enter"),
+    shows (text "#needs" "1 needs you"),
+    act (&["anim.pulse", "timer.frame@driven"]) (advance 16),
+    frame PULSE P0 (anim_on "#canvas" "pulse:0"),
+    frames 304,
+    frame PULSE P1 (anim_on "#canvas" "pulse:0.507"),
+    frames 304,
+    frame PULSE P2 (anim_on "#canvas" ""),
+    frame PULSE P2 (anim_on "#app" ""),
+  ].to_vec ()
+  scenario "minimap" "a new event pulses the minimap's dots once, not the first ones a window sees" steps
+
+-- The frame clock stops when nothing moves: the clock moved on a second
+-- after a flight changes nothing more.
+frames_stop : Scenario
+frames_stop =
+  steps = [
+    given_fixture "target",
+    sees "#node:agent:s2",
+    clicks (&["zoom.in"]) "#zoom-in",
+    frames 240,
+    shows (camera_at AT_125),
+    frames 1000,
+    shows (camera_at AT_125),
+    shows (anim_on "#app" ""),
+  ].to_vec ()
+  scenario "stop" "the frame clock runs while something moves, and stops after" steps
+
+-- The canvas-size tick: the state's camera keeps the painted canvas's size,
+-- so the open card's composer (laid over the painted box) shows.
+sync_driven : Scenario
+sync_driven =
+  steps = [
+    given_fixture "target",
+    sees "#node:agent:s2",
+    act (&["timer.sync@driven", "timer.test-clock@driven"]) (advance 50),
+    sees "#composer-agent:s2",
+    act (&["timer.sync@driven"]) (advance 50),
+    shows (camera_at AT_100),
+    sees "#composer-agent:s2",
+  ].to_vec ()
+  scenario "sync" "every 50 ms the camera keeps the painted canvas's size" steps
+
+-- The same in the real window (an Xvfb of the Driver's own): its frame
+-- clock steps a flight, its size tick keeps the composer on the painted box.
+in_window : Scenario
+in_window =
+  steps = [
+    given_fixture "target+window",
+    sees "#node:agent:s2",
+    act (&["timer.sync@window"]) (advance 50),
+    sees "#composer-agent:s2",
+    shows (camera_at AT_100),
+    clicks (&["zoom.in"]) "#zoom-in",
+    act (&["timer.frame@window"]) (advance 16),
+    shows (anim_on "#canvas" "camera:0"),
+    act (&["timer.frame@window"]) (advance 112),
+    shows (camera_at AT_MID),
+    shows (anim_on "#canvas" "camera:0.509"),
+    act (&["timer.frame@window"]) (advance 112),
+    shows (camera_at AT_125),
+    shows (anim_on "#canvas" ""),
+  ].to_vec ()
+  scenario "window" "the window's frame clock and size tick, on the test clock" steps
+
+-- An empty prompt refused: the status bar shows the error, in red, for
+-- 6 s. The same error again gets its own 6 s.
+error_same : Scenario
+error_same =
+  err = "Send prompt on s2 · vgateway refused: an empty prompt"
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    given_act (id_vbdd::tree::click "#node:agent:s2"),
+    given_act (id_vbdd::tree::click "#node:agent:s2"),
+    settle 400,
+    sees "#hot:send:agent:s2",
+    given_act (id_vbdd::tree::click "#hot:send:agent:s2"),
+    shows (text "#status-hint" err),
+    has ".hints.err",
+    settle 1000,
+    act (&["timer.error@=same-error"]) (id_vbdd::tree::click "#hot:send:agent:s2"),
+    shows (text "#status-hint" err),
+    -- The first error's 6 s are over; the second's are not.
+    settle 5008,
+    has ".hints.err",
+    settle 992,
+    lacks_node ".hints.err",
+  ].to_vec ()
+  scenario "same-error" "an error shows 6 s; the same error again gets its own 6 s" steps
+
+-- A newer, different error replaces the shown one and gets its own 6 s.
+error_newer : Scenario
+error_newer =
+  steps = [
+    given_fixture "evening",
+    -- After the live script's change to s1 (its title).
+    has "#node:agent:stig",
+    given_act (id_vbdd::tree::click "#node:agent:s2"),
+    given_act (id_vbdd::tree::click "#node:agent:s2"),
+    settle 400,
+    given_act (id_vbdd::tree::click "#hot:send:agent:s2"),
+    shows (text "#status-hint" "Send prompt on s2 · vgateway refused: an empty prompt"),
+    settle 600,
+    given_act (id_vbdd::tree::click "#node:agent:s1"),
+    given_act (id_vbdd::tree::click "#node:agent:s1"),
+    settle 400,
+    act (&["timer.error@=newer-error"]) (id_vbdd::tree::click "#hot:send:agent:s1"),
+    shows (text "#status-hint" "Send prompt on s1 · transcript facts refused: an empty prompt"),
+    settle 5008,
+    shows (text "#status-hint" "Send prompt on s1 · transcript facts refused: an empty prompt"),
+    settle 992,
+    lacks_node ".hints.err",
+  ].to_vec ()
+  scenario "newer-error" "a newer error replaces the shown one, for its own 6 s" steps
 
 pub area : Feature
-area = feature "animations" "Animations: drawers, the camera, the pulse, on the test clock" (Vec::new ())
+area =
+  rules = [
+    rule "drawers" "A drawer slides in 160 ms (ease-out, no fade), and out again" ([lens_drawer (), history_drawer ()].to_vec ()),
+    rule "camera" "The camera eases 220 ms; a new target flies on from where it is; a press stops it" ([camera_flight (), camera_retargeted (), camera_pressed ()].to_vec ()),
+    rule "pulse" "A new event pulses the minimap's dots once" ([pulse ()].to_vec ()),
+    rule "frames" "The frame clock and the size tick, headless and in the window" ([frames_stop (), sync_driven (), in_window ()].to_vec ()),
+    rule "errors" "An error shows in the status bar for 6 s" ([error_same (), error_newer ()].to_vec ()),
+  ].to_vec ()
+  feature "animations" "Animations: drawers, the camera, the pulse, on the test clock" rules
