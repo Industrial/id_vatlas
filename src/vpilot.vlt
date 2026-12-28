@@ -188,14 +188,13 @@ session_in id =
 pub slot_in : &str -> Option u64
 slot_in id = ((id.rsplit "agent-").next ()).and_then (\n -> n.parse ().ok ())
 
--- Atlas's state for vpilot's: a session that waits for a
--- permission answer or a dialog is waiting on you; one that waits for its
--- next prompt is idle (it needs nobody).
+-- Atlas's state for vpilot's: a session that waits for a prompt, a
+-- permission answer or a dialog is waiting (`waits_for` says on what: only
+-- an answer or a dialog needs the person, see `lens::needs_me`).
 pub agent_state : &str -> &'static str
 agent_state s =
   | s == "running"                                   = "running"
-  | s == "awaiting-permission" || s.starts_with "dialog" = "waiting"
-  | s == "idle"                                      = "idle"
+  | s == "idle" || s == "awaiting-permission" || s.starts_with "dialog" = "waiting"
   | s == "stopped"                                   = "stopped"
   | _                                                = "starting"
 
@@ -648,8 +647,8 @@ test "a tool call's input says what it works on"
   assert_eq! \-> input_summary "{{\"file_path\":\"/w/calc.py\"}}" \-> "/w/calc.py"
   assert_eq! \-> input_summary "{{\"command\":\"git status\\ngit log\"}}" \-> "git status"
 
-test "a session waiting for its next prompt is idle; a permission answer or a dialog is waiting on you"
-  assert_eq! \-> agent_state "idle" \-> "idle"
+test "a session waiting for its next prompt needs nobody; a permission answer or a dialog is waiting on you"
+  assert_eq! \-> agent_state "idle" \-> "waiting"
   assert_eq! \-> agent_state "awaiting-permission" \-> "waiting"
   assert_eq! \-> agent_state "dialog:question" \-> "waiting"
   mut a = node ("agent:v1".to_string ()) Kind::Agent ("v1".to_string ()) (props (&[("state", (agent_state "idle").to_string ()), ("waits for", (waits_for "idle").to_string ())]))
