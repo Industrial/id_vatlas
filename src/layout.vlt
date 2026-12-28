@@ -525,10 +525,9 @@ packed_blocks : &[Column] -> Column
 packed_blocks blocks =
   tallest = (blocks.iter ().map (\b -> b.1)).fold zero (\a b -> a.max b)
   total = (blocks.iter ().map (\b -> b.1 + row_gap)).fold zero (\a b -> a + b) - row_gap
-  -- Two blocks never make two columns (a laptop's session over its free slot).
   tall =
-    | total <= 1.8 * tallest || blocks.len () <= 2 = total
-    | _                                            = tallest
+    | total <= 1.8 * tallest = total
+    | _                      = tallest
   cols = blocks.iter ().fold (Vec::new ()) (\cs b -> with_block cs b tall)
   placed = cols.iter ().fold ((zero, zero, Vec::new ())) (\acc col -> with_col acc col tall)
   (placed.0 - col_gap, placed.1, placed.2)
@@ -596,7 +595,9 @@ with_pinned_y ys col i =
 with_block : Vec (Vec Column) -> &Column -> f64 -> Vec (Vec Column)
 with_block cs b tall =
   used = (cs.last ().map (\c -> (c.iter ().map (\x -> x.1 + row_gap)).fold zero (\a v -> a + v))).unwrap_or 0.0
-  fits = cs.last ().is_some () && used + b.1 <= tall + 0.5
+  -- A free slot (a container and nothing in it) never opens a column.
+  free = b.2.len () == 1 && b.2[0].1.role == Container
+  fits = cs.last ().is_some () && (used + b.1 <= tall + 0.5 || free)
   mut out = cs
   | fits =
     last = out.len () - 1
