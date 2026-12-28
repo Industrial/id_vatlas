@@ -25,6 +25,9 @@ pub data Chat
   pub scroll   (BTreeMap String f64)
   -- The nodes the person marked, to act on together.
   pub marked   (BTreeSet String)
+  -- The turn whose prompt the pointer is over (its fork, retry and edit
+  -- show then, §4.1).
+  pub hover    (Option String)
 
 -- A text statement: `pred`, else the blob `pred_ref` names ("…" until it is
 -- in); none when the node has neither.
@@ -94,6 +97,18 @@ watched chat card on =
     out.watching.remove (&card)
     out.partials.remove (&card)
   out
+
+-- The turn a hotspot under the pointer belongs to: a prompt (its bubble) or
+-- one of its branch links.
+pub hover_from : Option String -> Option String
+hover_from hot =
+  ((hot.as_ref ()).and_then (\h -> (((h.strip_prefix "prompt:").or (h.strip_prefix "fork:")).or (h.strip_prefix "retry:")).or (h.strip_prefix "edit:"))).map (\t -> t.to_string ())
+
+pub hovered : Chat -> Option String -> Chat
+hovered chat turn = Chat {
+  hover = turn,
+  ...chat
+}
 
 pub toggled_thought : Chat -> String -> Chat
 toggled_thought chat id =
@@ -298,3 +313,9 @@ test "thoughts unfold and fold, threads scroll but not past the latest line, par
   assert_eq! \-> c2.scroll["a"] \-> 0.0
   c3 = with_partial (with_partial (Chat::default ()) ("a".to_string ()) ("Look".to_string ())) ("a".to_string ()) (String::new ())
   assert! \-> c3.partials.is_empty ()
+
+test "the pointer over a prompt or its branch links hovers its turn"
+  assert_eq! \-> hover_from (Some ("prompt:turn:s2/1".to_string ())) \-> Some ("turn:s2/1".to_string ())
+  assert_eq! \-> hover_from (Some ("retry:turn:s2/1".to_string ())) \-> Some ("turn:s2/1".to_string ())
+  assert_eq! \-> hover_from (Some ("allow:perm:s2/2".to_string ())) \-> None
+  assert_eq! \-> hover_from None \-> None

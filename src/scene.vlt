@@ -947,7 +947,7 @@ at_of m results =
 item : &mut Vec Mark -> &Node -> &BTreeMap String Node -> &Chat -> &str -> f64 -> f64 -> f64 -> f64 -> bool -> bool -> &BTreeSet String -> f64
 item out m results chat dir x y w z deep messages said =
   kind = kind_name (&m.kind)
-  | kind == "Turn" && !messages   = turn_item out m x y w z
+  | kind == "Turn" && !messages   = turn_item out m chat x y w z
   | kind == "Turn"                = late_reply out m said x y w z
   | kind == "Message"             = message out m chat x y w z
   | kind == "Thinking"            = thought out m chat x y w z
@@ -970,9 +970,9 @@ late_reply out m said x y w z =
   | _           = y
 
 -- A turn with its own prompt, thought and reply.
-turn_item : &mut Vec Mark -> &Node -> f64 -> f64 -> f64 -> f64 -> f64
-turn_item out m x y w z =
-  y1 = ((node_prop m "prompt").map (\p -> branched_prompt out (&p) (m.id.clone ()) x y w z)).unwrap_or y
+turn_item : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
+turn_item out m chat x y w z =
+  y1 = ((node_prop m "prompt").map (\p -> branched_prompt out (&p) (m.id.clone ()) x y w z (chat.hover == Some (m.id.clone ())))).unwrap_or y
   y2 = ((node_prop m "thought").map (\t -> thought_line out (&"Thought for {t}") x y1 w z None)).unwrap_or y1
   r = (node_prop m "reply").or (node_prop m "error")
   (r.map (\t -> reply out (&t) x y2 w z)).unwrap_or y2
@@ -982,7 +982,7 @@ message out m chat x y w z =
   text = (crate::chat::text_of m "text" chat).unwrap_or_default ()
   user = node_prop m "role" == Some ("user".to_string ())
   | text.is_empty () = y
-  | user && (node_prop m "turn") is Some t = branched_prompt out (&text) t x y w z
+  | user && (node_prop m "turn") is Some t = branched_prompt out (&text) (t.clone ()) x y w z (chat.hover == Some t)
   | user             = bubble out (&text) x y w z
   | _                = reply out (&text) x y w z
 
@@ -1101,31 +1101,36 @@ bubble_at out text x y w z dashed =
   y + bh + step z
 
 -- A prompt's bubble, with fork, retry and edit beside it (left of the
--- bubble, at its foot): each a new session hanging off this turn.
-branched_prompt : &mut Vec Mark -> &String -> String -> f64 -> f64 -> f64 -> f64 -> f64
-branched_prompt out text turn x y w z =
+-- bubble, at its foot): each a new session hanging off this turn. They show
+-- while the pointer is over the prompt (`shown`); their hotspots stay, and
+-- the prompt's own (`prompt:TURN`) tells the shell where the pointer is.
+branched_prompt : &mut Vec Mark -> &String -> String -> f64 -> f64 -> f64 -> f64 -> bool -> f64
+branched_prompt out text turn x y w z shown =
   below = bubble out text x y w z
+  out.push (Hot x y w (below - step z - y) "prompt:{turn}")
   foot = below - step z - 14.0 * z
-  branch_row out turn foot x w z text
+  branch_row out turn foot x w z text shown
   below
 
 -- Fork, retry and edit as small icons, right to left, ending left of the
 -- bubble.
-branch_row : &mut Vec Mark -> String -> f64 -> f64 -> f64 -> f64 -> &String -> ()
-branch_row out turn y x w z text =
+branch_row : &mut Vec Mark -> String -> f64 -> f64 -> f64 -> f64 -> &String -> bool -> ()
+branch_row out turn y x w z text shown =
   size = 13.0 * z
   inner = (tw text size 400).min (w * 0.84)
   right = x + w - inner - 24.0 * z - 10.0 * z
-  x3 = hot_icon out right y z Icon::Edit (&"edit:{turn}")
-  x2 = hot_icon out x3 y z Icon::Retry (&"retry:{turn}")
-  _x1 = hot_icon out x2 y z Icon::Fork (&"fork:{turn}")
+  x3 = hot_icon out right y z Icon::Edit (&"edit:{turn}") shown
+  x2 = hot_icon out x3 y z Icon::Retry (&"retry:{turn}") shown
+  _x1 = hot_icon out x2 y z Icon::Fork (&"fork:{turn}") shown
   ()
 
--- A faint icon link ending at `right`; returns where the next one ends.
-hot_icon : &mut Vec Mark -> f64 -> f64 -> f64 -> Icon -> &str -> f64
-hot_icon out right y z icon action =
+-- A faint icon link ending at `right` (drawn when `shown`); returns where
+-- the next one ends.
+hot_icon : &mut Vec Mark -> f64 -> f64 -> f64 -> Icon -> &str -> bool -> f64
+hot_icon out right y z icon action shown =
   s = 14.0 * z
-  icon_at out icon (right - s) y s (faint ())
+  | shown =
+    icon_at out icon (right - s) y s (faint ())
   out.push (Hot (right - s - 3.0 * z) (y - 3.0 * z) (s + 6.0 * z) (s + 6.0 * z) action.to_string ())
   right - s - 8.0 * z
 
@@ -1621,7 +1626,11 @@ test "the model chip carries the effort; only a mode other than default is a chi
 -- The target morning with s2 open, at 100 %.
 @cfg test
 target_open : Vec Mark
-target_open =
+target_open = target_open_with (&Chat::default ())
+
+@cfg test
+target_open_with : &Chat -> Vec Mark
+target_open_with chat =
   g = apply_all empty (&crate::demo::target ())
   v = view_of (&g) Lens::Everything (&BTreeSet::new ())
   opened = ["agent:s2".to_string ()].into_iter ().collect () : BTreeSet String
@@ -1630,7 +1639,7 @@ target_open =
     zoom = 1.0,
     ...fitted (camera 1384.0 818.0) (&l)
   }
-  marks (&g) (&v) (&l) (&c) None (&opened) (crate::demo::target_now ()) (&Chat::default ())
+  marks (&g) (&v) (&l) (&c) None (&opened) (crate::demo::target_now ()) chat
 
 test "an open card's edges: only what its tool calls edited is violet, each label said once, under the regions"
   ms = target_open ()
@@ -1655,4 +1664,24 @@ curve_colour m =
 rect_mark : &Mark -> bool
 rect_mark m =
   | m is Rect _ _ _ _ _ _ _ _ _ = true
+  | _ = false
+
+test "a prompt's fork, retry and edit show while the pointer is over it; their hotspots stay"
+  plain = target_open ()
+  assert_eq! \-> retry_count (&plain) \-> 0
+  hs = hots (&plain)
+  assert! \-> hs.iter ().any (\h -> h.starts_with "fork:")
+  turn = (hs.iter ().find_map (\h -> h.strip_prefix "prompt:")).map (\t -> t.to_string ())
+  assert! \-> turn.is_some ()
+  over = target_open_with (&crate::chat::hovered (Chat::default ()) turn)
+  assert_eq! \-> retry_count (&over) \-> 1
+
+@cfg test
+retry_count : &[Mark] -> usize
+retry_count ms = (ms.iter ().filter (\m -> retry_icon m)).count ()
+
+@cfg test
+retry_icon : &Mark -> bool
+retry_icon m =
+  | m is Glyph i _ _ _ _ = *i == Icon::Retry
   | _ = false
