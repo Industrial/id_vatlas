@@ -218,6 +218,32 @@ with_hover a turn =
       ...a
     }
 
+@cfg test
+hover_row : &Mark -> Option (String, f64, f64)
+hover_row m =
+  | m is Mark::Hot x y w h a && a.starts_with "hover:" = Some (((a.trim_start_matches "hover:").to_string (), *x + *w / 2.0, *y + *h / 2.0))
+  | _ = None
+
+test "a prompt's fork, retry and edit show on hover only, and a click passes through its row"
+  a = opened_demo ()
+  ms = marks_of (&a)
+  row = (ms.iter ().find_map (\m -> hover_row m)).expect "an open chat has a prompt row"
+  turn = row.0.clone ()
+  -- Not hovered: no fork, retry or edit is drawn (the target picture has none).
+  assert! \-> !(ms.iter ().any (\m -> (spot_of m (&"fork:{turn}")).is_some () || (spot_of m (&"retry:{turn}")).is_some () || (spot_of m (&"edit:{turn}")).is_some ()))
+  assert_eq! \-> hot_under (&a) row.1 row.2 \-> None
+  -- The pointer over the row shows them, and they stay while it is on one.
+  b = hovered (a.clone ()) row.1 row.2
+  assert_eq! \-> b.chat.hovered \-> Some (turn.clone ())
+  fork = hot_spot (&b) (&"fork:{turn}")
+  assert_eq! \-> hover_under (&b) fork.0 fork.1 \-> Some (turn.clone ())
+  assert_eq! \-> hot_under (&b) fork.0 fork.1 \-> Some ("fork:{turn}".to_string ())
+  assert! \-> (hot_command (&b) (&"retry:{turn}")).is_some ()
+  -- Away from it they hide again; with nothing open nothing is hovered.
+  c = hovered b (-50.0) (-50.0)
+  assert_eq! \-> c.chat.hovered \-> None
+  assert_eq! \-> (hovered (demo ()) row.1 row.2).chat.hovered \-> None
+
 hot_hit : &Mark -> f64 -> f64 -> Option String
 hot_hit m px py =
   | m is Mark::Hot x y w h action && px >= *x && px <= *x + *w && py >= *y && py <= *y + *h = Some action.clone ()
@@ -703,29 +729,3 @@ test "a prompt's fork, retry and edit go to the session whose card holds the tur
   assert_eq! \-> crate::model::node_prop (&c.0) "session" \-> Some ("agent:s2".to_string ())
   assert_eq! \-> ((hot_command (&a) "retry:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Retry)
   assert_eq! \-> ((hot_command (&a) "edit:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Edit)
-
-@cfg test
-hover_row : &Mark -> Option (String, f64, f64)
-hover_row m =
-  | m is Mark::Hot x y w h a && a.starts_with "hover:" = Some (((a.trim_start_matches "hover:").to_string (), *x + *w / 2.0, *y + *h / 2.0))
-  | _ = None
-
-test "a prompt's fork, retry and edit show on hover only, and a click passes through its row"
-  a = opened_demo ()
-  ms = marks_of (&a)
-  row = (ms.iter ().find_map (\m -> hover_row m)).expect "an open chat has a prompt row"
-  turn = row.0.clone ()
-  -- Not hovered: no fork, retry or edit is drawn (the target picture has none).
-  assert! \-> !(ms.iter ().any (\m -> (spot_of m (&"fork:{turn}")).is_some () || (spot_of m (&"retry:{turn}")).is_some () || (spot_of m (&"edit:{turn}")).is_some ()))
-  assert_eq! \-> hot_under (&a) row.1 row.2 \-> None
-  -- The pointer over the row shows them, and they stay while it is on one.
-  b = hovered (a.clone ()) row.1 row.2
-  assert_eq! \-> b.chat.hovered \-> Some (turn.clone ())
-  fork = hot_spot (&b) (&"fork:{turn}")
-  assert_eq! \-> hover_under (&b) fork.0 fork.1 \-> Some (turn.clone ())
-  assert_eq! \-> hot_under (&b) fork.0 fork.1 \-> Some ("fork:{turn}".to_string ())
-  assert! \-> (hot_command (&b) (&"retry:{turn}")).is_some ()
-  -- Away from it they hide again; with nothing open nothing is hovered.
-  c = hovered b (-50.0) (-50.0)
-  assert_eq! \-> c.chat.hovered \-> None
-  assert_eq! \-> (hovered (demo ()) row.1 row.2).chat.hovered \-> None
