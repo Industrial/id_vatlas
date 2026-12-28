@@ -35,6 +35,8 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/commands.vlt` | `AtlasCommands` and the scripted vpilot |
 | `src/vpilot.vlt` | vpilot's local API as source (polled `list` → facts) and as commands |
 | `src/graph.vlt` | id_effect_graph's Graph service as source (watch with resume, as_of), commands through vpilot |
+| `src/mesh.vlt` | Another host's vpilot 0.8 over the mesh: its graph read and followed (`Pilot.query`, `Pilot.watch`, a hello heartbeat), its acts (`Pilot.act` through id_vpilot's client), the link (online, reconnecting, offline) |
+| `src/fleet.vlt` | Several sources as one: the merge (an id belongs to the first member that asserts it), routing commands to the member that owns the node, `--demo fleet` |
 | `src/demo.vlt` | The demo fleet's history and live script; the target morning (`--demo target`, docs/mockups/target) |
 | `src/ui.vlt` | The Dioxus components (`rsx!`) and the wiring to the effects |
 | `src/cpu.vlt` | The window's renderer: the CPU (default) or `--gpu`; on the CPU one vello_cpu scene for the shell and the canvas (the canvas's custom fill painted as our marks), shown through softbuffer |
@@ -80,6 +82,10 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
     `dioxus_native::launch_cfg` for `--gpu`.
   - `src/vpilot.vlt`: the Unix socket call, JSON parsing and request lines
     (serde_json), the wall clock for the time a poll saw something.
+  - `src/mesh.vlt`: dialling the mesh (QUIC, the cookie's handshake, the
+    pump), the RPC calls, JSON, the loopback test against a real vpilot daemon.
+  - `src/fleet.vlt`: forwarding members' streams into the merged log.
+  - `src/app.vlt` also: `--act`'s wait-then-act, run on the graph runtime.
   - `src/graph.vlt`: the RPC client on its own tokio runtime (tokio-tungstenite
     needs one), connect with a bearer, Datum → statement, the loopback test server.
 - No hand-rolled threads, loops or retries: use id_effect's streams, queues
@@ -134,6 +140,28 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
   from vpilot's `watch` on its socket (`AtlasSource::partials`). The default when the token file
   exists. Commands go to vpilot's socket, addressed through the graph's
   sessions (`id`; a request's `session` edge).
+- mesh (`src/mesh.vlt`): another host's vpilot 0.8 daemon over id_effect's
+  process mesh (`--remote NAME=HOST[:PORT]`, the fleet file). Atlas dials it
+  as a node of its own: QUIC with mutual TLS, built from the mesh directory
+  (vpilot's `STATE/vpilot/mesh` by default: certificate, pinned `peers`,
+  `cookie`) through id_vpilot's public `mesh::` helpers. The graph is read
+  once (`Pilot.query`, in windows) and followed with `Pilot.watch`, resumed
+  after its cursor. A `Pilot.hello` every 5 s notices a host that stopped
+  answering. Any failure dials again every 2 s. Each source keeps a `Link`
+  (online, reconnecting, offline) and overlays it on its Host node; a host
+  never reached gets a stand-in (`atlas:host/NAME`). Acts are id_vpilot's
+  `mesh::remote_requested` (an SSHSIG by `ssh-keygen`, namespace `vpilot`),
+  and a refusal is `CommandError::Refused` in the daemon's words;
+- fleet (`src/fleet.vlt`): several members (this host's graph or vpilot,
+  "here", and one mesh source per remote) as one `AtlasSource`. Each
+  member's batches are forwarded into one log, and an id belongs to the
+  first member that asserts it (another member's facts and `Gone` for it
+  are dropped). `FleetCommands` sends an action to the member that owns its
+  node.
+
+`race` in id_effect is first-*success*: a failure does not end it. For a
+timeout use `timeout_fail`, and to stop at the first exit of either side use
+`race_first`.
 
 Tests never touch a real socket other than a path nobody listens on; the graph
 tests serve their own Graph service on loopback.

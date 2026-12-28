@@ -203,7 +203,7 @@ card_centres a = ((a.layout.bodies.values ().filter (\b -> b.role == crate::layo
 -- A wiring for the demo at one instant, for screenshots and tests: the demo
 -- history applied, a lens, a selected node.
 pub demo_wiring : crate::lens::Lens -> Option String -> f64 -> f64 -> Wiring
-demo_wiring lens selected width height = scene_wiring "fleet" lens selected width height
+demo_wiring lens selected width height = scene_wiring "evening" lens selected width height
 
 -- A demo scene, for a screenshot.
 pub scene_wiring : &str -> crate::lens::Lens -> Option String -> f64 -> f64 -> Wiring

@@ -379,12 +379,35 @@ to_oldest_need a =
   | target is Some id = flown_to a id
   | _ = a
 
--- The hosts for the status bar: name, icon, offline.
-pub status_hosts : &Atlas -> Vec (String, crate::icons::Icon, bool)
+-- The hosts for the status bar: name, icon, and how it is reached
+-- ("offline", "reconnecting", "connecting"; "" when it is up). Offline
+-- ones last.
+pub status_hosts : &Atlas -> Vec (String, crate::icons::Icon, String)
 status_hosts a =
-  mut hs = ((((shown a).nodes.values ()).filter (\n -> n.kind == crate::model::Kind::Host)).map (\n -> (n.label.clone (), crate::icons::host_icon n, crate::layout::offline n))).collect () : Vec (String, crate::icons::Icon, bool)
-  hs.sort_by_key (\h -> (h.2, h.0.clone ()))
+  mut hs = ((((shown a).nodes.values ()).filter (\n -> n.kind == crate::model::Kind::Host)).map (\n -> (n.label.clone (), crate::icons::host_icon n, reach_of n))).collect () : Vec (String, crate::icons::Icon, String)
+  hs.sort_by_key (\h -> (h.2 == "offline", h.0.clone ()))
   hs
+
+reach_of : &Node -> String
+reach_of n =
+  st = crate::model::state_of n
+  | crate::layout::offline n = "offline".to_string ()
+  | st == "reconnecting" || st == "connecting" = st
+  | _ = String::new ()
+
+test "the status bar says which hosts are offline or being reached"
+  mut up = crate::model::node "h1" crate::model::Kind::Host 1
+  up.label := "drakkar".to_string ()
+  up.props := [("state".to_string (), "online".to_string ())].to_vec ()
+  mut again = crate::model::node "h2" crate::model::Kind::Host 1
+  again.label := "muninn".to_string ()
+  again.props := [("state".to_string (), "reconnecting".to_string ())].to_vec ()
+  mut gone = crate::model::node "h3" crate::model::Kind::Host 1
+  gone.label := "mimir".to_string ()
+  gone.props := [("state".to_string (), "offline".to_string ())].to_vec ()
+  assert_eq! \-> reach_of (&up) \-> ""
+  assert_eq! \-> reach_of (&again) \-> "reconnecting"
+  assert_eq! \-> reach_of (&gone) \-> "offline"
 
 -- Where a selected node that is not a session sits on screen: the
 -- popover's place under it (x, y in canvas pixels), when it is in view.

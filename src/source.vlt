@@ -97,6 +97,28 @@ pushed log subs at changes =
     (subs.lock ().map (\v -> v.clone ())).unwrap_or_default ()
   | _                      = Vec::new ()
 
+-- Append changes each at its own valid time, as one batch with the next
+-- cursors (the fleet's log: what a member's batch held, its times kept).
+pub append_timed : &Scripted -> Vec (i64, Change) -> Effect () Never HNil
+append_timed s changes =
+  log = Arc::clone $ &s.log
+  subs = Arc::clone $ &s.subscribers
+  wakes = suspend $ move \-> succeed $ pushed_timed (&log) (&subs) changes
+  wakes.flat_map (move \qs -> woken qs)
+
+pushed_timed : &Arc (Mutex (Vec Delta)) -> &Arc (Mutex (Vec (Queue ()))) -> Vec (i64, Change) -> Vec (Queue ())
+pushed_timed log subs changes =
+  | log.lock () is Ok held =
+    mut l = held
+    first = (l.last ().map (\d -> d.cursor)).unwrap_or 0
+    (changes.into_iter ().zip (1..u64::MAX)).for_each (\p -> l.push (Delta {
+      cursor = first + p.1,
+      at = p.0.0,
+      change = p.0.1,
+    }))
+    (subs.lock ().map (\v -> v.clone ())).unwrap_or_default ()
+  | _                      = Vec::new ()
+
 woken : Vec (Queue ()) -> Effect () Never HNil
 woken qs = effect!
   for q in qs {
@@ -154,6 +176,20 @@ instance Clone DriverTool
   clone it = DriverTool $ Arc::clone $ &it.0
 
 drive (it Scripted) = play $ it.clone ()
+
+-- One host's part of the fleet demo: its scripted source, playing its part
+-- of the live script.
+@derive Clone
+pub data Part
+  pub host   String
+  pub source Scripted
+
+drive (it Part) = part_played $ it.clone ()
+
+part_played : Part -> Effect () Never HNil
+part_played p =
+  src = p.source.clone ()
+  (Stream::from_vec $ demo::fleet_live (&p.host)).run_for_each_effect (move \step -> played (src.clone ()) step)
 
 -- The demo's live script, on the executor's clock: each step waits its pause,
 -- then appends its change.

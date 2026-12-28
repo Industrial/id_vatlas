@@ -126,14 +126,15 @@ Atlas talks to two capabilities:
 
 | Capability | Implementations, in the order Atlas picks them |
 |---|---|
-| `AtlasSource`: subscribe to a lens, the graph `as_of` an instant | id_effect_graph's Graph service as [id_vpilot](https://github.com/Industrial/id_vpilot) v0.4 serves it (`ws://127.0.0.1:7817/rpc/ws`, when `$XDG_RUNTIME_DIR/vpilot/graph.token` exists; watched live with resume, rewound by the graph's own `as_of`; `--graph ENDPOINT`, `--graph-token FILE`); vpilot's local API (`list` polled once a second); the scripted demo fleet (`--demo`) |
-| `AtlasCommands`: send a prompt, answer a permission, stop, start, fork, retry, edit | vpilot's `send`, `answer`, `stop`, `start`, `fork`, `retry`, `edit` (graph nodes are addressed through their vpilot session); or the scripted vpilot of the demo |
+| `AtlasSource`: subscribe to a lens, the graph `as_of` an instant | with remotes, the fleet: this host's source and each remote's vpilot 0.8 over the mesh (`Pilot.watch`), merged; else id_effect_graph's Graph service as [id_vpilot](https://github.com/Industrial/id_vpilot) v0.4 serves it (`ws://127.0.0.1:7817/rpc/ws`, when `$XDG_RUNTIME_DIR/vpilot/graph.token` exists; watched live with resume, rewound by the graph's own `as_of`; `--graph ENDPOINT`, `--graph-token FILE`); vpilot's local API (`list` polled once a second); the scripted demo fleet (`--demo`) |
+| `AtlasCommands`: send a prompt, answer a permission, stop, start, fork, retry, edit | in the fleet, routed to the daemon that owns the node (a remote one through `Pilot.act`, signed); vpilot's `send`, `answer`, `stop`, `start`, `fork`, `retry`, `edit` (graph nodes are addressed through their vpilot session); or the scripted vpilot of the demo |
 
 ## Run
 
 ```sh
 nix run github:Industrial/id_vatlas            # vpilot's graph, else its sessions, else the demo
-nix run github:Industrial/id_vatlas -- --demo  # the demo fleet
+nix run github:Industrial/id_vatlas -- --demo  # the demo fleet (one source)
+atlas --remote muninn=100.64.0.7:7818          # and another host's vpilot, over the mesh
 atlas --screenshot now.png --vpilot $XDG_RUNTIME_DIR/vpilot/api.sock
 atlas --screenshot atlas.png --lens fleet      # a PNG, no window, no GPU
 atlas --demo --screenshot s2.png --open agent:s2 --zoom 1   # a session's chat
@@ -160,10 +161,64 @@ headless Weston with its CPU renderer:
 ```sh
 mkdir -m 700 -p /tmp/atlas-smoke
 XDG_RUNTIME_DIR=/tmp/atlas-smoke nix run nixpkgs#weston -- --backend=headless \
-  --renderer=pixman --socket=atlas --width=1400 --height=900 --debug &
+  --renderer=pixman --socket=atlas --width=1400 --height=900 --idle-time=0 --debug &
 XDG_RUNTIME_DIR=/tmp/atlas-smoke WAYLAND_DISPLAY=atlas DISPLAY= atlas --demo &
 (cd /tmp && XDG_RUNTIME_DIR=/tmp/atlas-smoke WAYLAND_DISPLAY=atlas nix shell nixpkgs#weston -c weston-screenshooter)
 ```
+
+## The fleet over the mesh
+
+vpilot 0.8 serves its API and graph to other hosts over id_effect's mesh
+(`vpilot daemon --mesh-listen IP:7818`). Atlas shows those hosts beside its
+own, one host region each:
+
+```sh
+atlas --remote muninn=100.64.0.7:7818 --remote mimir   # mimir: port 7818
+atlas --remote muninn=100.64.0.7 --mesh-dir DIR --key FILE
+atlas --demo fleet                                     # two hosts, scripted
+```
+
+The remotes can also live in a fleet file, `$XDG_CONFIG_HOME/atlas/fleet`
+(or `--fleet FILE`), one setting per line:
+
+```
+# hosts Atlas shows beside this one
+remote muninn 100.64.0.7:7818
+remote mimir mimir
+mesh-dir /home/me/.local/state/vpilot/mesh
+key /home/me/keys/operator
+```
+
+An option overrides the file. A `--remote` with the same name as a file
+entry replaces it.
+
+- **The mesh directory** is vpilot's by default (`STATE/vpilot/mesh`). Atlas
+  dials as that node: its certificate, its pinned `peers`, its `cookie`.
+  Each remote must pin this node's fingerprint (`vpilot mesh-id`), and this
+  node must pin theirs.
+- **Live updates.** Each remote is read once (`Pilot.query`, in windows),
+  then followed with `Pilot.watch`, resumed after the last cursor. A hello
+  every 5 s notices a host that stopped answering. A lost connection is
+  dialled again every 2 s.
+- **Link state.** A host region says *online*, *reconnecting* (it was
+  reached before), or *offline* (never reached, or three tries failed), in
+  the target UI's offline style. The status bar has an entry per host. A
+  host that was never reached is shown as a stand-in region that says why.
+- **Actions** go to the daemon that owns the node. A remote session gets an
+  operator's act (`Pilot.act`), signed with `--key` (vpilot's default key,
+  `id_ed25519` in your ssh directory, or an ssh-agent key). A refusal reads
+  as the daemon's words in the status bar, e.g. *Stop on work · 2 refused:
+  muninn: the signature is not by an operator's key*.
+- **`--act`.** `atlas --act ACTION --on ID [--text T]` runs the same path
+  without a window and prints what the status line would say. ID is a node
+  id, vpilot's session id, or its `HOST/ID`.
+
+  ```sh
+  atlas --remote muninn=100.64.0.7 --act send --on muninn/v1798…-1 --text "hello"
+  ```
+
+Ids are writer-scoped in vpilot's graph, so the hosts' graphs merge without
+clashes. If an id ever does clash, the first host to assert it keeps it.
 
 ## NixOS
 

@@ -82,6 +82,7 @@ b { font-weight: 600; }
 .status { height: var(--status-h); flex: 0 0 var(--status-h); display: flex; align-items: center; gap: 16px; padding: 0 14px; border-top: 1px solid var(--line); background: var(--panel); font-size: 11.5px; color: var(--mute); }
 .host { display: flex; align-items: center; gap: 5px; margin-right: 6px; }
 .host.off { color: var(--faint); }
+.host.wait { color: var(--amber); }
 .host.past { color: var(--amber); font-weight: 600; }
 .dot { width: 7px; height: 7px; border-radius: 4px; background: var(--green); }
 .dot.past { background: var(--amber); }

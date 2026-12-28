@@ -105,12 +105,16 @@ head = 14.0
 gap : f64
 gap = 14.0
 
--- A region's padding and header.
+-- A region's padding and header (and, for an offline host, the room for
+-- why it is not reachable).
 rpad : f64
 rpad = 16.0
 
 pub rhead : f64
 rhead = 48.0
+
+why_h : f64
+why_h = 40.0
 
 -- The space between a region's columns, and the least between two blocks
 -- in a column.
@@ -387,13 +391,17 @@ acc_region acc g ix r slots slot_host card_group chip_place opened =
   loose_b = loose_block g (&loose) (*r == elsewhere ()) r
   blocks = ((((((firsts.into_iter ()).chain slots_rest).chain chips_b).chain group_rest).chain subs_b).chain loose_b).collect () : Vec Column
   packed = packed_blocks (&blocks)
-  boxes = moved (&packed.2) rpad rhead
+  -- An offline host keeps what it last showed, below the two lines of why.
+  top =
+    | (g.nodes.get (r.as_str ())).is_some_and (\n -> offline n) = rhead + why_h
+    | _ = rhead
+  boxes = moved (&packed.2) rpad top
   w =
     | blocks.is_empty () = region_min_w
     | _                  = (rpad + packed.0 + rpad).max region_min_w
   h =
     | blocks.is_empty () = region_min_h
-    | _                  = rhead + packed.1 + rpad
+    | _                  = top + packed.1 + rpad
   label = ((g.nodes.get (r.as_str ())).map (\n -> n.label.clone ())).unwrap_or ("elsewhere".to_string ())
   region = Body {
     x = 0.0,
@@ -983,3 +991,13 @@ test "a session's chips sit right beside it, in its container"
   assert_eq! \-> file.parent \-> s2.parent
   assert! \-> file.x > s2.x + s2.w && file.x < s2.x + s2.w + 40.0
   assert! \-> (file.y - s2.y).abs () < s2.h
+
+test "an offline host keeps what it showed, below why it is not reachable"
+  t = demo_laid ()
+  mut g = t.0.clone ()
+  h = crate::commands::with_prop (&g.nodes["host:drakkar"]) "state" "offline"
+  g.nodes.insert ("host:drakkar".to_string ()) h
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  off = laid_out (&g) (&v) (&BTreeSet::new ())
+  dy = off.bodies["agent:s2"].y - off.bodies["host:drakkar"].y - (t.1.bodies["agent:s2"].y - t.1.bodies["host:drakkar"].y)
+  assert! \-> (dy - why_h).abs () < 0.01

@@ -7,6 +7,7 @@ import std::any::Any
 import std::sync::{Arc, Mutex}
 
 import dioxus_native::{Config, LogicalSize, WindowAttributes}
+import id_effect::{Effect, HNil, Never}
 
 import crate::cli::{Command, Options, parse_args, usage}
 import crate::commands::{CommandsTool, ScriptedCommands}
@@ -16,6 +17,9 @@ import crate::vpilot::{VpilotCommands, default_socket, now_ms, polled, vpilot_so
 import crate::source::log_of
 import crate::graph::{GraphCommands, default_endpoint, default_token_file, graph_source, token_in}
 import crate::ui::{Shared, Wiring, app}
+import crate::cli::{FleetFile, fleet_in, fleet_settings}
+import crate::fleet::{FleetCommands, Member, fleet_of}
+import crate::mesh::MeshTo
 
 -- vpilot's socket when Atlas should use it: `--vpilot`, or (without `--demo`)
 -- the default socket when it exists. The window and screenshots choose alike.
@@ -39,9 +43,20 @@ graph_endpoint o =
   | token.is_some () = Ok $ Some (default_endpoint (), token.unwrap_or_default ())
   | _ = Ok None
 
--- The wiring for the options: the graph, vpilot, or the scripted demo.
+-- The wiring for the options: with remotes, the fleet (this host's source
+-- beside them); else the graph, vpilot, or the scripted demo.
 pub wiring_for : &Options -> Result Wiring String
 wiring_for o =
+  remotes = (remotes_for o)?
+  | o.demo && o.scene == "fleet" = Ok $ fleet_demo_wiring o
+  | !o.demo && !remotes.is_empty () =
+    here = (local_member o)?
+    members = ((here.into_iter ()).chain (remotes.into_iter ().map (\m -> mesh_member m))).collect () : Vec Member
+    Ok $ fleet_wiring o members
+  | _ = single_wiring o
+
+single_wiring : &Options -> Result Wiring String
+single_wiring o =
   graph = graph_endpoint o
   | graph is Err why = Err why
   | graph is Ok (Some (endpoint, token)) = Ok $ graph_wiring o endpoint token
@@ -49,7 +64,7 @@ wiring_for o =
   | _                  =
     src = crate::source::scene_source (&o.scene)
     initial = targeted o (begun o (crate::demo::scene_t0 (&o.scene)) (crate::demo::scene_now (&o.scene)) 860.0 700.0)
-    -- The fleet plays its live script; the target picture stays still.
+    -- The evening plays its live script; the target picture stays still.
     driver =
       | o.scene == "target" = None
       | _                   = Some $ DriverTool $ Arc::new (src.clone ())
@@ -63,25 +78,133 @@ wiring_for o =
       shared = Arc::new $ Mutex::new $ Shared::default (),
       live = true,
     }
+
+-- The fleet file: `--fleet`, else `$XDG_CONFIG_HOME/atlas/fleet` (or
+-- ~/.config) when it exists.
+pub fleet_file : &Options -> Result FleetFile String
+fleet_file o =
+  base = ((std::env::var "XDG_CONFIG_HOME").ok ()).or (((std::env::var "HOME").ok ()).map (\h -> "{h}/.config"))
+  usual = base.map (\b -> "{b}/atlas/fleet")
+  | o.fleet.clone () is Some f = fleet_read (&f)
+  | usual.clone () is Some f && (std::path::Path::new (&f)).exists () = fleet_read (&f)
+  | _ = Ok (FleetFile::default ())
+
+fleet_read : &str -> Result FleetFile String
+fleet_read f =
+  text = ((std::fs::read_to_string f).map_err (\e -> "{f}: {e}"))?
+  (fleet_in (&text)).map_err (\e -> "{f}: {e}")
+
+-- The remote daemons: the options' and the fleet file's, with the mesh
+-- directory and key (vpilot's defaults).
+pub remotes_for : &Options -> Result (Vec MeshTo) String
+remotes_for o =
+  file = (fleet_file o)?
+  s = fleet_settings o (&file)
+  dir = (s.1.clone ()).unwrap_or (crate::mesh::default_mesh_dir ())
+  key = (s.2.clone ()).unwrap_or (crate::mesh::default_key ())
+  Ok $ ((s.0.iter ()).map (\r -> MeshTo {
+    name = r.0.clone (),
+    at = r.1.clone (),
+    dir = dir.clone (),
+    key = key.clone (),
+  })).collect ()
+
+-- This host's source in the fleet: its graph, else its vpilot, else none.
+local_member : &Options -> Result (Option Member) String
+local_member o =
+  graph = (graph_endpoint o)?
+  | graph is Some (endpoint, token) =
+    src = local_graph o endpoint token
+    Ok $ Some Member {
+      name = crate::vpilot::host_name (),
+      source = SourceTool $ Arc::new $ src.clone (),
+      commands = CommandsTool $ Arc::new $ local_graph_commands (&src),
+      driver = Some $ DriverTool $ Arc::new src,
+    }
+  | vpilot_socket o is Some socket =
+    src = vpilot_source (socket.clone ())
+    Ok $ Some Member {
+      name = crate::vpilot::host_name (),
+      source = SourceTool $ Arc::new $ src.clone (),
+      commands = CommandsTool $ Arc::new $ VpilotCommands {
+        socket,
+        mesh = None,
+      },
+      driver = Some $ DriverTool $ Arc::new src,
+    }
+  | _ = Ok None
+
+-- Another host's daemon in the fleet.
+pub mesh_member : MeshTo -> Member
+mesh_member m =
+  s = crate::mesh::mesh_source m
+  Member {
+    name = s.to.name.clone (),
+    source = SourceTool $ Arc::new $ s.clone (),
+    commands = CommandsTool $ Arc::new $ crate::mesh::mesh_commands (&s),
+    driver = Some $ DriverTool $ Arc::new s,
+  }
+
+-- The fleet: its merged source, its routed commands, every member driven.
+fleet_wiring : &Options -> Vec Member -> Wiring
+fleet_wiring o members =
+  f = fleet_of members
+  now = now_ms ()
+  initial = with_status (begun o (now - 60000) now 860.0 700.0) (crate::source::AtlasSource::name (&f))
+  Wiring {
+    source = SourceTool $ Arc::new $ f.clone (),
+    commands = CommandsTool $ Arc::new $ FleetCommands {
+      fleet = f.clone (),
+    },
+    driver = Some $ DriverTool $ Arc::new f,
+    initial,
+    shared = Arc::new $ Mutex::new $ Shared::default (),
+    live = true,
+  }
+
+-- `--demo fleet`: the demo's two hosts, each its own source, merged.
+fleet_demo_wiring : &Options -> Wiring
+fleet_demo_wiring o =
+  f = crate::fleet::demo_fleet ()
+  initial = begun o (crate::demo::t0 ()) (crate::demo::now ()) 860.0 700.0
+  Wiring {
+    source = SourceTool $ Arc::new $ f.clone (),
+    commands = CommandsTool $ Arc::new $ FleetCommands {
+      fleet = f.clone (),
+    },
+    driver = Some $ DriverTool $ Arc::new f,
+    initial = with_status initial ("demo: the fleet, drakkar and muninn".to_string ()),
+    shared = Arc::new $ Mutex::new $ Shared::default (),
+    live = true,
+  }
+
+-- This host's graph source: it lives here.
+local_graph : &Options -> String -> String -> crate::graph::GraphSource
+local_graph o endpoint token = crate::graph::GraphSource {
+  token_file = (o.graph_token.clone ()).or (default_token_file ()),
+  socket = ((o.vpilot.clone ()).or (default_socket ())).unwrap_or_default (),
+  place = "here".to_string (),
+  ...graph_source endpoint token
+}
+
+local_graph_commands : &crate::graph::GraphSource -> GraphCommands
+local_graph_commands src = GraphCommands {
+  source = src.clone (),
+  vpilot = VpilotCommands {
+    socket = src.socket.clone (),
+    mesh = None,
+  },
+}
+
 -- The graph source, vpilot's commands (through the graph's sessions).
 graph_wiring : &Options -> String -> String -> Wiring
 graph_wiring o endpoint token =
-  socket = ((o.vpilot.clone ()).or (default_socket ())).unwrap_or_default ()
-  src = crate::graph::GraphSource {
-    token_file = (o.graph_token.clone ()).or (default_token_file ()),
-    socket = socket.clone (),
-    ...graph_source (endpoint.clone ()) token
-  }
+  src = local_graph o (endpoint.clone ()) token
   now = now_ms ()
   initial = with_status (begun o (now - 60000) now 860.0 700.0) "graph {endpoint}"
   Wiring {
     source = SourceTool $ Arc::new $ src.clone (),
-    commands = CommandsTool $ Arc::new $ GraphCommands {
-      source = src.clone (),
-      vpilot = VpilotCommands {
-        socket,
-      },
-    },
+    commands = CommandsTool $ Arc::new $ local_graph_commands (&src),
     driver = Some $ DriverTool $ Arc::new src,
     initial,
     shared = Arc::new $ Mutex::new $ Shared::default (),
@@ -109,6 +232,7 @@ graph_snapshot o endpoint token width height =
       source = src.clone (),
       vpilot = VpilotCommands {
         socket,
+        mesh = None,
       },
     },
     driver = None,
@@ -138,6 +262,7 @@ vpilot_wiring o socket =
     source = SourceTool $ Arc::new $ src.clone (),
     commands = CommandsTool $ Arc::new $ VpilotCommands {
       socket,
+      mesh = None,
     },
     driver = Some $ DriverTool $ Arc::new src,
     initial,
@@ -160,6 +285,7 @@ vpilot_snapshot o socket width height =
     source = SourceTool $ Arc::new $ src.clone (),
     commands = CommandsTool $ Arc::new $ VpilotCommands {
       socket = socket.clone (),
+      mesh = None,
     },
     driver = None,
     initial = with_status a1 "vpilot {socket}, as of now",
@@ -352,7 +478,12 @@ screenshot o path =
   cw = f64::from (o.width) - crate::theme::rail_w ()
   ch = f64::from (o.height) - crate::theme::top_h () - crate::theme::status_h ()
   graph = graph_endpoint o
+  remotes = (remotes_for o)?
   w =
+    | !o.demo && !remotes.is_empty () =
+      here = (local_member o)?
+      members = ((here.into_iter ()).chain (remotes.into_iter ().map (\m -> mesh_member m))).collect () : Vec Member
+      fleet_snapshot o members cw ch
     | graph.clone ()? is Some (endpoint, token) = (graph_snapshot o endpoint token cw ch)?
     | vpilot_socket o is Some socket = vpilot_snapshot o socket cw ch
     | _                              = crate::shot::scene_wiring (&o.scene) o.lens (o.select.clone ()) cw ch
@@ -365,6 +496,135 @@ screenshot o path =
   eprintln! \-> "atlas: wrote {path} ({o.width}x{o.height}, {s.atlas.layout.bodies.len ()} nodes, canvas {s.canvas | ?})"
   Ok ()
 
+
+-- The fleet as it is now, for a screenshot: every member driven for a few
+-- seconds (dialled, read, its link known), then its log as facts.
+fleet_snapshot : &Options -> Vec Member -> f64 -> f64 -> Wiring
+fleet_snapshot o members width height =
+  f = fleet_of members
+  settled (crate::fleet::driven (f.clone ())) 8
+  now = now_ms ()
+  a0 = received (begun o (now - 60000) now width height) (log_of (&f.store))
+  a1 =
+    | o.select.clone () is Some id = select a0 id
+    | _                            = a0
+  Wiring {
+    source = SourceTool $ Arc::new $ f.clone (),
+    commands = CommandsTool $ Arc::new $ FleetCommands {
+      fleet = f.clone (),
+    },
+    driver = None,
+    initial = with_status a1 "{crate::source::AtlasSource::name (&f)}, as of now",
+    shared = Arc::new $ Mutex::new $ Shared::default (),
+    live = false,
+  }
+
+-- Run `eff` (a driver) for `secs` seconds on the graph's tokio runtime.
+settled : Effect () Never HNil -> u64 -> ()
+settled eff secs = rust
+  let handle = crate::graph::tokio_runtime().handle().clone();
+  let timed = eff.race(id_effect::sleep::<Never, HNil>(std::time::Duration::from_secs(secs)));
+  let _ = handle.block_on(id_effect_tokio::TokioRuntime::from_handle(handle.clone()).run(timed))
+
+-- An action by its `--act` name.
+pub action_named : &str -> Option crate::actions::Action
+action_named s =
+  | s == "allow"     = Some crate::actions::Action::Allow
+  | s == "always"    = Some crate::actions::Action::AllowAlways
+  | s == "deny"      = Some crate::actions::Action::Deny
+  | s == "send"      = Some crate::actions::Action::SendPrompt
+  | s == "interrupt" = Some crate::actions::Action::Interrupt
+  | s == "stop"      = Some crate::actions::Action::Stop
+  | s == "start"     = Some crate::actions::Action::Start
+  | s == "fork"      = Some crate::actions::Action::Fork
+  | s == "retry"     = Some crate::actions::Action::Retry
+  | s == "edit"      = Some crate::actions::Action::Edit
+  | _                = None
+
+-- The node `--on` names: a node id, or vpilot's session id (`id`) or its
+-- `HOST/ID` (`uid`).
+pub node_called : &crate::model::Graph -> &str -> Option crate::model::Node
+node_called g on =
+  by_prop = g.nodes.values ().find (\n -> crate::model::node_prop n "uid" == Some (on.to_string ()) || crate::model::node_prop n "id" == Some (on.to_string ()))
+  | g.nodes.get (on) is Some n = Some n.clone ()
+  | _                          = by_prop.cloned ()
+
+-- `--act`: the window's sources and commands, without a window. Once the
+-- node is in the graph (60 s at most), the action goes where the window
+-- would send it; what the status line would say is printed.
+act_code : &Options -> std::process::ExitCode
+act_code o =
+  a = ((o.act.as_ref ()).and_then (\s -> action_named s))
+  | o.on.is_none () || a.is_none () =
+    eprintln! \-> "atlas: --act ACTION --on ID\n\n{usage ()}"
+    std::process::ExitCode::from 2
+  | _ =
+    w = wiring_for o
+    | w is Err why =
+      eprintln! \-> "atlas: {why}"
+      std::process::ExitCode::from 2
+    | w is Ok wiring =
+      r = act_now wiring ((o.on.clone ()).unwrap_or_default ()) (a.unwrap_or (crate::actions::Action::Stop)) ((o.text.clone ()).unwrap_or_default ())
+      | r.0 =
+        println! \-> "{r.1}"
+        std::process::ExitCode::SUCCESS
+      | _ =
+        eprintln! \-> "atlas: {r.1}"
+        std::process::ExitCode::FAILURE
+
+-- Drive the sources, wait for the node, perform the action: whether it was
+-- sent, and the status line's words.
+act_now : Wiring -> String -> crate::actions::Action -> String -> (bool, String)
+act_now w on a text = rust
+  use id_effect::{fail, sleep, succeed};
+  use std::time::Duration;
+  let g: Arc<Mutex<crate::model::Graph>> = Arc::new(Mutex::new(crate::model::empty()));
+  let (g2, on2) = (g.clone(), on.clone());
+  let found = w.source.0
+      .subscribe(String::new())
+      .map_err(|e: crate::common::SourceError| e.to_string())
+      .run_for_each_effect(move |batch: Vec<crate::model::Delta>| {
+          let hit = match g2.lock() {
+              Ok(mut held) => {
+                  *held = crate::model::apply_all(held.clone(), &batch);
+                  node_called(&held, &on2).is_some()
+              }
+              Err(_) => false,
+          };
+          if hit { fail::<(), String, HNil>("found".to_string()) } else { succeed(()) }
+      })
+      .flat_map(|()| fail::<(), String, HNil>("the source closed".to_string()))
+      .catch(|e: String| if e == "found" { succeed(()) } else { fail(e) });
+  let on3 = on.clone();
+  let waited = found.timeout_fail(Duration::from_secs(60), move || format!("{on3}: not in the graph after 60 s"));
+  let commands = w.commands.clone();
+  let acted = waited
+      .map(move |()| g.lock().ok().and_then(|held| node_called(&held, &on)))
+      .flat_map(move |n| match n {
+          None => succeed::<(bool, String), String, HNil>((false, "the node went before the action".to_string())),
+          Some(n) => {
+              let to = commands.0.name_for(n.id.clone());
+              let label = format!("{} on {}", crate::actions::action_label(a), n.label);
+              crate::commands::perform(commands.clone(), &n, a, text)
+                  .map(|()| Ok(()))
+                  .catch(|e| succeed(Err(e)))
+                  .map(move |r: Result<(), crate::common::CommandError>| (r.is_ok(), crate::commands::said(&label, &to, r)))
+          }
+      })
+      .catch(|why: String| succeed::<(bool, String), Never, HNil>((false, why)));
+  let all = match w.driver.clone() {
+      Some(d) => d.0
+          .drive()
+          .flat_map(|()| sleep::<Never, HNil>(Duration::from_secs(3600)))
+          .map(|()| (false, "the sources stopped".to_string()))
+          .race(acted),
+      None => acted,
+  };
+  let handle = crate::graph::tokio_runtime().handle().clone();
+  match handle.block_on(id_effect_tokio::TokioRuntime::from_handle(handle.clone()).run(all)) {
+      id_effect::Exit::Success(r) => r,
+      id_effect::Exit::Failure(cause) => (false, format!("{cause:?}")),
+  }
 pub main_code : std::process::ExitCode
 main_code =
   argv = ((std::env::args ()).skip 1).collect () : Vec String
@@ -380,6 +640,7 @@ main_code =
 ran : Options -> std::process::ExitCode
 ran o =
   shot_to = o.screenshot.clone ()
+  | o.act.is_some ()     = act_code (&o)
   | shot_to is Some path = shot_code $ screenshot (&o) path
   | _                    = window_code (crate::cpu::renderer_for (&o)) $ wiring_for (&o)
 

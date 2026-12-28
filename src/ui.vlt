@@ -145,11 +145,9 @@ act w atlas n a = rust
   let text = atlas.read().prompt.clone();
   let label = format!("{} on {}", action_label(a), n.label);
   spawn(async move {
+      let to = w.commands.0.name_for(n.id.clone());
       let exit = Runtime::global().run(perform(w.commands.clone(), &n, a, text)).await;
-      let message = match exit {
-          Exit::Success(()) => format!("{label}: sent to {}", w.commands.0.name()),
-          Exit::Failure(cause) => format!("{label} failed: {cause:?}"),
-      };
+      let message = crate::commands::said(&label, &to, crate::commands::outcome(exit));
       let mut next = with_status(atlas.read().clone(), message);
       if a == crate::actions::Action::SendPrompt || a == crate::actions::Action::Edit {
           next = with_prompt(next, String::new());
@@ -684,10 +682,10 @@ app = rust
                   span { class: "host", span { class: "dot" } "Live" }
               }
               span { class: "host", {ic(Icon::Mesh, mute_c, 14.0)} "fleet" }
-              for (name, icon, off) in hosts {
-                  span { class: if off { "host off" } else { "host" },
-                      {ic(icon, if off { faint_c } else { mute_c }, 14.0)}
-                      if off { "{name} offline" } else { "{name}" }
+              for (name, icon, reach) in hosts {
+                  span { class: if reach == "offline" { "host off" } else if reach.is_empty() { "host" } else { "host wait" },
+                      {ic(icon, if reach == "offline" { faint_c } else { mute_c }, 14.0)}
+                      if reach.is_empty() { "{name}" } else { "{name} {reach}" }
                   }
               }
               span { class: "spacer" }
