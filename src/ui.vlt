@@ -50,6 +50,8 @@ pub data Shared
   pub wheels (Option (Queue Wheel))
   -- The test driver's hold on the source's subscription (`{"cut":…}`).
   pub cuts   (Option (Queue crate::driver::Cutting))
+  -- The test driver's hold on the source's as_of (`{"rewinds":…}`).
+  pub rewinds (Option (Arc (Mutex crate::driver::Rewinds)))
 
 -- Everything the shell is given, once, at the edge (`app.vlt`).
 @derive Clone

@@ -143,7 +143,7 @@ released_outside =
     sees ".host.past",
     sees "#drawer-history",
     -- The scrub is over: the pointer back over the lanes, no button, moves nothing.
-    given_act (inject "{\"move\":{\"sel\":\"#lane-0\"}}"),
+    given_act (inject "{{\"move\":{{\"sel\":\"#lane-0\"}}}}"),
     settle 50,
     sees ".host.past",
   ].to_vec ())
@@ -155,10 +155,10 @@ released_outside =
 released_elsewhere : Scenario
 released_elsewhere =
   steps = joined (opened ()) ([
-    act (&["history.scrub.start@history", "history.scrub.drag@scrubbing"]) (inject "{\"drag\":{\"from\":\"#lane-0\",\"to\":\"#history-head\",\"up\":false}}"),
+    act (&["history.scrub.start@history", "history.scrub.drag@scrubbing"]) (inject "{{\"drag\":{{\"from\":\"#lane-0\",\"to\":\"#history-head\",\"up\":false}}}}"),
     settle 50,
     sees ".host.past",
-    injects (&["history.scrub.drag@=released-elsewhere"]) "{\"move\":{\"sel\":\"#lane-0\"}}",
+    injects (&["history.scrub.drag@=released-elsewhere"]) "{{\"move\":{{\"sel\":\"#lane-0\"}}}}",
     settle 50,
     status_reads "Live",
     lacks_node ".host.past",
@@ -170,7 +170,7 @@ released_elsewhere =
 failed : Scenario
 failed =
   steps = joined (opened ()) ([
-    given_act (inject "{\"rewinds\":{\"fail\":\"the graph is gone\"}}"),
+    given_act (inject "{{\"rewinds\":{{\"fail\":\"the graph is gone\"}}}}"),
     clicks (&["history.scrub.start@history", "history.scrub.end@=earlier", "source.as-of@=failed"]) "#lane-0",
     settle 50,
     sees ".hints.err",
@@ -185,7 +185,7 @@ failed =
 superseded : Scenario
 superseded =
   steps = joined (opened ()) ([
-    given_act (inject "{\"rewinds\":{\"wait\":500}}"),
+    given_act (inject "{{\"rewinds\":{{\"wait\":500}}}}"),
     clicks (&["history.scrub.start@history", "history.scrub.end@=earlier"]) "#lane-0",
     settle 50,
     status_reads "Live",
