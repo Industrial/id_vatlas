@@ -66,7 +66,7 @@ id_effect_platform = { git = "https://github.com/Industrial/id_effect", rev = "6
 # id_vpilot's own client (`mesh::remote_requested`, signed by ssh-keygen); the watch keeps one
 # node of Atlas's own (QUIC with mutual TLS, pinned peers, the cluster cookie) dialled to each
 # remote. id_vpilot is a git dependency for its mesh (its feature `graph` is not on crates.io).
-id_vpilot = { git = "https://github.com/Industrial/id_vpilot", tag = "v0.8.2" }
+id_vpilot = { git = "https://github.com/Industrial/id_vpilot", tag = "v0.8.3" }
 id_effect_node = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = ["quic"] }
 id_effect_process = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
 # The clipboard (a code block's Copy).
