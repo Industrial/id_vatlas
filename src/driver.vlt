@@ -183,6 +183,7 @@ text_probe ms cam left top =
     area = (left, top, cam.width, cam.height),
     visible = true,
     anim = String::new (),
+    attrs = Vec::new (),
   }
 
 mark_text : &Mark -> Option String
