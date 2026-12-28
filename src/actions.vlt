@@ -34,6 +34,24 @@ action_label a =
   | a is Retry      = "Retry"
   | a is Edit       = "Edit and resend"
 
+-- The action in element ids (`popover-allow`): its `--act` name.
+pub action_slug : Action -> &'static str
+action_slug a =
+  | a is Allow       = "allow"
+  | a is AllowAlways = "always"
+  | a is Interrupt   = "interrupt"
+  | a is Deny        = "deny"
+  | a is SendPrompt  = "send"
+  | a is Stop        = "stop"
+  | a is Start       = "start"
+  | a is Fork        = "fork"
+  | a is Retry       = "retry"
+  | a is Edit        = "edit"
+
+test "every action's slug is its --act name"
+  all = [Allow, AllowAlways, Deny, SendPrompt, Interrupt, Stop, Start, Fork, Retry, Edit]
+  assert! \-> all.iter ().all (\a -> crate::app::action_named (action_slug (*a)) == Some (*a))
+
 -- The primary action is drawn filled.
 pub is_primary : Action -> bool
 is_primary a = a == Allow || a == SendPrompt || a == Start

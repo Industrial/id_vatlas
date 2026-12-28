@@ -44,6 +44,9 @@
       else
         coverage
       fi
+      # The test driver end to end: the binary, over its JSON lines (headless).
+      cargo build --locked --bin vatlas
+      e2e/driver-smoke.sh "''${CARGO_TARGET_DIR:-target}/debug/vatlas"
       # crates.io takes no git dependencies: while id_effect_graph is one (until
       # id_effect 0.14), there is no .crate to check, and releases are GitHub-only.
       if grep -q 'git = "' Cargo.toml; then

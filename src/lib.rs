@@ -56,6 +56,7 @@ voltaic!(query);
 voltaic!(chat);
 voltaic!(scene);
 voltaic!(paint);
+voltaic!(clock);
 voltaic!(motion);
 voltaic!(state);
 voltaic!(nav);
@@ -65,6 +66,7 @@ voltaic!(shot);
 voltaic!(cli);
 voltaic!(cpu);
 voltaic!(app);
+voltaic!(driver);
 
 /// The interaction model (`spec/model.vlt`) and its lint (`spec/lint.vlt`).
 pub mod spec {

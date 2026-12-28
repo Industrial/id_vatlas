@@ -12,6 +12,7 @@ usage:
   vatlas --screenshot FILE [options] render to a PNG without a window (same source as the window)
   vatlas --act ACTION --on ID [--text T]  one action through the same sources, then exit (the result on stdout)
   vatlas --gpu                       the window on the GPU (wgpu); may hang some AMD/radv GPUs
+  vatlas --test-driver [--window] [options]  driven over JSON lines on stdin/stdout (tests; see below)
   vatlas --help
 
 options:
@@ -33,6 +34,14 @@ options:
   --act ACTION                       allow, always, deny, send, interrupt, stop, start, fork, retry or edit
   --on ID                            the node it acts on: a node id, vpilot's session id, or HOST/ID
   --text T                           the prompt (send, edit) or the reason (deny)
+  --window                           with --test-driver: the real window, not headless
+
+--test-driver reads one command per line and answers each with one line:
+  {{"dump":{{}}}} {{"click":{{"sel":"#id"}}}} {{"key":{{"key":"Escape","mods":[]}}}}
+  {{"type":{{"text":"..."}}}} {{"wheel":{{"sel":"#canvas","dy":-1,"ctrl":false}}}}
+  {{"drag":{{"from":"#a","to":"#b"}}}} {{"advance":{{"ms":16}}}} {{"snapshot":{{"path":"F"}}}}
+Headless (the default) is a document of --size with a test clock: nothing
+moves until "advance". The demo stays still (no live script).
 
 The window opens on the first source that is there: the Graph service when
 its token file exists (watched live, rewound with the graph's own as_of),
@@ -84,6 +93,9 @@ pub data Options
   pub act        (Option String)
   pub on         (Option String)
   pub text       (Option String)
+  -- Driven over JSON lines (`--test-driver`), headless unless `--window`.
+  pub test_driver bool
+  pub window     bool
 
 @derive Debug Clone PartialEq
 pub data Command
@@ -116,6 +128,8 @@ defaults = Options {
   act = None,
   on = None,
   text = None,
+  test_driver = false,
+  window = false,
 }
 
 pub lens_named : &str -> Result Lens String
@@ -159,6 +173,14 @@ parsed args o =
   })
   | args[0] == "--gpu" = parsed (&args[1..args.len ()]) (Options {
     gpu = true,
+    ...o
+  })
+  | args[0] == "--test-driver" = parsed (&args[1..args.len ()]) (Options {
+    test_driver = true,
+    ...o
+  })
+  | args[0] == "--window" = parsed (&args[1..args.len ()]) (Options {
+    window = true,
     ...o
   })
   | args.len () < 2 = Err "{args[0]}: unknown, or missing its value"
@@ -341,6 +363,20 @@ test "--act takes an action, --on a node, --text its words"
 @cfg test
 args : &[&str] -> Vec String
 args xs = (xs.iter ().map (\s -> s.to_string ())).collect ()
+
+test "--test-driver drives the app over JSON lines, headless unless --window"
+  got = parse_args (&args (&["--test-driver", "--demo", "target", "--size", "1440x900"]))
+  want = Options {
+    test_driver = true,
+    demo = true,
+    scene = "target".to_string (),
+    width = 1440,
+    ...defaults ()
+  }
+  assert_eq! \-> got \-> Ok (Command::Run want)
+  w = (parse_args (&args (&["--test-driver", "--window"]))).ok ().and_then (\c -> run_options c)
+  assert! \-> w.is_some_and (\o -> o.test_driver && o.window)
+  assert! \-> (defaults ()).width == 1400 && !(defaults ()).test_driver
 
 test "no arguments open the window; --demo asks for the demo"
   assert_eq! \-> parse_args (&args (&[])) \-> Ok (Command::Run (defaults ()))

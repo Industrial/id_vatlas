@@ -14,7 +14,7 @@ import std::sync::{Arc, Mutex}
 
 import dioxus::prelude::*
 import dioxus_native::{DioxusNativeWindowRenderer, use_wgpu}
-import id_effect::{Exit, HNil, Runtime, Stream}
+import id_effect::{Exit, HNil, Queue, Runtime, Stream}
 
 import crate::actions::{action_label, actions_for, is_primary}
 import crate::icons::Icon
@@ -45,6 +45,9 @@ pub data Shared
   pub atlas (Option Atlas)
   pub size  (f64, f64)
   pub frame u64
+  -- Where the wheels come from: the test driver's own queue, else the
+  -- window's (`wheel_queue`).
+  pub wheels (Option (Queue Wheel))
 
 -- Everything the shell is given, once, at the edge (`app.vlt`).
 @derive Clone
@@ -56,6 +59,11 @@ pub data Wiring
   pub shared   (Arc (Mutex Shared))
   -- Subscribe on start (off for a headless screenshot, which is given its state).
   pub live     bool
+  -- Where motion and timers get their time (src/clock.vlt).
+  pub clock    crate::clock::ClockTool
+  -- Driven by the test driver (src/driver.vlt): motion on, wheels from its
+  -- queue, no desktop notifications, History in UTC.
+  pub driven   bool
 
 -- Write the state the canvas draws, and count a frame.
 pub published : &Arc (Mutex Shared) -> &Atlas -> u64
@@ -91,6 +99,7 @@ feed w atlas = rust
   }
   let query = lens_query(Lens::Everything).to_string();
   let stream = w.source.0.subscribe(query);
+  let quiet = w.driven;
   spawn(async move {
       let mut stream: Stream<Vec<Delta>, crate::common::SourceError, HNil> = stream;
       loop {
@@ -101,8 +110,10 @@ feed w atlas = rust
                   let next = received(before.clone(), batch);
                   let fresh = crate::nav::newly_needing(&before.graph, &next.graph);
                   atlas.set(next);
-                  for n in fresh {
-                      notified(atlas, n);
+                  if !quiet {
+                      for n in fresh {
+                          notified(atlas, n);
+                      }
                   }
                   stream = rest;
               }
@@ -263,31 +274,33 @@ follow_partials w atlas card id = rust
 -- stream of frames (id_effect's timer sleeps between them, pulled one at a
 -- time on its runtime) ticks the state; when nothing moves it stops, and
 -- `ticking` lets the next motion start it again.
-use_frame_clock : Signal Atlas -> ()
-use_frame_clock atlas = rust
+use_frame_clock : Signal Atlas -> crate::clock::ClockTool -> ()
+use_frame_clock atlas clock = rust
   let mut ticking = use_signal(|| false);
   use_effect(move || {
       let moving = crate::state::in_motion(&atlas.read());
       if moving && !*ticking.peek() {
           ticking.set(true);
-          frame_clock(atlas, ticking);
+          frame_clock(atlas, ticking, clock.clone());
       }
   })
 
-frame_clock : Signal Atlas -> Signal bool -> ()
-frame_clock atlas ticking = rust
+-- The frames come from the wiring's clock (src/clock.vlt): the wall clock in
+-- the window, the test clock under the driver.
+frame_clock : Signal Atlas -> Signal bool -> crate::clock::ClockTool -> ()
+frame_clock atlas ticking clock = rust
   let mut atlas = atlas;
   let mut ticking = ticking;
-  static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-  let epoch = *EPOCH.get_or_init(std::time::Instant::now);
-  let period = std::time::Duration::from_millis(crate::motion::frame_ms());
+  let period = crate::motion::frame_ms();
+  let ticks = clock.clone();
   let frames: Stream<f64, id_effect::Never, HNil> = Stream::unfold_effect((), move |()| {
-      id_effect::sleep(period).map(move |_| Some((epoch.elapsed().as_secs_f64() * 1000.0, ())))
+      let at = ticks.clone();
+      ticks.0.sleep(period).map(move |_| Some((at.0.now_ms(), ())))
   });
   spawn(async move {
       let mut frames = frames;
       while let Exit::Success(Some((chunk, rest))) = Runtime::global().run(frames.next_chunk()).await {
-          let now = chunk.into_vec().pop().unwrap_or_else(|| epoch.elapsed().as_secs_f64() * 1000.0);
+          let now = chunk.into_vec().pop().unwrap_or_else(|| clock.0.now_ms());
           let next = crate::state::framed(atlas.read().clone(), now);
           let more = crate::state::in_motion(&next);
           atlas.set(next);
@@ -374,6 +387,7 @@ reason_input w atlas a = rust
   rsx! {
       input {
           class: "composer",
+          id: "reason-{req}",
           r#type: "text",
           style: "left: {x}px; top: {y}px; width: {width}px; height: {height}px; font-size: {size}px; padding-top: {pad}px; background: {bg};",
           value: "{text}",
@@ -435,9 +449,11 @@ composer_input w atlas a b = rust
   rsx! {
       div {
           class: "composer-box",
+          id: "composer-box-{card}",
           style: "left: {x}px; top: {y}px; width: {width}px; height: {height}px; background: {bg};",
       input {
           class: "composer composer-text",
+          id: "composer-{card}",
           r#type: "text",
           // Empty, it lets the scene's placeholder show through (Blitz draws no
           // placeholder); typed in, the box covers it.
@@ -463,14 +479,15 @@ composer_input w atlas a b = rust
           },
       }
       if !prompt.is_empty() {
-          div { class: "caret", style: "left: {caret_x}px; top: {caret_top}px; height: {caret_h}px;" }
+          div { class: "caret", id: "caret-{card}", style: "left: {caret_x}px; top: {caret_top}px; height: {caret_h}px;" }
       }
       }
       if !hints.is_empty() {
-          div { class: "suggest", style: "left: {x}px; top: {above}px; width: {width}px;",
-              for (label, text) in hints {
+          div { class: "suggest", id: "suggest-{card}", style: "left: {x}px; top: {above}px; width: {width}px;",
+              for (si, (label, text)) in hints.into_iter().enumerate() {
                   div {
                       class: "s",
+                      id: "suggest-{card}-{si}",
                       onclick: {
                           let card = card_hint.clone();
                           move |e: Event<MouseData>| { e.stop_propagation(); let next = with_reply(atlas.read().clone(), card.clone(), text.clone()); atlas.set(next); }
@@ -627,7 +644,8 @@ rust
 wheeled_in : Signal Atlas -> Arc (Mutex Shared) -> ()
 wheeled_in atlas shared = rust
   let mut atlas = atlas;
-  let wheels: Stream<Wheel, id_effect::Never, HNil> = Stream::from_queue(wheel_queue());
+  let queue = shared.lock().ok().and_then(|s| s.wheels.clone()).unwrap_or_else(wheel_queue);
+  let wheels: Stream<Wheel, id_effect::Never, HNil> = Stream::from_queue(queue);
   spawn(async move {
       let mut wheels = wheels;
       while let Exit::Success(Some((chunk, rest))) = Runtime::global().run(wheels.next_chunk()).await {
@@ -641,11 +659,11 @@ wheeled_in atlas shared = rust
 -- (the window starts at one size and is resized; the DOM overlays, the
 -- composer above all, are placed from the state's camera). A tick every
 -- 50 ms, pulled from an id_effect stream on its runtime.
-synced : Signal Atlas -> Arc (Mutex Shared) -> ()
-synced atlas shared = rust
+synced : Signal Atlas -> Arc (Mutex Shared) -> crate::clock::ClockTool -> ()
+synced atlas shared clock = rust
   let mut atlas = atlas;
-  let ticks: Stream<(), id_effect::Never, HNil> = Stream::unfold_effect((), |()| {
-      id_effect::sleep::<id_effect::Never, HNil>(std::time::Duration::from_millis(50)).map(|()| Some(((), ())))
+  let ticks: Stream<(), id_effect::Never, HNil> = Stream::unfold_effect((), move |()| {
+      clock.0.sleep(50).map(|()| Some(((), ())))
   });
   spawn(async move {
       let mut ticks = ticks;
@@ -660,6 +678,16 @@ synced atlas shared = rust
       }
   })
 
+-- A label as part of an element id: lower case, words joined by `-`.
+pub id_slug : &str -> String
+id_slug s =
+  low = s.to_lowercase ()
+  (low.split_whitespace ().collect () : Vec (&str)).join "-"
+
+test "a label in an id is lower case, its words joined"
+  assert_eq! \-> id_slug "Pull requests" \-> "pull-requests"
+  assert_eq! \-> id_slug "Host" \-> "host"
+
 -- A status that is an error (a failed or refused command, a lost source).
 pub is_error : &str -> bool
 is_error s = s.contains ("failed") || s.contains ("refused") || s.starts_with ("no ")
@@ -668,12 +696,12 @@ is_error s = s.contains ("failed") || s.contains ("refused") || s.starts_with ("
 -- it stays in History's log.
 -- Each error is its status's number (`said`): a later one, the same text
 -- or not, gets its own 6 s.
-errored : Signal (Option (u64, String)) -> u64 -> String -> ()
-errored shown_err said text = rust
+errored : Signal (Option (u64, String)) -> u64 -> String -> crate::clock::ClockTool -> ()
+errored shown_err said text clock = rust
   let mut shown_err = shown_err;
   shown_err.set(Some((said, text)));
   spawn(async move {
-      let _ = Runtime::global().run(id_effect::sleep::<id_effect::Never, HNil>(std::time::Duration::from_secs(6))).await;
+      let _ = Runtime::global().run(clock.0.sleep(6000)).await;
       if shown_err.peek().as_ref().map(|e| e.0) == Some(said) {
           shown_err.set(None);
       }
@@ -699,9 +727,10 @@ palette w atlas a = rust
   let hits = crate::nav::search(shown(a), &a.chat, &q, 12);
   let first = hits.first().map(|h| h.id.clone());
   rsx! {
-      div { class: "palette",
+      div { class: "palette", id: "palette",
           input {
               class: "prompt",
+              id: "palette-input",
               r#type: "text",
               value: "{q}",
               placeholder: "Jump to a session, a message, a file…",
@@ -720,10 +749,11 @@ palette w atlas a = rust
                   }
               },
           }
-          div { class: "count", "{hits.len()} for “{q}” · Enter jumps to the first · Esc closes" }
+          div { class: "count", id: "palette-count", "{hits.len()} for “{q}” · Enter jumps to the first · Esc closes" }
           for h in hits {
               div {
                   class: "hit",
+                  id: "hit-{h.id}",
                   onclick: {
                       let id = h.id.clone();
                       move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::flown_to(atlas.read().clone(), id.clone()); atlas.set(n); }
@@ -734,7 +764,7 @@ palette w atlas a = rust
               }
           }
           if !q.trim().is_empty() && first.is_none() {
-              div { class: "empty", "Nothing matches." }
+              div { class: "empty", id: "palette-empty", "Nothing matches." }
           }
       }
   }
@@ -813,12 +843,13 @@ marked_panel w atlas a = rust
   }
   let acts = crate::nav::batch_actions(a);
   rsx! {
-      div { class: "marked",
+      div { class: "marked", id: "marked",
       div { class: "h", span { "Marked · {count}" } }
       div { class: "btns",
           for act_now in acts {
               span {
                   class: if is_primary(act_now) { "btn pri" } else { "btn" },
+                  id: "marked-{crate::actions::action_slug(act_now)}",
                   onclick: {
                       let w = w.clone();
                       move |e: Event<MouseData>| {
@@ -832,7 +863,7 @@ marked_panel w atlas a = rust
                   span { "{action_label(act_now)}" }
               }
           }
-          span { class: "btn", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::cleared_marks(atlas.read().clone()); atlas.set(n); }, span { "Clear" } }
+          span { class: "btn", id: "marked-clear", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::cleared_marks(atlas.read().clone()); atlas.set(n); }, span { "Clear" } }
       }
       }
   }
@@ -868,8 +899,8 @@ pub app : Element
 app = rust
   let wiring: Wiring = use_context();
   let w0 = wiring.clone();
-  let mut atlas = use_signal(move || crate::state::moving_in(w0.initial.clone(), crate::cpu::window_renderer().is_some()));
-  use_frame_clock(atlas);
+  let mut atlas = use_signal(move || crate::state::moving_in(w0.initial.clone(), crate::cpu::window_renderer().is_some() || w0.driven));
+  use_frame_clock(atlas, wiring.clock.clone());
   let shared = wiring.shared.clone();
   let paint_shared = shared.clone();
   // On the GPU (`--gpu`) the canvas is a wgpu paint source registered with
@@ -887,10 +918,11 @@ app = rust
   use_hook(move || {
       if w1.live {
           feed(w1.clone(), atlas);
-          synced(atlas, s_sync);
+          synced(atlas, s_sync, w1.clock.clone());
       }
-      // Only the CPU window takes wheels from winit (src/app.vlt).
-      if crate::cpu::window_renderer() == Some(crate::cpu::Renderer::Cpu) {
+      // Only the CPU window takes wheels from winit (src/app.vlt), and the
+      // test driver offers them as it does.
+      if crate::cpu::window_renderer() == Some(crate::cpu::Renderer::Cpu) || w1.driven {
           wheeled_in(atlas, s_wheel);
       }
   });
@@ -924,14 +956,15 @@ app = rust
   let err = use_signal(|| None::<(u64, String)>);
   let mut errlog = use_signal(Vec::<(i64, String)>::new);
   let mut seen_status = use_signal(|| (0u64, String::new()));
-  let mut latest_seen = use_signal(|| (i64::MIN, std::time::Instant::now()));
+  let c_err = wiring.clock.clone();
+  let mut latest_seen = use_signal(|| (i64::MIN, 0.0f64));
   use_effect(move || {
       let (said, st, latest) = {
           let a = atlas.read();
           (a.said, a.status.clone(), a.latest)
       };
       if latest_seen.peek().0 != latest {
-          latest_seen.set((latest, std::time::Instant::now()));
+          latest_seen.set((latest, c_err.0.now_ms()));
       }
       // A status said again (the same failure twice) is new: `said` counts.
       if *seen_status.peek() == (said, st.clone()) {
@@ -940,9 +973,9 @@ app = rust
       let fresh = fresh_error(&seen_status.peek(), said, &st);
       seen_status.set((said, st.clone()));
       if let Some(e) = fresh {
-          let since = latest_seen.peek().1.elapsed().as_millis() as i64;
+          let since = (c_err.0.now_ms() - latest_seen.peek().1) as i64;
           errlog.write().push((crate::history::happened_at(latest, since), e.clone()));
-          errored(err, said, e);
+          errored(err, said, e, c_err.clone());
       }
   });
   // Where the History playhead is being dragged (0–1), while it is; and
@@ -966,7 +999,7 @@ app = rust
   let rewound_now = a.as_of.is_some();
   let at = a.as_of.unwrap_or(a.latest);
   // Local time in the window, as History's axis; a screenshot keeps UTC.
-  let as_of_text = crate::history::as_of_label(at, if wiring.live { zone_offset_ms(at) } else { 0 });
+  let as_of_text = crate::history::as_of_label(at, if wiring.live && !wiring.driven { zone_offset_ms(at) } else { 0 });
   let s_down = shared.clone();
   let s_move = shared.clone();
   let s_up = shared.clone();
@@ -986,28 +1019,35 @@ app = rust
   let showing_err = err.read().clone().map(|e| e.1).or_else(|| if !wiring.live && is_error(&a.status) { Some(a.status.clone()) } else { None });
   let errs = errlog.read().clone();
   let (mute_c, faint_c, accent_c, amber_c, fg_c) = (mute(), faint(), accent(), amber(), fg());
+  // What moves, and how far (src/motion.vlt): on the root, all of it; on the
+  // canvas, the camera and the minimap's pulse (the drawers carry their own).
+  let moving_now = crate::motion::anims(&a.motion);
+  let anim_all = crate::motion::anim_attr(&moving_now);
+  let anim_canvas = crate::motion::anim_attr(&moving_now.iter().filter(|m| !m.0.starts_with("drawer")).cloned().collect::<Vec<_>>());
   rsx! {
       style { {css_vars()} {css()} }
       div { class: "app",
-          id: "atlas-app",
+          id: "app",
+          "data-anim": "{anim_all}",
           tabindex: "0",
           onkeydown: move |e: Event<KeyboardData>| keyed(w_key.clone(), atlas, s_key.clone(), &e, None, false),
           // A History scrub released outside its lanes ends here.
           onmouseup: move |_e: Event<MouseData>| scrub_ended(atlas, scrub, asked),
           div { class: "top",
-              div { class: "logo",
+              div { class: "logo", id: "logo",
                   span { class: "mark", {ic(Icon::AtlasIcon, accent_c, 14.0)} }
                   span { "Atlas" }
               }
-              span { class: if can_back { "btn icon" } else { "btn icon off" }, onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::went_back(atlas.read().clone()); atlas.set(n); }, {ic(Icon::Back, mute_c, 16.0)} }
-              span { class: if can_forward { "btn icon" } else { "btn icon off" }, onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::went_forward(atlas.read().clone()); atlas.set(n); }, {ic(Icon::Forward, mute_c, 16.0)} }
-              div { class: "crumbs",
+              span { class: if can_back { "btn icon" } else { "btn icon off" }, id: "back", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::went_back(atlas.read().clone()); atlas.set(n); }, {ic(Icon::Back, mute_c, 16.0)} }
+              span { class: if can_forward { "btn icon" } else { "btn icon off" }, id: "forward", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::went_forward(atlas.read().clone()); atlas.set(n); }, {ic(Icon::Forward, mute_c, 16.0)} }
+              div { class: "crumbs", id: "crumbs",
                   {ic(crate::nav::lens_icon(lens_now), mute_c, 14.0)}
                   if trail.is_empty() { b { "{title}" } } else { span { "{title}" } }
                   for (i, (id, label, icon)) in trail.iter().cloned().enumerate() {
                       span { class: "sep", "/" }
                       span {
                           class: "crumb",
+                          id: "crumb-{id}",
                           onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::flown_to(atlas.read().clone(), id.clone()); atlas.set(n); },
                           {ic(icon, mute_c, 14.0)}
                           if i + 1 == trail.len() { b { "{label}" } } else { span { "{label}" } }
@@ -1015,31 +1055,31 @@ app = rust
                   }
               }
               span { class: "spacer" }
-              div { class: "search", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::opened_palette(atlas.read().clone()); atlas.set(n); },
+              div { class: "search", id: "search", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::opened_palette(atlas.read().clone()); atlas.set(n); },
                   {ic(Icon::Search, faint_c, 14.0)}
                   span { class: "grow", "Search or filter: kind:Session state:waiting" }
                   span { class: "kbd", "⌘K" }
               }
               if need > 0 {
-                  span { class: "pill attn", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::to_oldest_need(atlas.read().clone()); atlas.set(n); },
+                  span { class: "pill attn", id: "needs", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::to_oldest_need(atlas.read().clone()); atlas.set(n); },
                       {ic(Icon::Bell, amber_c, 14.0)}
                       if need == 1 { span { "1 needs you" } } else { span { "{need} need you" } }
                   }
               }
-              div { class: "zoom",
-                  span { class: "zb", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = zoomed(current(atlas, &s_zoom_out), 1.0 / 1.25); atlas.set(n); }, {ic(Icon::Minus, mute_c, 14.0)} }
-                  span { class: "pct", "{pct}" }
-                  span { class: "zb", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = zoomed(current(atlas, &s_zoom_in), 1.25); atlas.set(n); }, {ic(Icon::Plus, mute_c, 14.0)} }
-                  span { class: "zb", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = fit(current(atlas, &s_fit)); atlas.set(n); }, {ic(Icon::Fit, mute_c, 14.0)} }
+              div { class: "zoom", id: "zoom",
+                  span { class: "zb", id: "zoom-out", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = zoomed(current(atlas, &s_zoom_out), 1.0 / 1.25); atlas.set(n); }, {ic(Icon::Minus, mute_c, 14.0)} }
+                  span { class: "pct", id: "zoom-pct", "{pct}" }
+                  span { class: "zb", id: "zoom-in", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = zoomed(current(atlas, &s_zoom_in), 1.25); atlas.set(n); }, {ic(Icon::Plus, mute_c, 14.0)} }
+                  span { class: "zb", id: "zoom-fit", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = fit(current(atlas, &s_fit)); atlas.set(n); }, {ic(Icon::Fit, mute_c, 14.0)} }
               }
-              span { class: if history_open { "btn on" } else { "btn" }, onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = toggled_drawer(atlas.read().clone(), Drawer::History); atlas.set(n); },
+              span { class: if history_open { "btn on" } else { "btn" }, id: "history-toggle", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = toggled_drawer(atlas.read().clone(), Drawer::History); atlas.set(n); },
                   {ic(Icon::History, if history_open { accent_c } else { fg_c }, 14.0)}
                   span { "History" }
               }
           }
           div { class: "main",
-              div { class: "rail",
-                  span { class: if lenses_open { "rb on" } else { "rb" }, onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = toggled_drawer(atlas.read().clone(), Drawer::Lenses); atlas.set(n); },
+              div { class: "rail", id: "rail",
+                  span { class: if lenses_open { "rb on" } else { "rb" }, id: "rail-lenses", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = toggled_drawer(atlas.read().clone(), Drawer::Lenses); atlas.set(n); },
                       {ic(Icon::Sidebar, if lenses_open { accent_c } else { mute_c }, 16.0)}
                   }
                   span { class: "rsep" }
@@ -1047,6 +1087,7 @@ app = rust
                       span {
                           // While the drawer is open it shows the lens; the rail shows only its toggle.
                           class: if l == lens_now && !lenses_open { "rb on" } else { "rb" },
+                          id: "rail-lens-{crate::lens::lens_slug(l)}",
                           onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = picked_lens(atlas.read().clone(), l); atlas.set(n); },
                           {ic(crate::nav::lens_icon(l), if l == lens_now && !lenses_open { accent_c } else { mute_c }, 16.0)}
                           if l == Lens::WaitingOnMe && need > 0 {
@@ -1055,15 +1096,16 @@ app = rust
                       }
                   }
                   span { class: "rsep" }
-                  span { class: "rb", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = toggled_drawer(atlas.read().clone(), Drawer::Lenses); atlas.set(n); },
+                  span { class: "rb", id: "rail-saved", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = toggled_drawer(atlas.read().clone(), Drawer::Lenses); atlas.set(n); },
                       {ic(Icon::Star, mute_c, 16.0)}
                   }
               }
-              div { class: "canvas", id: "atlas-canvas-box",
+              div { class: "canvas", id: "canvas-box",
                   canvas {
-                      id: "atlas-canvas",
+                      id: "canvas",
                       "src": paint_id,
                       "data-frame": "{frame}",
+                      "data-anim": "{anim_canvas}",
                       onmousedown: move |e: Event<MouseData>| {
                           let p = e.client_coordinates();
                           let n = pressed(current(atlas, &s_down), p.x - canvas_left(), p.y - canvas_top());
@@ -1117,11 +1159,11 @@ app = rust
                   if crate::state::drawer_shows(&a, Drawer::History) { {history_drawer(wiring.clone(), atlas, scrub, asked, errs, &a)} }
               }
           }
-          div { class: "status",
+          div { class: "status", id: "status",
               if rewound_now {
-                  span { class: "host past", span { class: "dot past" } span { "{as_of_text}" } }
+                  span { class: "host past", id: "status-live", span { class: "dot past" } span { "{as_of_text}" } }
               } else {
-                  span { class: "host", span { class: "dot" } span { "Live" } }
+                  span { class: "host", id: "status-live", span { class: "dot" } span { "Live" } }
               }
               span { class: "host", {ic(Icon::Mesh, mute_c, 14.0)} span { "fleet" } }
               for (name, icon, reach) in hosts {
@@ -1133,9 +1175,9 @@ app = rust
               }
               span { class: "spacer" }
               if let Some(e) = showing_err {
-                  span { class: "hints err", "{e}" }
+                  span { class: "hints err", id: "status-hint", "{e}" }
               } else {
-                  span { class: "hints", "Space+drag pans · scroll zooms · double-click opens in place · ⌫ goes back" }
+                  span { class: "hints", id: "status-hint", "Space+drag pans · scroll zooms · double-click opens in place · ⌫ goes back" }
               }
           }
       }
@@ -1160,19 +1202,21 @@ lens_drawer w atlas drafting a = rust
   let pinned = a.pinned;
   let s_key = w.shared.clone();
   let (mute_c, faint_c, accent_c) = (mute(), faint(), accent());
+  let anim = crate::motion::anim_attr(&crate::motion::anims_of(&crate::motion::anims(&a.motion), "drawer-lenses"));
   rsx! {
-      div { class: "drawer", style: "{crate::motion::slide_css(crate::state::drawer_now(a), Drawer::Lenses)}",
+      div { class: "drawer", id: "drawer-lenses", "data-anim": "{anim}", style: "{crate::motion::slide_css(crate::state::drawer_now(a), Drawer::Lenses)}",
           div { class: "dhead",
               span { class: "grow", "Lenses and kinds" }
               span { class: "dbtns",
-                  span { class: if pinned { "btn icon on" } else { "btn icon" }, onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = toggled_pin(atlas.read().clone()); atlas.set(n); }, {ic(Icon::Pin, if pinned { accent_c } else { mute_c }, 14.0)} }
-                  span { class: "btn icon", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = toggled_drawer(atlas.read().clone(), Drawer::Lenses); atlas.set(n); }, {ic(Icon::Close, mute_c, 14.0)} }
+                  span { class: if pinned { "btn icon on" } else { "btn icon" }, id: "drawer-pin", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = toggled_pin(atlas.read().clone()); atlas.set(n); }, {ic(Icon::Pin, if pinned { accent_c } else { mute_c }, 14.0)} }
+                  span { class: "btn icon", id: "drawer-close", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = toggled_drawer(atlas.read().clone(), Drawer::Lenses); atlas.set(n); }, {ic(Icon::Close, mute_c, 14.0)} }
               }
           }
           div { class: "sec",
               for l in lenses() {
                   div {
                       class: if l == lens_now { "lens on" } else { "lens" },
+                      id: "drawer-lens-{crate::lens::lens_slug(l)}",
                       onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = picked_lens(atlas.read().clone(), l); atlas.set(n); },
                       {ic(crate::nav::lens_icon(l), if l == lens_now { accent_c } else { mute_c }, 16.0)}
                       span { class: "grow", "{lens_name(l)}" }
@@ -1189,11 +1233,12 @@ lens_drawer w atlas drafting a = rust
           div { class: "sec",
               div { class: "h",
                   span { class: "grow", "SAVED" }
-                  span { class: "add", onclick: move |e: Event<MouseData>| { e.stop_propagation(); drafting.set(true); let n = crate::nav::with_draft(atlas.read().clone(), "Name = show(X) :- kind(X, \"Agent\").".to_string()); atlas.set(n); }, {ic(Icon::Plus, faint_c, 12.0)} }
+                  span { class: "add", id: "drawer-add", onclick: move |e: Event<MouseData>| { e.stop_propagation(); drafting.set(true); let n = crate::nav::with_draft(atlas.read().clone(), "Name = show(X) :- kind(X, \"Agent\").".to_string()); atlas.set(n); }, {ic(Icon::Plus, faint_c, 12.0)} }
               }
               for (i, s) in saved.into_iter().enumerate() {
                   div {
                       class: if lens_now == Lens::Custom(i as u32) { "lens on" } else { "lens" },
+                      id: "drawer-lens-saved-{i}",
                       onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = picked_lens(atlas.read().clone(), Lens::Custom(i as u32)); atlas.set(n); },
                       {ic(Icon::Star, if lens_now == Lens::Custom(i as u32) { accent_c } else { mute_c }, 16.0)}
                       span { class: "grow", "{s.name}" }
@@ -1202,6 +1247,7 @@ lens_drawer w atlas drafting a = rust
               if writing {
                   input {
                       class: "prompt",
+                      id: "drawer-draft",
                       r#type: "text",
                       value: "{draft}",
                       autofocus: true,
@@ -1214,13 +1260,13 @@ lens_drawer w atlas drafting a = rust
                           }
                       },
                   }
-                  span { class: "btn small", onclick: move |e: Event<MouseData>| { e.stop_propagation(); saved_lens(atlas); if atlas.peek().draft.is_empty() { drafting.set(false); } }, {ic(Icon::Plus, mute_c, 14.0)} span { "Save lens" } }
+                  span { class: "btn small", id: "drawer-save", onclick: move |e: Event<MouseData>| { e.stop_propagation(); saved_lens(atlas); if atlas.peek().draft.is_empty() { drafting.set(false); } }, {ic(Icon::Plus, mute_c, 14.0)} span { "Save lens" } }
               }
           }
           div { class: "sec",
               div { class: "h", span { "KINDS · ALL SHOWN" } }
               for (label, k, n) in crate::lens::kind_rows(&g) {
-                  div { class: "kind",
+                  div { class: "kind", id: "kind-{id_slug(&label)}",
                       {ic(crate::icons::listed_kind_icon(&k), mute_c, 14.0)}
                       span { class: "grow", "{label}" }
                       span { class: "n", "{n}" }
@@ -1241,7 +1287,7 @@ history_drawer w atlas scrub asked errs a = rust
   // The window ends at the newest fact, or at a later error.
   let now = crate::history::now_of(a.latest, &errs.iter().map(|e| e.0).collect::<Vec<i64>>());
   // The window shows local time; a screenshot keeps UTC (the target pictures).
-  let off = if w.live { zone_offset_ms(now) } else { 0 };
+  let off = if w.live && !w.driven { zone_offset_ms(now) } else { 0 };
   let (lo, hi) = crate::history::window_at(a.span, now, off);
   let lanes = crate::history::lanes_at(&a.log, &a.graph, lo, hi, off);
   let axis = crate::history::axis_at(lo, hi, off);
@@ -1255,27 +1301,29 @@ history_drawer w atlas scrub asked errs a = rust
   let errs_in: Vec<(f64, String)> = errs.iter().filter(|e| e.0 >= lo && e.0 <= hi).map(|e| (crate::history::frac(e.0, lo, hi), e.1.clone())).collect();
   let last_err = errs_in.last().map(|e| e.1.clone());
   let (mute_c, accent_c, red_c) = (mute(), accent(), crate::theme::red());
+  let anim = crate::motion::anim_attr(&crate::motion::anims_of(&crate::motion::anims(&a.motion), "drawer-history"));
   let at_x = move |cx: f64| ((cx - canvas_left() - 120.0) / track).clamp(0.0, 1.0);
   let time_of = move |f: f64| lo + ((hi - lo) as f64 * f) as i64;
   let tol = 18.0 / track;
   let (l_down, l_up) = (lanes.clone(), lanes.clone());
   let (w_move, w_up) = (w.clone(), w.clone());
   rsx! {
-      div { class: "hist", style: "{crate::motion::slide_css(crate::state::drawer_now(a), Drawer::History)}",
+      div { class: "hist", id: "drawer-history", "data-anim": "{anim}", style: "{crate::motion::slide_css(crate::state::drawer_now(a), Drawer::History)}",
           div { class: "hh",
               {ic(Icon::History, accent_c, 16.0)}
               b { "History" }
               span { class: "seg",
                   for s in crate::history::spans() {
-                      span { class: if s == span_now { "sb on" } else { "sb" }, onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = with_span(atlas.read().clone(), s); atlas.set(n); }, "{crate::history::span_name(s)}" }
+                      span { class: if s == span_now { "sb on" } else { "sb" }, id: "span-{crate::history::span_slug(s)}", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = with_span(atlas.read().clone(), s); atlas.set(n); }, "{crate::history::span_name(s)}" }
                   }
               }
               span { class: "hint", "Drag the line to see the graph as it was. Nothing moves." }
               span { class: "spacer" }
-              span { class: "btn live", onclick: move |e: Event<MouseData>| { e.stop_propagation(); went_live(atlas, asked); }, span { class: "dot" } span { "Back to live" } }
-              span { class: "btn icon", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = toggled_drawer(atlas.read().clone(), Drawer::History); atlas.set(n); }, {ic(Icon::Close, mute_c, 14.0)} }
+              span { class: "btn live", id: "history-live", onclick: move |e: Event<MouseData>| { e.stop_propagation(); went_live(atlas, asked); }, span { class: "dot" } span { "Back to live" } }
+              span { class: "btn icon", id: "history-close", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = toggled_drawer(atlas.read().clone(), Drawer::History); atlas.set(n); }, {ic(Icon::Close, mute_c, 14.0)} }
           }
           div { class: "lanes",
+              id: "history-lanes",
               onmousedown: move |e: Event<MouseData>| {
                   e.stop_propagation();
                   let f = crate::history::snapped(&l_down, at_x(e.client_coordinates().x), tol);
@@ -1314,14 +1362,15 @@ history_drawer w atlas scrub asked errs a = rust
                   }
               },
               for (li, l) in lanes.into_iter().enumerate() {
-                  div { class: "lane",
+                  div { class: "lane", id: "lane-{li}",
                       span { class: "ln", {ic(l.icon, mute_c, 14.0)} span { "{l.label}" } }
                       for (from, to) in l.spans.clone() {
                           span { class: "span", style: "left: {from * track}px; width: {(to - from) * track}px;" }
                       }
-                      for e in l.events.clone() {
+                      for (ei, e) in l.events.clone().into_iter().enumerate() {
                           span {
                               class: if e.asks { "ev asks" } else { "ev" },
+                              id: "ev-{li}-{ei}",
                               style: "left: {crate::history::marker_left(e.at, track)}px;",
                               {ic(e.icon, e.colour, 11.0)}
                           }
@@ -1334,7 +1383,7 @@ history_drawer w atlas scrub asked errs a = rust
                   }
               }
               if !errs_in.is_empty() {
-                  div { class: "lane",
+                  div { class: "lane", id: "lane-errors",
                       span { class: "ln", {ic(Icon::Failed, red_c, 14.0)} span { "errors" } }
                       for (f, _) in errs_in.clone() {
                           span { class: "ev err", style: "left: {crate::history::marker_left(f, track)}px;", {ic(Icon::Failed, red_c, 11.0)} }
@@ -1344,7 +1393,7 @@ history_drawer w atlas scrub asked errs a = rust
                       }
                   }
               }
-              div { class: "head", style: "left: {120.0 + head * track}px;" }
+              div { class: "head", id: "history-head", style: "left: {120.0 + head * track}px;" }
           }
           div { class: "axis",
               for t in axis {
@@ -1362,7 +1411,7 @@ tip_view t anchor track = rust
   let (said, cmd) = rest.split_once(" asked to ").map(|(a, b)| (format!("{a} asked to "), b.to_string())).unwrap_or((rest.clone(), String::new()));
   let right = (1.0 - anchor) * track + 10.0;
   rsx! {
-      span { class: "tip", style: "right: {right}px;",
+      span { class: "tip", id: "history-tip", style: "right: {right}px;",
           if !time.is_empty() { span { class: "mono", "{time}" } " · " }
           "{said}"
           if !cmd.is_empty() { span { class: "mono", "{cmd}" } }
@@ -1379,7 +1428,7 @@ popover w atlas a = rust
   let actions = if a.as_of.is_some() { Vec::new() } else { actions_for(&n) };
   let props: Vec<(String, String)> = n.props.iter().filter(|p| p.0 != "output" && p.0 != "text").take(8).cloned().collect();
   rsx! {
-      div { class: "popover", style: "left: {x}px; top: {y}px;",
+      div { class: "popover", id: "popover", style: "left: {x}px; top: {y}px;",
           div { class: "ptitle", {ic(crate::icons::node_icon(&n), crate::icons::kind_colour(&n.kind), 14.0)} b { "{n.label}" } }
           for (k, v) in props {
               div { class: "row", span { class: "k", "{k}" } span { class: "v", "{v}" } }
@@ -1389,6 +1438,7 @@ popover w atlas a = rust
                   for act_now in actions {
                       span {
                           class: if is_primary(act_now) { "btn pri" } else { "btn" },
+                          id: "popover-{crate::actions::action_slug(act_now)}",
                           onclick: {
                               let w = w.clone();
                               let n = n.clone();
@@ -1413,13 +1463,13 @@ empty_state atlas a = rust
   let nothing = shown(a).nodes.is_empty();
   let why = a.status.clone();
   rsx! {
-      div { class: "empty-card",
+      div { class: "empty-card", id: "empty",
           if nothing {
               b { "Not connected to vpilot" }
               div { class: "sub", "{why}" }
           } else {
               b { "Nothing matches this lens" }
-              span { class: "btn", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = picked_lens(atlas.read().clone(), Lens::Everything); atlas.set(n); }, span { "Clear filter" } }
+              span { class: "btn", id: "empty-clear", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = picked_lens(atlas.read().clone(), Lens::Everything); atlas.set(n); }, span { "Clear filter" } }
           }
       }
   }

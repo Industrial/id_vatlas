@@ -1,0 +1,892 @@
+-- `vatlas --test-driver`: the app driven over newline-delimited JSON, one
+-- command per line on stdin, one answer per line on stdout (the BDD tree's
+-- Driver capability for vatlas; id_vbdd's DESIGN §3).
+--
+--   {"dump":{}}                                 the document and the canvas, as nodes
+--   {"click":{"sel":"#id","mods":[]}}           press and release at an element's centre
+--   {"key":{"key":"Escape","mods":["ctrl"]}}    a key, to whatever has focus
+--   {"type":{"text":"..."}}                     each character as a key, to whatever has focus
+--   {"wheel":{"sel":"#canvas","dy":-1,"ctrl":false}}  notches of the wheel (dy < 0: up)
+--   {"drag":{"from":"#a","to":"#b"}}            press at one element, move, release at another
+--   {"advance":{"ms":16}}                       the test clock moves on, frame by frame
+--   {"snapshot":{"path":"..."}}                 the window's pixels as a PNG
+--
+-- Answers: `{"ok":true,…}`, or `{"ok":false,"error":"…"}` (the driver goes
+-- on). A dump is `{"ok":true,"now":MS,"nodes":[{id, tag, classes, text,
+-- box:[x,y,w,h], visible, anim?}]}`, in client pixels.
+--
+-- The nodes are the document's elements that have an `id` or a `class`
+-- (an input's text is its value), then what the canvas draws (Vello, no
+-- DOM): each laid-out node as `node:ID` (tag `node`, classes its role,
+-- kind and state, `selected`, `open`) and each hotspot as `hot:ACTION`
+-- (tag `hot`, class its verb: `hot:allow:perm:s2/2`, `hot:stop!:agent:s2`).
+-- Selectors: `#id`, `.class` (`.a.b`: both) and a tag; the first visible
+-- match wins. spec/ids.md lists the ids.
+--
+-- Headless (the default) the app is a Blitz document of the given size, no
+-- window, and its clock is a test clock (src/clock.vlt): nothing moves until
+-- `advance`. `--window` drives the real CPU window the same way (src/app.vlt),
+-- so a run can be checked against xdotool under Xvfb.
+--
+-- Edge (verbatim Rust): reading the lines (id_effect's runtime, its blocking
+-- pool), JSON, Blitz's UI events into the document, polling it.
+
+import std::sync::{Arc, Mutex}
+
+import id_effect::{Effect, Exit, HNil, Never, Queue, Runtime, Stream}
+
+import crate::clock::TestClock
+import crate::layout::{Body, Role}
+import crate::model::{Graph, kind_name, state_of}
+import crate::scene::Mark
+import crate::state::Atlas
+import crate::ui::{Shared, Wiring}
+import crate::view::{Camera, to_screen}
+
+-- A node of the dump.
+@derive Debug Clone PartialEq
+pub data Probe
+  pub id      String
+  pub tag     String
+  pub classes (Vec String)
+  pub text    String
+  -- x, y, width, height, in client pixels.
+  pub area    (f64, f64, f64, f64)
+  pub visible bool
+  -- What animates on it, and how far (`camera:0.5`); empty when nothing does.
+  pub anim    String
+
+-- A command.
+@derive Debug Clone PartialEq
+pub data Cmd
+  = Dump
+  | Click String (Vec String)
+  | Key String (Vec String)
+  | Type String
+  | Wheel String f64 bool
+  | Drag String String
+  | Advance u64
+  | Snapshot String
+
+-- What the canvas draws, as nodes: its laid-out bodies, then its hotspots,
+-- placed in client pixels (the canvas's origin at `left`, `top`).
+pub canvas_probes : &Atlas -> f64 -> f64 -> Vec Probe
+canvas_probes a left top =
+  cam = crate::state::camera_now a
+  g = crate::state::shown a
+  bodies = (a.layout.bodies.iter ().map (\p -> body_probe a g (&cam) p.0 p.1 left top)).collect () : Vec Probe
+  hots = ((crate::state::marks_of a).iter ().filter_map (\m -> hot_probe m (&cam) left top)).collect () : Vec Probe
+  ((bodies.into_iter ()).chain hots).collect ()
+
+body_probe : &Atlas -> &Graph -> &Camera -> &String -> &Body -> f64 -> f64 -> Probe
+body_probe a g cam id b left top =
+  at = to_screen cam b.x b.y
+  w = b.w * cam.zoom
+  h = b.h * cam.zoom
+  node = g.nodes.get (id.as_str ())
+  kind = (node.map (\n -> (kind_name (&n.kind)).to_lowercase ())).unwrap_or_default ()
+  st = (node.map (\n -> state_of n)).unwrap_or_default ()
+  sel =
+    | a.selected.as_ref () == Some id = "selected".to_string ()
+    | _                               = String::new ()
+  open =
+    | a.opened.contains (id) = "open".to_string ()
+    | _                      = String::new ()
+  classes = (([role_name (&b.role), kind, st, sel, open].into_iter ()).filter (\c -> !c.is_empty ())).collect () : Vec String
+  Probe {
+    id = "node:{id}",
+    tag = "node".to_string (),
+    classes,
+    text = b.label.clone (),
+    area = (at.0 + left, at.1 + top, w, h),
+    visible = overlaps (at.0, at.1, w, h) cam.width cam.height,
+    anim = String::new (),
+  }
+
+role_name : &Role -> String
+role_name r =
+  | *r == Role::Region    = "region".to_string ()
+  | *r == Role::Container = "container".to_string ()
+  | *r == Role::Card      = "card".to_string ()
+  | *r == Role::Chip      = "chip".to_string ()
+  | _                     = "content".to_string ()
+
+hot_probe : &Mark -> &Camera -> f64 -> f64 -> Option Probe
+hot_probe m cam left top =
+  | m is Mark::Hot x y w h action = Some Probe {
+    id = "hot:{probe_id action}",
+    tag = "hot".to_string (),
+    classes = [verb_of action].to_vec (),
+    text = String::new (),
+    area = (*x + left, *y + top, *w, *h),
+    visible = overlaps (*x, *y, *w, *h) cam.width cam.height,
+    anim = String::new (),
+  }
+  | _ = None
+
+-- A hotspot's id: its action, but a code block's Copy (whose action holds
+-- the code) by a hash of the code.
+pub probe_id : &str -> String
+probe_id action =
+  | (action.strip_prefix "copy:") is Some body = "copy:{fnv body}"
+  | _                                          = action.to_string ()
+
+verb_of : &str -> String
+verb_of action = ((action.split_once ':').map (\p -> p.0.to_string ())).unwrap_or (action.to_string ())
+
+-- FNV-1a, 32 bits, as hex: a stable short name for a text.
+fnv : &str -> String
+fnv s = rust
+  let h = s.bytes().fold(0x811c_9dc5_u32, |acc, b| (acc ^ u32::from(b)).wrapping_mul(0x0100_0193));
+  format!("{h:08x}")
+
+-- Whether a box (canvas pixels) is on a canvas of this size at all.
+overlaps : (f64, f64, f64, f64) -> f64 -> f64 -> bool
+overlaps r width height = r.2 > 0.0 && r.3 > 0.0 && r.0 < width && r.1 < height && r.0 + r.2 > 0.0 && r.1 + r.3 > 0.0
+
+-- Whether a node matches a selector: `#id`, `.class` (`.a.b` both), or a tag.
+pub matches : &Probe -> &str -> bool
+matches p sel =
+  | (sel.strip_prefix '#') is Some id = p.id == id
+  | (sel.strip_prefix '.') is Some cs = (cs.split '.').all (\c -> p.classes.iter ().any (\k -> k == c))
+  | _ = p.tag == sel
+
+-- The node a selector names: the first visible match, else the first.
+pub picked : &[Probe] -> &str -> Option Probe
+picked ps sel =
+  shown = ps.iter ().find (\p -> matches p sel && p.visible)
+  any = ps.iter ().find (\p -> matches p sel)
+  (shown.or any).cloned ()
+
+pub centre : &Probe -> (f64, f64)
+centre p = (p.area.0 + p.area.2 / 2.0, p.area.1 + p.area.3 / 2.0)
+
+-- Where to point at a node: the centre of the part of it inside `clip` (the
+-- canvas for what it draws, else the window), or its centre when none is.
+pub aim : &Probe -> (f64, f64, f64, f64) -> (f64, f64)
+aim p clip =
+  x0 = p.area.0.max clip.0
+  y0 = p.area.1.max clip.1
+  x1 = (p.area.0 + p.area.2).min (clip.0 + clip.2)
+  y1 = (p.area.1 + p.area.3).min (clip.1 + clip.3)
+  | x1 > x0 && y1 > y0 = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+  | _                  = centre p
+
+test "a node half off the canvas is pointed at where it shows"
+  p = Probe {
+    area = (1418.0, 400.0, 236.0, 32.0),
+    ...probe_of "c" "node" (&[]) true
+  }
+  assert_eq! \-> aim (&p) (56.0, 52.0, 1384.0, 818.0) \-> (1429.0, 416.0)
+  assert_eq! \-> aim (&p) (0.0, 0.0, 100.0, 100.0) \-> centre (&p)
+
+-- The pointer's way from one point to another, in `n` moves (the last at `to`).
+pub drag_path : (f64, f64) -> (f64, f64) -> usize -> Vec (f64, f64)
+drag_path from to n =
+  k = n.max 1
+  ((1..=k).map (\i -> (from.0 + (to.0 - from.0) * (i as f64) / (k as f64), from.1 + (to.1 - from.1) * (i as f64) / (k as f64)))).collect ()
+
+-- An advance in frames: whole frames of the frame clock, then the rest.
+pub frame_steps : u64 -> Vec u64
+frame_steps ms =
+  f = crate::motion::frame_ms ()
+  mut out = ((0..(ms / f)).map (\_i -> f)).collect () : Vec u64
+  | !(ms.is_multiple_of f) = out.push (ms % f)
+  out
+
+-- A command from its line.
+pub command_of : &str -> Result Cmd String
+command_of line = rust
+  let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("not JSON: {e}"))?;
+  let Some((name, arg)) = v.as_object().filter(|o| o.len() == 1).and_then(|o| o.iter().next()) else {
+      return Err("a command is an object with one key: dump, click, key, type, wheel, drag, advance or snapshot".to_string());
+  };
+  let text = |k: &str| arg.get(k).and_then(|s| s.as_str()).map(|s| s.to_string()).ok_or_else(|| format!("{name}: no \"{k}\""));
+  let mods = || -> Vec<String> {
+      arg.get("mods").and_then(|m| m.as_array()).map(|m| m.iter().filter_map(|s| s.as_str().map(|s| s.to_lowercase())).collect()).unwrap_or_default()
+  };
+  match name.as_str() {
+      "dump" => Ok(Cmd::Dump),
+      "click" => Ok(Cmd::Click(text("sel")?, mods())),
+      "key" => Ok(Cmd::Key(text("key")?, mods())),
+      "type" => Ok(Cmd::Type(text("text")?)),
+      "wheel" => Ok(Cmd::Wheel(
+          text("sel")?,
+          arg.get("dy").and_then(|d| d.as_f64()).ok_or_else(|| "wheel: no \"dy\"".to_string())?,
+          arg.get("ctrl").and_then(|c| c.as_bool()).unwrap_or(false),
+      )),
+      "drag" => Ok(Cmd::Drag(text("from")?, text("to")?)),
+      "advance" => arg.get("ms").and_then(|m| m.as_u64()).map(Cmd::Advance).ok_or_else(|| "advance: \"ms\" is a whole number".to_string()),
+      "snapshot" => Ok(Cmd::Snapshot(text("path")?)),
+      other => Err(format!("{other}: not a command (dump, click, key, type, wheel, drag, advance, snapshot)")),
+  }
+
+-- The answer to a dump.
+pub dump_json : &[Probe] -> f64 -> String
+dump_json ps now = rust
+  let nodes: Vec<serde_json::Value> = ps
+      .iter()
+      .map(|p| {
+          let mut o = serde_json::json!({
+              "id": p.id,
+              "tag": p.tag,
+              "classes": p.classes,
+              "text": p.text,
+              "box": [p.area.0, p.area.1, p.area.2, p.area.3],
+              "visible": p.visible,
+          });
+          if !p.anim.is_empty() {
+              o["anim"] = serde_json::Value::String(p.anim.clone());
+          }
+          o
+      })
+      .collect();
+  serde_json::json!({ "ok": true, "now": now, "nodes": nodes }).to_string()
+
+pub ok_json : serde_json::Value -> String
+ok_json extra = rust
+  let mut o = serde_json::json!({ "ok": true });
+  if let (Some(m), serde_json::Value::Object(e)) = (o.as_object_mut(), extra) {
+      m.extend(e);
+  }
+  o.to_string()
+
+pub error_json : &str -> String
+error_json why = rust
+  serde_json::json!({ "ok": false, "error": why }).to_string()
+
+-- What a driven app keeps beside its document.
+@derive Clone
+pub data Ctx
+  pub wiring Wiring
+  pub clock  TestClock
+
+-- The answer to one line, the document driven as it says.
+pub step : &mut dioxus_native::DioxusDocument -> &Ctx -> &str -> String
+step doc ctx line = rust
+  match command_of(line) {
+      Ok(cmd) => stepped(doc, ctx, cmd).unwrap_or_else(|why| error_json(&why)),
+      Err(why) => error_json(&why),
+  }
+
+rust
+  use blitz_dom::Document as _;
+  use blitz_traits::events::{BlitzKeyEvent, BlitzMouseButtonEvent, KeyState, MouseEventButton, MouseEventButtons, UiEvent};
+  use dioxus::html::{Code, Key, Location, Modifiers};
+  use dioxus_native::DioxusDocument;
+
+  /// Run what the document has to do: its tasks, renders and layout.
+  pub fn drain(doc: &mut DioxusDocument) {
+      for _ in 0..64 {
+          if !doc.poll(None) {
+              break;
+          }
+      }
+      doc.resolve(0.0);
+  }
+
+  fn modifiers(mods: &[String]) -> Modifiers {
+      mods.iter().fold(Modifiers::empty(), |m, k| {
+          m | match k.as_str() {
+              "ctrl" | "control" => Modifiers::CONTROL,
+              "alt" => Modifiers::ALT,
+              "shift" => Modifiers::SHIFT,
+              "meta" | "cmd" | "super" => Modifiers::META,
+              _ => Modifiers::empty(),
+          }
+      })
+  }
+
+  fn mouse(x: f64, y: f64, buttons: MouseEventButtons, mods: Modifiers) -> BlitzMouseButtonEvent {
+      BlitzMouseButtonEvent { x: x as f32, y: y as f32, button: MouseEventButton::Main, buttons, mods }
+  }
+
+  fn key_of(name: &str) -> Result<(Key, Code), String> {
+      Ok(match name {
+          "Escape" | "Esc" => (Key::Escape, Code::Escape),
+          "Enter" | "Return" => (Key::Enter, Code::Enter),
+          "Backspace" => (Key::Backspace, Code::Backspace),
+          "Delete" => (Key::Delete, Code::Delete),
+          "Tab" => (Key::Tab, Code::Tab),
+          "ArrowLeft" => (Key::ArrowLeft, Code::ArrowLeft),
+          "ArrowRight" => (Key::ArrowRight, Code::ArrowRight),
+          "ArrowUp" => (Key::ArrowUp, Code::ArrowUp),
+          "ArrowDown" => (Key::ArrowDown, Code::ArrowDown),
+          "Home" => (Key::Home, Code::Home),
+          "End" => (Key::End, Code::End),
+          "Space" | " " => (Key::Character(" ".to_string()), Code::Space),
+          c if c.chars().count() == 1 => (Key::Character(c.to_string()), Code::Unidentified),
+          other => return Err(format!("{other}: not a key this driver knows")),
+      })
+  }
+
+  fn pressed_key(doc: &mut DioxusDocument, key: Key, code: Code, mods: Modifiers) {
+      let text = match &key {
+          Key::Character(c) if !mods.intersects(Modifiers::CONTROL | Modifiers::META) => Some(winit::keyboard::SmolStr::new(c)),
+          _ => None,
+      };
+      let event = |state| BlitzKeyEvent {
+          key: key.clone(),
+          code,
+          modifiers: mods,
+          location: Location::Standard,
+          is_auto_repeating: false,
+          is_composing: false,
+          state,
+          text: text.clone(),
+      };
+      doc.handle_ui_event(UiEvent::KeyDown(event(KeyState::Pressed)));
+      doc.handle_ui_event(UiEvent::KeyUp(event(KeyState::Released)));
+      doc.poll(None);
+  }
+
+  /// The text a node shows: its text nodes', not a style sheet's or an icon's.
+  fn shown_text(doc: &DioxusDocument, id: usize) -> String {
+      let mut out = String::new();
+      let mut stack = vec![id];
+      while let Some(at) = stack.pop() {
+          let Some(n) = doc.get_node(at) else { continue };
+          if let Some(t) = n.text_data() {
+              out.push_str(&t.content);
+              out.push(' ');
+          }
+          if n.element_data().is_some_and(|e| matches!(&*e.name.local, "style" | "svg")) {
+              continue;
+          }
+          stack.extend(n.children.iter().rev().copied());
+      }
+      out
+  }
+
+  /// The document's elements with an id or a class, in document order.
+  pub fn dom_probes(doc: &DioxusDocument) -> Vec<Probe> {
+      let (vw, vh) = doc.viewport().window_size;
+      let mut out = Vec::new();
+      let mut stack = vec![doc.root_node().id];
+      while let Some(id) = stack.pop() {
+          let Some(n) = doc.get_node(id) else { continue };
+          stack.extend(n.children.iter().rev().copied());
+          let Some(e) = n.element_data() else { continue };
+          let tag = e.name.local.to_string();
+          if tag == "svg" || tag == "path" || tag == "style" {
+              continue;
+          }
+          let el_id = e.attr(blitz_dom::local_name!("id")).unwrap_or("").to_string();
+          let classes: Vec<String> = e.attr(blitz_dom::local_name!("class")).unwrap_or("").split_whitespace().map(|s| s.to_string()).collect();
+          if el_id.is_empty() && classes.is_empty() {
+              continue;
+          }
+          let p = n.absolute_position(0.0, 0.0);
+          let s = n.final_layout.size;
+          let area = (f64::from(p.x), f64::from(p.y), f64::from(s.width), f64::from(s.height));
+          let text = match e.text_input_data() {
+              Some(t) => t.editor.raw_text().to_string(),
+              None => shown_text(doc, id).split_whitespace().collect::<Vec<_>>().join(" "),
+          };
+          let visible = area.2 > 0.0 && area.3 > 0.0 && area.0 < f64::from(vw) && area.1 < f64::from(vh) && area.0 + area.2 > 0.0 && area.1 + area.3 > 0.0;
+          out.push(Probe {
+              id: el_id,
+              tag,
+              classes,
+              text,
+              area,
+              visible,
+              anim: e.attrs.iter().find(|a| &*a.name.local == "data-anim").map(|a| a.value.to_string()).unwrap_or_default(),
+          });
+      }
+      out
+  }
+
+  /// Every node of the dump: the document's, then the canvas's.
+  pub fn probes(doc: &DioxusDocument, ctx: &Ctx) -> Vec<Probe> {
+      let mut out = dom_probes(doc);
+      let atlas = ctx.wiring.shared.lock().ok().and_then(|s| s.atlas.clone());
+      if let Some(a) = atlas {
+          out.extend(canvas_probes(&a, crate::ui::canvas_left(), crate::ui::canvas_top()));
+      }
+      out
+  }
+
+  fn found(doc: &DioxusDocument, ctx: &Ctx, sel: &str) -> Result<Probe, String> {
+      picked(&probes(doc, ctx), sel).ok_or_else(|| format!("nothing matches {sel}"))
+  }
+
+  /// Where to point at a node: inside the canvas for what the canvas draws,
+  /// inside the window for the rest.
+  fn aimed(doc: &DioxusDocument, ctx: &Ctx, p: &Probe) -> (f64, f64) {
+      let (vw, vh) = doc.viewport().window_size;
+      let clip = if p.tag == "node" || p.tag == "hot" {
+          let (cw, ch) = ctx.wiring.shared.lock().map(|s| s.size).unwrap_or((0.0, 0.0));
+          (crate::ui::canvas_left(), crate::ui::canvas_top(), cw, ch)
+      } else {
+          (0.0, 0.0, f64::from(vw), f64::from(vh))
+      };
+      aim(p, clip)
+  }
+
+  /// A press and a release at (x, y), as the window delivers them (the
+  /// window gives the app root focus on a press off a text input).
+  fn clicked_at(doc: &mut DioxusDocument, x: f64, y: f64, mods: Modifiers) {
+      doc.handle_ui_event(UiEvent::MouseMove(mouse(x, y, MouseEventButtons::None, mods)));
+      crate::app::focus_kept(doc, true);
+      doc.handle_ui_event(UiEvent::MouseDown(mouse(x, y, MouseEventButtons::Primary, mods)));
+      doc.handle_ui_event(UiEvent::MouseUp(mouse(x, y, MouseEventButtons::None, mods)));
+      drain(doc);
+  }
+
+  fn on_canvas(p: &Probe) -> bool {
+      p.id == "canvas" || p.id == "canvas-box" || p.tag == "node" || p.tag == "hot"
+  }
+
+  fn stepped(doc: &mut DioxusDocument, ctx: &Ctx, cmd: Cmd) -> Result<String, String> {
+      drain(doc);
+      match cmd {
+          Cmd::Dump => {
+              let now = crate::clock::AtlasClock::now_ms(&ctx.clock);
+              Ok(dump_json(&probes(doc, ctx), now))
+          }
+          Cmd::Click(sel, mods) => {
+              let p = found(doc, ctx, &sel)?;
+              let (x, y) = aimed(doc, ctx, &p);
+              clicked_at(doc, x, y, modifiers(&mods));
+              Ok(ok_json(serde_json::json!({ "id": p.id, "at": [x, y] })))
+          }
+          Cmd::Key(name, mods) => {
+              let (key, code) = key_of(&name)?;
+              crate::app::focus_kept(doc, false);
+              pressed_key(doc, key, code, modifiers(&mods));
+              drain(doc);
+              Ok(ok_json(serde_json::json!({})))
+          }
+          Cmd::Type(text) => {
+              crate::app::focus_kept(doc, false);
+              for c in text.chars() {
+                  let (key, code) = key_of(&c.to_string())?;
+                  pressed_key(doc, key, code, Modifiers::empty());
+              }
+              drain(doc);
+              Ok(ok_json(serde_json::json!({})))
+          }
+          Cmd::Wheel(sel, dy, ctrl) => {
+              let p = found(doc, ctx, &sel)?;
+              let (x, y) = aimed(doc, ctx, &p);
+              doc.handle_ui_event(UiEvent::MouseMove(mouse(x, y, MouseEventButtons::None, Modifiers::empty())));
+              if on_canvas(&p) {
+                  // As the CPU window does: winit's wheel, offered to the app.
+                  let w = crate::ui::Wheel { x: x - crate::ui::canvas_left(), y: y - crate::ui::canvas_top(), notches: -dy, zoom: ctrl };
+                  match ctx.wiring.shared.lock().ok().and_then(|s| s.wheels.clone()) {
+                      Some(q) => {
+                          let _ = q.try_offer::<Never, HNil>(w).try_block_on();
+                      }
+                      None => crate::ui::wheel_turned(w),
+                  }
+              } else if let Some(h) = doc.get_hover_node_id() {
+                  doc.scroll_node_by(h, 0.0, -dy * 20.0);
+              }
+              drain(doc);
+              Ok(ok_json(serde_json::json!({ "id": p.id })))
+          }
+          Cmd::Drag(from, to) => {
+              let a = aimed(doc, ctx, &found(doc, ctx, &from)?);
+              let b = aimed(doc, ctx, &found(doc, ctx, &to)?);
+              let none = Modifiers::empty();
+              doc.handle_ui_event(UiEvent::MouseMove(mouse(a.0, a.1, MouseEventButtons::None, none)));
+              crate::app::focus_kept(doc, true);
+              doc.handle_ui_event(UiEvent::MouseDown(mouse(a.0, a.1, MouseEventButtons::Primary, none)));
+              drain(doc);
+              for (x, y) in drag_path(a, b, 8) {
+                  doc.handle_ui_event(UiEvent::MouseMove(mouse(x, y, MouseEventButtons::Primary, none)));
+                  drain(doc);
+              }
+              doc.handle_ui_event(UiEvent::MouseUp(mouse(b.0, b.1, MouseEventButtons::None, none)));
+              drain(doc);
+              Ok(ok_json(serde_json::json!({ "from": [a.0, a.1], "to": [b.0, b.1] })))
+          }
+          Cmd::Advance(ms) => {
+              for f in frame_steps(ms) {
+                  crate::clock::advanced(&ctx.clock, f);
+                  drain(doc);
+              }
+              Ok(ok_json(serde_json::json!({ "now": crate::clock::AtlasClock::now_ms(&ctx.clock) })))
+          }
+          Cmd::Snapshot(path) => {
+              let (w, h) = doc.viewport().window_size;
+              let pixels = crate::shot::painted(doc, &ctx.wiring.shared, w, h);
+              crate::shot::png_to(&pixels, w, h, &path)?;
+              Ok(ok_json(serde_json::json!({ "path": path, "size": [w, h] })))
+          }
+      }
+  }
+
+  /// The app as a document of `width` × `height`, built and laid out, without a window.
+  pub fn headless(ctx: &Ctx, width: u32, height: u32) -> DioxusDocument {
+      use blitz_traits::shell::{ColorScheme, Viewport};
+      let mut vdom = dioxus::prelude::VirtualDom::new(crate::ui::app);
+      vdom.insert_any_root_context(Box::new(ctx.wiring.clone()));
+      let mut doc = DioxusDocument::new(
+          vdom,
+          blitz_dom::DocumentConfig {
+              viewport: Some(Viewport::new(width, height, 1.0, ColorScheme::Dark)),
+              font_ctx: Some(crate::paint::font_context()),
+              ..Default::default()
+          },
+      );
+      doc.initial_build();
+      drain(&mut doc);
+      doc
+  }
+
+-- The lines of stdin, each offered to `queue` as it is read (`None` at the
+-- end), on id_effect's runtime: each read waits on the graph runtime's
+-- blocking pool.
+pub lines_to : Queue (Option String) -> Effect () Never HNil
+lines_to queue = rust
+  let read = || -> Effect<Option<(String, ())>, Never, HNil> {
+      id_effect::from_async(|| async {
+          let line = crate::graph::tokio_runtime()
+              .handle()
+              .spawn_blocking(|| {
+                  let mut s = String::new();
+                  match std::io::stdin().read_line(&mut s) {
+                      Ok(0) | Err(_) => None,
+                      Ok(_) => Some(s.trim_end_matches(['\n', '\r']).to_string()),
+                  }
+              })
+              .await
+              .ok()
+              .flatten();
+          Ok(line.map(|l| (l, ())))
+      })
+  };
+  let lines: Stream<String, Never, HNil> = Stream::unfold_effect((), move |()| read());
+  let each = queue.clone();
+  lines
+      .run_for_each_effect(move |l| each.offer::<Never, HNil>(Some(l)).map(|_| ()))
+      .flat_map(move |()| queue.offer::<Never, HNil>(None).map(|_| ()))
+
+-- Headless: answer each line of stdin until it ends. Between lines the
+-- document runs whatever its tasks were woken for (a batch from the source,
+-- a command's answer), so a dump sees what arrived.
+pub run_headless : Ctx -> u32 -> u32 -> std::process::ExitCode
+run_headless ctx width height = rust
+  use std::future::Future;
+  use std::io::Write as _;
+  let queue: Queue<Option<String>> = Queue::unbounded();
+  let _reader = Runtime::global().fork(lines_to(queue.clone()));
+  let mut doc = headless(&ctx, width, height);
+  let rt = Runtime::global();
+  let mut next = Box::pin(rt.run(queue.take::<HNil>()));
+  let stdout = std::io::stdout();
+  loop {
+      drain(&mut doc);
+      // A line, or work for the document, whichever comes first.
+      let got = rt.block_on_future(std::future::poll_fn(|cx| {
+          if let std::task::Poll::Ready(exit) = next.as_mut().poll(cx) {
+              return std::task::Poll::Ready(Some(exit));
+          }
+          if doc.poll(Some(std::task::Context::from_waker(cx.waker()))) {
+              return std::task::Poll::Ready(None);
+          }
+          std::task::Poll::Pending
+      }));
+      match got {
+          Ok(Some(Exit::Success(Some(line)))) => {
+              next = Box::pin(rt.run(queue.take::<HNil>()));
+              if line.trim().is_empty() {
+                  continue;
+              }
+              let answer = step(&mut doc, &ctx, &line);
+              let mut out = stdout.lock();
+              let _ = writeln!(out, "{answer}");
+              let _ = out.flush();
+          }
+          Ok(None) => continue,
+          _ => break,
+      }
+  }
+  std::process::ExitCode::SUCCESS
+
+-- The test-driver wiring: the test clock, driven, its canvas the size a
+-- window of `width` × `height` gives it.
+pub driven : Wiring -> &TestClock -> u32 -> u32 -> Wiring
+driven w clock width height =
+  cw = f64::from width - crate::theme::rail_w ()
+  ch = f64::from height - crate::theme::top_h () - crate::theme::status_h ()
+  shared = Arc::new $ Mutex::new $ Shared {
+    size = (cw, ch),
+    wheels = Some (Queue::unbounded ()),
+    ...Shared::default ()
+  }
+  -- One tick at 0 already seen: what is on screen is where it is.
+  Wiring {
+    clock = crate::clock::test_tool clock,
+    driven = true,
+    initial = crate::state::framed (crate::state::animated (crate::state::sized (w.initial.clone ()) cw ch)) 0.0,
+    shared,
+    ...w
+  }
+
+@cfg test
+test_ctx : Wiring -> Ctx
+test_ctx w =
+  clock = crate::clock::test_clock ()
+  Ctx {
+    wiring = driven w (&clock) 1440 900,
+    clock,
+  }
+
+-- The evening demo, still (no live script), driven headless at 1440×900.
+@cfg test
+evening_ctx : Ctx
+evening_ctx =
+  base = crate::shot::scene_wiring "evening" crate::lens::Lens::Everything None 900.0 600.0
+  test_ctx (Wiring {
+    live = true,
+    ...base
+  })
+
+@cfg test
+ask : &mut dioxus_native::DioxusDocument -> &Ctx -> &str -> serde_json::Value
+ask doc ctx line = (serde_json::from_str (&step doc ctx line)).expect "an answer is JSON"
+
+@cfg test
+nodes_of : &serde_json::Value -> Vec serde_json::Value
+nodes_of v = ((v["nodes"].as_array ()).cloned ()).unwrap_or_default ()
+
+@cfg test
+node_in : &serde_json::Value -> &str -> Option serde_json::Value
+node_in v id = (nodes_of v).into_iter ().find (\n -> n["id"] == id)
+
+@cfg test
+text_of : &serde_json::Value -> &str -> String
+text_of v id = (((node_in v id).and_then (\n -> n["text"].as_str ().map (\s -> s.to_string ())))).unwrap_or_default ()
+
+@cfg test
+anim_of : &serde_json::Value -> &str -> String
+anim_of v id = (((node_in v id).and_then (\n -> n["anim"].as_str ().map (\s -> s.to_string ())))).unwrap_or_default ()
+
+test "commands are parsed from their lines, and a bad line is refused with a reason"
+  assert_eq! \-> command_of "{{\"dump\":{{}}}}" \-> Ok Cmd::Dump
+  assert_eq! \-> command_of "{{\"click\":{{\"sel\":\"#back\"}}}}" \-> Ok (Cmd::Click ("#back".to_string ()) (Vec::new ()))
+  assert_eq! \-> command_of "{{\"click\":{{\"sel\":\"#x\",\"mods\":[\"Shift\"]}}}}" \-> Ok (Cmd::Click ("#x".to_string ()) (["shift".to_string ()].to_vec ()))
+  assert_eq! \-> command_of "{{\"key\":{{\"key\":\"Escape\",\"mods\":[]}}}}" \-> Ok (Cmd::Key ("Escape".to_string ()) (Vec::new ()))
+  assert_eq! \-> command_of "{{\"type\":{{\"text\":\"hi\"}}}}" \-> Ok (Cmd::Type ("hi".to_string ()))
+  assert_eq! \-> command_of "{{\"wheel\":{{\"sel\":\"#canvas\",\"dy\":-1,\"ctrl\":true}}}}" \-> Ok (Cmd::Wheel ("#canvas".to_string ()) (-1.0) true)
+  assert_eq! \-> command_of "{{\"drag\":{{\"from\":\"#a\",\"to\":\"#b\"}}}}" \-> Ok (Cmd::Drag ("#a".to_string ()) ("#b".to_string ()))
+  assert_eq! \-> command_of "{{\"advance\":{{\"ms\":16}}}}" \-> Ok (Cmd::Advance 16)
+  assert_eq! \-> command_of "{{\"snapshot\":{{\"path\":\"/t/a.png\"}}}}" \-> Ok (Cmd::Snapshot ("/t/a.png".to_string ()))
+  assert! \-> (command_of "{{\"fly\":{{}}}}").is_err ()
+  assert! \-> (command_of "{{\"click\":{{}}}}").is_err ()
+  assert! \-> (command_of "{{\"advance\":{{\"ms\":-3}}}}").is_err ()
+  assert! \-> (command_of "nope").is_err ()
+  assert! \-> (command_of "{{\"dump\":{{}},\"click\":{{}}}}").is_err ()
+
+@cfg test
+probe_of : &str -> &str -> &[&str] -> bool -> Probe
+probe_of id tag cs vis = Probe {
+  id = id.to_string (),
+  tag = tag.to_string (),
+  classes = (cs.iter ().map (\c -> c.to_string ())).collect (),
+  text = String::new (),
+  area = (0.0, 0.0, 10.0, 10.0),
+  visible = vis,
+  anim = String::new (),
+}
+
+test "selectors: an id, classes, a tag; the first visible match wins"
+  ps = [probe_of "a" "span" (&["btn", "icon"]) false, probe_of "b" "span" (&["btn"]) true, probe_of "c" "div" (&["btn", "icon"]) true].to_vec ()
+  assert_eq! \-> ((picked (&ps) "#a").map (\q -> q.id)) \-> Some ("a".to_string ())
+  assert_eq! \-> ((picked (&ps) ".btn").map (\q -> q.id)) \-> Some ("b".to_string ())
+  assert_eq! \-> ((picked (&ps) ".btn.icon").map (\q -> q.id)) \-> Some ("c".to_string ())
+  assert_eq! \-> ((picked (&ps) "div").map (\q -> q.id)) \-> Some ("c".to_string ())
+  assert_eq! \-> picked (&ps) "#zz" \-> None
+  assert_eq! \-> centre (&ps[0]) \-> (5.0, 5.0)
+
+test "a drag moves in steps to its end; an advance goes frame by frame"
+  assert_eq! \-> drag_path (0.0, 0.0) (80.0, 8.0) 4 \-> [(20.0, 2.0), (40.0, 4.0), (60.0, 6.0), (80.0, 8.0)].to_vec ()
+  assert_eq! \-> frame_steps 40 \-> [16, 16, 8].to_vec ()
+  assert_eq! \-> frame_steps 16 \-> [16].to_vec ()
+  assert! \-> (frame_steps 0).is_empty ()
+
+test "a hotspot's id is its action; a Copy's is a hash of its code"
+  assert_eq! \-> probe_id "allow:perm:s2/2" \-> "allow:perm:s2/2"
+  assert_eq! \-> probe_id "copy:fn main() {{}}" \-> probe_id "copy:fn main() {{}}"
+  assert! \-> (probe_id "copy:fn main() {{}}").len () == 13
+  assert! \-> probe_id "copy:a" != probe_id "copy:b"
+  assert_eq! \-> verb_of "stop!:agent:s2" \-> "stop!"
+
+test "dump: the shell's elements by id and the canvas's nodes and hotspots"
+  ctx = evening_ctx ()
+  mut doc = headless (&ctx) 1440 900
+  d = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert_eq! \-> d["ok"] \-> true
+  assert_eq! \-> d["now"] \-> 0.0
+  ["app", "canvas", "back", "forward", "search", "zoom-in", "zoom-out", "zoom-fit", "zoom-pct", "history-toggle", "rail-lenses", "rail-lens-all", "rail-lens-waiting", "status"].iter ().for_each (\id -> assert! \-> (node_in (&d) id).is_some ())
+  card = (node_in (&d) "node:agent:s2").expect "s2's card"
+  assert_eq! \-> card["tag"] \-> "node"
+  assert! \-> (card["classes"].as_array ()).is_some_and (\cs -> cs.iter ().any (\c -> c == "card"))
+  assert_eq! \-> card["visible"] \-> true
+  b = (card["box"].as_array ()).cloned ().unwrap_or_default ()
+  assert! \-> b.len () == 4 && (b[0].as_f64 ()).unwrap_or (0.0) >= crate::ui::canvas_left ()
+  assert! \-> (text_of (&d) "zoom-pct").ends_with '%'
+  assert! \-> (text_of (&d) "needs").contains "needs you"
+
+test "click: a card twice opens it in place, its chat's hotspots appear"
+  ctx = evening_ctx ()
+  mut doc = headless (&ctx) 1440 900
+  d0 = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert! \-> (node_in (&d0) "hot:allow:perm:s2/2").is_none ()
+  c1 = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#node:agent:s2\"}}}}"
+  assert_eq! \-> c1["ok"] \-> true
+  d1 = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert! \-> ((node_in (&d1) "node:agent:s2").map (\n -> n["classes"].to_string ())).unwrap_or_default ().contains "selected"
+  _ = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#node:agent:s2\"}}}}"
+  -- The camera flies there on the test clock: once it has landed, the request's buttons are on screen.
+  _ = ask (&mut doc) (&ctx) "{{\"advance\":{{\"ms\":400}}}}"
+  d2 = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert! \-> ((node_in (&d2) "node:agent:s2").map (\n -> n["classes"].to_string ())).unwrap_or_default ().contains "open"
+  allow = (node_in (&d2) "hot:allow:perm:s2/2").expect "Allow is drawn"
+  assert_eq! \-> allow["visible"] \-> true
+  assert! \-> (node_in (&d2) "hot:stop:agent:s2").is_some ()
+  bad = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#nowhere\"}}}}"
+  assert_eq! \-> bad["ok"] \-> false
+
+test "click on a hotspot runs its command: Allow answers the request, Stop asks first"
+  ctx = evening_ctx ()
+  mut doc = headless (&ctx) 1440 900
+  _ = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#node:agent:s2\"}}}}"
+  _ = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#node:agent:s2\"}}}}"
+  _ = ask (&mut doc) (&ctx) "{{\"advance\":{{\"ms\":400}}}}"
+  _ = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#hot:allow:perm:s2/2\"}}}}"
+  d = settled_dump (&mut doc) (&ctx) "hot:allow:perm:s2/2" false
+  assert! \-> (node_in (&d) "hot:allow:perm:s2/2").is_none ()
+  assert! \-> (node_in (&d) "hot:stop!:agent:s2").is_none ()
+  _ = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#hot:stop:agent:s2\"}}}}"
+  armed = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert! \-> (node_in (&armed) "hot:stop!:agent:s2").is_some ()
+  assert! \-> (node_in (&armed) "node:agent:s2").is_some ()
+  _ = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#hot:stop!:agent:s2\"}}}}"
+  stopped = settled_class (&mut doc) (&ctx) "node:agent:s2" "stopped"
+  assert! \-> has_class (&stopped) "node:agent:s2" "stopped"
+  assert! \-> (node_in (&stopped) "hot:stop!:agent:s2").is_none ()
+
+@cfg test
+has_class : &serde_json::Value -> &str -> &str -> bool
+has_class d id cls = (node_in d id).is_some_and (\n -> (n["classes"].as_array ()).is_some_and (\cs -> cs.iter ().any (\c -> c == cls)))
+
+-- Dump until node `id` has class `cls`, 5 s at most.
+@cfg test
+settled_class : &mut dioxus_native::DioxusDocument -> &Ctx -> &str -> &str -> serde_json::Value
+settled_class doc ctx id cls = rust
+  let mut d = ask(doc, ctx, "{\"dump\":{}}");
+  for _ in 0..100 {
+      if has_class(&d, id, cls) {
+          break;
+      }
+      std::thread::sleep(std::time::Duration::from_millis(50));
+      d = ask(doc, ctx, "{\"dump\":{}}");
+  }
+  d
+
+-- Dump until node `id` is there (or gone: `there` false): a command's
+-- facts come back through the source, on another thread. 5 s at most.
+@cfg test
+settled_dump : &mut dioxus_native::DioxusDocument -> &Ctx -> &str -> bool -> serde_json::Value
+settled_dump doc ctx id there = rust
+  let mut d = ask(doc, ctx, "{\"dump\":{}}");
+  for _ in 0..100 {
+      if node_in(&d, id).is_some() == there {
+          break;
+      }
+      std::thread::sleep(std::time::Duration::from_millis(50));
+      d = ask(doc, ctx, "{\"dump\":{}}");
+  }
+  d
+
+test "key: H opens History, Esc closes it; advance slides it through its keyframes"
+  ctx = evening_ctx ()
+  mut doc = headless (&ctx) 1440 900
+  _ = ask (&mut doc) (&ctx) "{{\"key\":{{\"key\":\"h\",\"mods\":[]}}}}"
+  -- Opened: on screen from the frame clock's first tick, at its start.
+  t0 = ask (&mut doc) (&ctx) "{{\"advance\":{{\"ms\":16}}}}"
+  assert_eq! \-> t0["now"] \-> 16.0
+  d0 = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert_eq! \-> anim_of (&d0) "drawer-history" \-> "drawer-history:0"
+  _ = ask (&mut doc) (&ctx) "{{\"advance\":{{\"ms\":80}}}}"
+  d1 = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert_eq! \-> anim_of (&d1) "drawer-history" \-> "drawer-history:0.5"
+  assert! \-> anim_of (&d1) "app" == "drawer-history:0.5"
+  _ = ask (&mut doc) (&ctx) "{{\"advance\":{{\"ms\":80}}}}"
+  d2 = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert_eq! \-> anim_of (&d2) "drawer-history" \-> ""
+  assert! \-> (node_in (&d2) "drawer-history").is_some_and (\n -> n["visible"] == true)
+  _ = ask (&mut doc) (&ctx) "{{\"key\":{{\"key\":\"Escape\",\"mods\":[]}}}}"
+  _ = ask (&mut doc) (&ctx) "{{\"advance\":{{\"ms\":400}}}}"
+  d3 = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert! \-> (node_in (&d3) "drawer-history").is_none ()
+  unknown = ask (&mut doc) (&ctx) "{{\"key\":{{\"key\":\"Hyper\",\"mods\":[]}}}}"
+  assert_eq! \-> unknown["ok"] \-> false
+
+test "the camera's flight is on the test clock: it moves only when advanced"
+  ctx = evening_ctx ()
+  mut doc = headless (&ctx) 1440 900
+  _ = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#node:agent:s2\"}}}}"
+  _ = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#node:agent:s2\"}}}}"
+  still = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  _ = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert_eq! \-> anim_of (&still) "canvas" \-> ""
+  _ = ask (&mut doc) (&ctx) "{{\"advance\":{{\"ms\":16}}}}"
+  k0 = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert_eq! \-> anim_of (&k0) "canvas" \-> "camera:0"
+  _ = ask (&mut doc) (&ctx) "{{\"advance\":{{\"ms\":112}}}}"
+  k1 = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert_eq! \-> anim_of (&k1) "canvas" \-> "camera:0.509"
+  _ = ask (&mut doc) (&ctx) "{{\"advance\":{{\"ms\":112}}}}"
+  k2 = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert_eq! \-> anim_of (&k2) "canvas" \-> ""
+  assert! \-> (node_in (&k2) "hot:allow:perm:s2/2").is_some ()
+
+test "type: the palette opened from the search box takes the typing"
+  ctx = evening_ctx ()
+  mut doc = headless (&ctx) 1440 900
+  _ = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#search\"}}}}"
+  _ = ask (&mut doc) (&ctx) "{{\"type\":{{\"text\":\"gw\"}}}}"
+  d = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert_eq! \-> text_of (&d) "palette-input" \-> "gw"
+  assert! \-> (nodes_of (&d)).iter ().any (\n -> (n["id"].as_str ()).is_some_and (\i -> i.starts_with "hit-"))
+
+test "wheel: a notch up over the canvas zooms in about the pointer"
+  ctx = evening_ctx ()
+  mut doc = headless (&ctx) 1440 900
+  before = text_of (&ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}") "zoom-pct"
+  w = ask (&mut doc) (&ctx) "{{\"wheel\":{{\"sel\":\"#canvas\",\"dy\":-1,\"ctrl\":true}}}}"
+  assert_eq! \-> w["ok"] \-> true
+  after = text_of (&ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}") "zoom-pct"
+  assert! \-> pct_of (&after) > pct_of (&before)
+
+@cfg test
+pct_of : &str -> f64
+pct_of s = ((s.trim_end_matches '%').parse ()).unwrap_or 0.0
+
+test "drag: a file chip dropped on an open card's composer is mentioned there"
+  ctx = evening_ctx ()
+  mut doc = headless (&ctx) 1440 900
+  _ = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#node:agent:s2\"}}}}"
+  _ = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#node:agent:s2\"}}}}"
+  _ = ask (&mut doc) (&ctx) "{{\"advance\":{{\"ms\":400}}}}"
+  d = ask (&mut doc) (&ctx) "{{\"drag\":{{\"from\":\"#node:file:src/credential.vlt\",\"to\":\"#composer-agent:s2\"}}}}"
+  assert_eq! \-> d["ok"] \-> true
+  after = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
+  assert! \-> (text_of (&after) "composer-agent:s2").contains "@src/credential.vlt"
+
+test "snapshot: the driven window's pixels as a PNG"
+  ctx = evening_ctx ()
+  mut doc = headless (&ctx) 1440 900
+  out = std::env::temp_dir ().join "vatlas-driver-snapshot-{std::process::id ()}.png"
+  path = out.to_string_lossy ().to_string ()
+  s = ask (&mut doc) (&ctx) (&"{{\"snapshot\":{{\"path\":\"{path}\"}}}}")
+  assert_eq! \-> s["ok"] \-> true
+  assert_eq! \-> s["size"].to_string () \-> "[1440,900]"
+  bytes = (std::fs::read (&out)).expect "the PNG"
+  assert! \-> bytes.len () > 10000 && bytes[1..4] == *b"PNG"
+  _ = std::fs::remove_file (&out)

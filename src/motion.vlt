@@ -223,6 +223,54 @@ pulse_ring m f p =
   | m is Mark::Figure shape x y r fill _s _w && *shape == Shape::Disc && *fill == amber && *r <= 3.0 && *x >= f.0 && *x <= f.0 + f.2 && *y >= f.1 && *y <= f.1 + f.3 = Some (Mark::Figure Shape::Disc (*x) (*y) (3.0 + 9.0 * p) 0x00000000 (crate::theme::alpha amber fade) 1.5)
   | _ = None
 
+-- What is moving at the last tick, and how far through its time it is
+-- (0 to 1, linear: the easing is the animation's own): `camera` (the
+-- camera's flight), `drawer-lenses` or `drawer-history` (a drawer's slide),
+-- `pulse` (the minimap dot). An animation that ended is not listed. The
+-- test driver's dump shows these as `data-anim` (src/driver.vlt).
+pub anims : &Motion -> Vec (String, f64)
+anims m =
+  flight = (m.flight.filter (\_f -> m.on)).map (\f -> ("camera".to_string (), thousandths (progress f.start m.now camera_ms)))
+  slide = (m.slide.filter (\_s -> m.on)).map (\s -> (drawer_anim s.drawer, thousandths (progress s.start m.now drawer_ms)))
+  pulse = (m.pulse.filter (\_p -> m.on)).map (\p -> ("pulse".to_string (), thousandths (progress p m.now pulse_ms)))
+  ((flight.into_iter ().chain slide).chain pulse).collect ()
+
+drawer_anim : Drawer -> String
+drawer_anim d =
+  | d == Drawer::Lenses = "drawer-lenses".to_string ()
+  | _                   = "drawer-history".to_string ()
+
+thousandths : f64 -> f64
+thousandths p = (p * 1000.0).round () / 1000.0
+
+-- The animations as one attribute: `camera:0.5 drawer-history:0.1`.
+pub anim_attr : &[(String, f64)] -> String
+anim_attr xs = ((xs.iter ().map (\a -> "{a.0}:{a.1}")).collect () : Vec String).join " "
+
+-- The ones whose name starts with `prefix` (a drawer's own, the canvas's).
+pub anims_of : &[(String, f64)] -> &str -> Vec (String, f64)
+anims_of xs prefix = ((xs.iter ().filter (\a -> a.0.starts_with prefix)).cloned ()).collect ()
+
+test "the animations under way, as the dump shows them, step through their keyframes"
+  c = cam 0.0 0.0 1.0
+  b = cam 200.0 0.0 1.0
+  m0 = ticked moving_on (&c) None 40 0.0
+  assert_eq! \-> anims (&m0) \-> Vec::new ()
+  assert_eq! \-> anims (&Motion::default ()) \-> Vec::new ()
+  -- A flight and a slide start at the same tick.
+  m1 = ticked m0 (&b) (Some Drawer::History) 40 100.0
+  assert_eq! \-> anim_attr (&anims (&m1)) \-> "camera:0 drawer-history:0"
+  m2 = ticked m1 (&b) (Some Drawer::History) 40 180.0
+  assert_eq! \-> anim_attr (&anims (&m2)) \-> "camera:0.364 drawer-history:0.5"
+  m3 = ticked m2 (&b) (Some Drawer::History) 41 260.0
+  -- The slide ended (160 ms); the camera flies on; a new event pulses.
+  assert_eq! \-> anim_attr (&anims (&m3)) \-> "camera:0.727 pulse:0"
+  m4 = ticked m3 (&b) (Some Drawer::History) 41 320.0
+  assert_eq! \-> anim_attr (&anims (&m4)) \-> "pulse:0.1"
+  assert_eq! \-> anim_attr (&anims_of (&anims (&m2)) "drawer") \-> "drawer-history:0.5"
+  m5 = ticked m4 (&b) (Some Drawer::History) 41 900.0
+  assert_eq! \-> anims (&m5) \-> Vec::new ()
+
 -- Whether the frame clock has to keep running: something moves, or a tick
 -- has yet to see what the transitions left.
 pub moving : &Motion -> &Camera -> Option Drawer -> u64 -> bool

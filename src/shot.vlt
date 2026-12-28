@@ -47,7 +47,7 @@ shot wiring width height = rust
   );
   doc.initial_build();
   doc.resolve(0.0);
-  let canvas = canvas_box(&doc).ok_or_else(|| "the document has no #atlas-canvas".to_string())?;
+  let canvas = canvas_box(&doc).ok_or_else(|| "the document has no #canvas-box".to_string())?;
   let atlas = sized(crate::state::still(wiring.initial.clone()), canvas.2, canvas.3);
   // The window's CPU renderer: Blitz paints the document, the canvas's custom
   // fill is our marks (src/cpu.vlt), in document order.
@@ -71,7 +71,7 @@ canvas_box doc = rust
   let (_, node) = doc.tree().iter().find(|(_, n)| {
       n.final_layout.size.width > 0.0
           && n.attrs()
-          .map(|attrs| attrs.iter().any(|a| &*a.name.local == "id" && a.value == "atlas-canvas-box"))
+          .map(|attrs| attrs.iter().any(|a| &*a.name.local == "id" && a.value == "canvas-box"))
           .unwrap_or(false)
   })?;
   let p = node.absolute_position(0.0, 0.0);
@@ -164,6 +164,26 @@ typed wiring width height css text = rust
   let after = paint(&doc);
   Ok(Typed { value: value.0, ink: value.1, area, before, after })
 
+-- A document painted as the window paints it (Blitz for the shell, our marks
+-- for the canvas), at width × height: RGBA8 pixels.
+pub painted : &DioxusDocument -> &Arc (Mutex Shared) -> u32 -> u32 -> Vec u8
+painted doc shared width height = rust
+  let mut renderer = crate::cpu::AtlasCpu::with_shared(width, height, Some(shared.clone()));
+  let mut pixels = Vec::new();
+  let _one = PAINTING.lock().unwrap_or_else(|e| e.into_inner());
+  renderer.render_to_vec(|scene| blitz_paint::paint_scene(scene, doc, 1.0, width, height), &mut pixels);
+  pixels
+
+-- RGBA8 pixels as a PNG file.
+pub png_to : &[u8] -> u32 -> u32 -> &str -> Result () String
+png_to pixels width height path = write_png (&Shot {
+  width,
+  height,
+  pixels = pixels.to_vec (),
+  canvas = (0.0, 0.0, 0.0, 0.0),
+  atlas = crate::state::atlas 0 0 1.0 1.0,
+}) path
+
 -- How many pixels of a box differ between two pictures of one size.
 pub changed_in : &[u8] -> &[u8] -> u32 -> (f64, f64, f64, f64) -> usize
 changed_in a b width area = rust
@@ -223,6 +243,8 @@ scene_wiring name lens selected width height =
     initial = crate::state::with_status a1 "demo, as of {crate::model::clock (crate::demo::scene_now name)}",
     shared = Arc::new $ Mutex::new $ Shared::default (),
     live = false,
+    clock = crate::clock::real_clock (),
+    driven = false,
   }
 
 test "a headless screenshot renders the shell and the graph"
@@ -322,7 +344,7 @@ test "no motion in a screenshot: a state caught mid-move is shot where it ends"
 
 -- Where the window's keyboard focus is after each step (src/app.vlt's
 -- `focus_kept`, as the window calls it before a key or a press), in the
--- window's document: "app" (#atlas-app, where the shortcuts live), "input"
+-- window's document: "app" (#app, where the shortcuts live), "input"
 -- (a text input still in the document), "none" or "other". The steps: the
 -- first key with nothing focused; a click into the composer, then a key; a
 -- press on the canvas; a click into the composer again, Esc there (the card
@@ -345,7 +367,7 @@ focus_steps wiring width height = rust
   doc.initial_build();
   doc.resolve(0.0);
   let where_focus = |doc: &DioxusDocument| -> String {
-      let app_id = doc.get_element_by_id("atlas-app");
+      let app_id = doc.get_element_by_id("app");
       match doc.get_focussed_node_id() {
           None => "none".to_string(),
           Some(f) if Some(f) == app_id => "app".to_string(),
@@ -452,7 +474,7 @@ clicked_focus wiring width height at = rust
       doc.resolve(0.0);
   }
   let live: Vec<usize> = doc.tree().iter().map(|(id, _)| id).filter(|id| crate::app::text_input_in(&doc, *id)).collect();
-  let app_id = doc.get_element_by_id("atlas-app");
+  let app_id = doc.get_element_by_id("app");
   let at_focus = match doc.get_focussed_node_id() {
       None => "none".to_string(),
       Some(f) if Some(f) == app_id => "app".to_string(),

@@ -28,6 +28,18 @@ span_name s =
   | s == Span::Today    = "Today"
   | _                   = "7 d"
 
+-- The span in element ids (`span-6h`).
+pub span_slug : Span -> &'static str
+span_slug s =
+  | s == Span::Hour     = "1h"
+  | s == Span::SixHours = "6h"
+  | s == Span::Today    = "today"
+  | _                   = "7d"
+
+test "each span has its own slug"
+  got = ((spans ()).iter ().map (\s -> span_slug (*s))).collect () : Vec (&str)
+  assert_eq! \-> got \-> ["1h", "6h", "today", "7d"].to_vec ()
+
 -- The window [from, now] a span covers: today starts at midnight UTC; the
 -- six hours start on the hour.
 pub window : Span -> i64 -> (i64, i64)

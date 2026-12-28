@@ -1,0 +1,16 @@
+#!/bin/sh
+# A stand-in claude for e2e/vpilot-smoke.sh: the input box; a prompt (and the
+# UserPromptSubmit hook vpilot set up) brings up a Bash permission prompt; one
+# key answers it (then the Stop hook); /exit ends it.
+s=""; prev=""; for a; do [ "$prev" = "--settings" ] && s=$a; prev=$a; done
+hook=$(grep -o '"command": "[^"]*"' "$s" 2>/dev/null | head -1 | sed 's/^"command": "//; s/"$//')
+fire() { [ -n "$hook" ] && printf '%s' "$1" | sh -c "$hook" >/dev/null 2>&1; }
+box() { printf '\033[2J\033[H Claude stand-in %s\r\n────────────────\r\n❯ \r\n────────────────\r\n' "$1"; }
+box ""
+read -r l
+fire "{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"stand-in\",\"cwd\":\"$PWD\",\"prompt\":\"$l\"}"
+printf '\033[2J\033[H Claude stand-in\r\n\r\n❯ %s\r\n\r\n────────────────\r\n Bash command\r\n touch probe.txt\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. Yes, and always allow\r\n   3. No\r\n\r\n Esc to cancel · Tab to amend\r\n' "$l"
+stty raw -echo 2>/dev/null; k=$(dd bs=1 count=1 2>/dev/null | od -An -c | tr -d ' '); stty sane 2>/dev/null
+box "(answered $k)"
+fire "{\"hook_event_name\":\"Stop\",\"session_id\":\"stand-in\",\"cwd\":\"$PWD\",\"last_assistant_message\":\"done\"}"
+while read -r l; do case "$l" in */exit*) exit 0;; esac; done

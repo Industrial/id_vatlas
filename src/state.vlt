@@ -618,12 +618,14 @@ still a = Atlas {
   ...a
 }
 
--- The shell's first state: things move only in a window; a headless
--- document (the screenshot) shows every value where it ends.
+-- The shell's first state: things move only in a window or under the test
+-- driver (which may have started the motion already); a headless document
+-- (the screenshot) shows every value where it ends.
 pub moving_in : Atlas -> bool -> Atlas
 moving_in a window =
-  | window = animated a
-  | _      = still a
+  | window && a.motion.on = a
+  | window              = animated a
+  | _                   = still a
 
 -- Whether drawer `d` is on screen (open, or sliding in or out).
 pub drawer_shows : &Atlas -> Drawer -> bool
