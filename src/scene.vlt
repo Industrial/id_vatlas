@@ -153,10 +153,11 @@ marks g v l c selected opened now chat =
   bodies = ((l.bodies.iter ().filter (\kv -> seen.contains (kv.0)))).collect () : Vec (&String, &Body)
   mut out = Vec::new ()
   grid_marks (&mut out) c
-  (bodies.iter ().filter (\kv -> kv.1.role == Role::Region)).for_each (\kv -> region_marks (&mut out) g l kv.0 kv.1 c d)
-  (bodies.iter ().filter (\kv -> kv.1.role == Role::Container)).for_each (\kv -> container_marks (&mut out) g l kv.0 kv.1 c d)
+  -- Edges under the regions: their fill dims them, as the target's.
   | d != Fleet =
     edge_marks (&mut out) g v l c (&seen) opened now
+  (bodies.iter ().filter (\kv -> kv.1.role == Role::Region)).for_each (\kv -> region_marks (&mut out) g l kv.0 kv.1 c d)
+  (bodies.iter ().filter (\kv -> kv.1.role == Role::Container)).for_each (\kv -> container_marks (&mut out) g l kv.0 kv.1 c d)
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Chip)).for_each (\kv -> chip_marks (&mut out) g kv.0 kv.1 c d)
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Card)).for_each (\kv -> card_marks (&mut out) g l kv.0 kv.1 c (card_detail d (opened.contains (kv.0))) now chat)
   shown = (selected.as_ref ().filter (\id -> !opened.contains (id.as_str ()))).and_then (\id -> l.bodies.get (id.as_str ()))
@@ -557,7 +558,7 @@ card_marks out g l id b c d now chat =
       text_at out (s.0 + 24.0) (s.1 + s.3 / 2.0) 11.0 (fg ()) (&title) 500 (s.2 - 30.0)
     | _ =
       content = content_of g l id
-      | d >= Open = open_marks out g l n (&content) s c st now (d == Deep) chat
+      | d >= Open = open_marks out g n (&content) s c st now (d == Deep) chat
       | _         = glance_marks out n (&content) s c st now
   ()
 
@@ -694,8 +695,8 @@ button out x y z text primary =
 -- queued prompts; what is being written now), top-down while it fits and
 -- bottom-anchored and scrolled by its arrows when not, and the composer
 -- (the shell lays its text box over it). Clickable parts are `Hot` marks.
-open_marks : &mut Vec Mark -> &Graph -> &Layout -> &Node -> &[Node] -> (f64, f64, f64, f64) -> &Camera -> &str -> i64 -> bool -> &Chat -> ()
-open_marks out g l n content s c st now deep chat =
+open_marks : &mut Vec Mark -> &Graph -> &Node -> &[Node] -> (f64, f64, f64, f64) -> &Camera -> &str -> i64 -> bool -> &Chat -> ()
+open_marks out g n content s c st now deep chat =
   z = c.zoom
   ring =
     | st == "waiting" = amber ()
@@ -741,7 +742,6 @@ open_marks out g l n content s c st now deep chat =
   up = ((((chat.scroll.get (&n.id)).copied ()).unwrap_or 0.0) * z).min ((h - room).max 0.0)
   dy = (bottom - h + up).min top
   placed = ((items.iter ()).filter_map (\m -> moved m dy top bottom)).collect () : Vec Mark
-  links_marks out g l c (&placed) (o.0 + o.2)
   out.extend placed
   arrow_when out (h > room && up < h - room - 1.0) (o.0 + o.2 / 2.0 - 40.0 * z) (top - 30.0 * z) z "▲ earlier" (&"up:{n.id}")
   arrow_when out (up > 0.0) (o.0 + o.2 / 2.0 - 40.0 * z) (bottom - 30.0 * z) z "▼ latest" (&"down:{n.id}")
@@ -868,33 +868,9 @@ results_in g content =
   ids = calls.collect () : BTreeSet String
   (((g.edges.values ()).filter (\e -> e.pred == "result_of" && ids.contains (&e.to))).filter_map (\e -> ((g.nodes.get (e.from.as_str ())).cloned ()).map (\r -> (e.to.clone (), r)))).collect ()
 
--- A line from each tool row on screen to what it touched (its file chip),
--- in violet: the open session's edges.
-links_marks : &mut Vec Mark -> &Graph -> &Layout -> &Camera -> &[Mark] -> f64 -> ()
-links_marks out g l c placed right =
-  rows = ((placed.iter ()).filter_map (\m -> row_of m)).collect () : BTreeMap String f64
-  ((g.edges.values ()).filter (\e -> rows.contains_key (&e.from) && touch (&e.pred))).for_each (\e -> link out l c (&e.to) (&e.pred) right rows[&e.from])
-  ()
-
+-- What a tool call does to what it touches (an open card's violet edges).
 touch : &str -> bool
 touch p = ["read", "edited", "wrote", "ran", "fetched", "touched"].contains (&p)
-
--- A tool row's id and the y of its middle, from its hotspot.
-row_of : &Mark -> Option (String, f64)
-row_of m =
-  | m is Hot _x y _w h action = (action.strip_prefix "row:").map (\id -> (id.to_string (), *y + *h / 2.0))
-  | _ = None
-
-link : &mut Vec Mark -> &Layout -> &Camera -> &String -> &String -> f64 -> f64 -> ()
-link out l c to pred x0 y0 =
-  | l.bodies.get (to.as_str ()) is Some b =
-    q = screen_box b c
-    x1 = q.0
-    y1 = q.1 + q.3 / 2.0
-    bend = ((x1 - x0).abs () / 2.0).max 12.0
-    out.push (Curve x0 y0 (x0 + bend) y0 (x1 - bend) y1 x1 y1 1.3 (violet ()) false)
-    edge_label out pred ((x0 + x1) / 2.0) ((y0 + y1) / 2.0) c
-  ()
 
 -- A thread mark moved down by `dy`, kept while it is inside [top, bottom]
 -- (a box cut to it).
@@ -1344,30 +1320,43 @@ arrow_when out on x y z text action =
   ()
 
 -- An edge between two boxes: a curve from the side of one to the side of the
--- other, its predicate at the middle. Edges inside one box (a card's own
--- content) and the containment edges (runs_in, on, part_of …) are not drawn:
--- the nesting says them.
+-- other, its predicate in words just above where it leaves (clear of the
+-- line). Edges inside one box (a card's own content) and the containment
+-- edges (runs_in, on, part_of …) are not drawn: the nesting says them. They
+-- are drawn under the regions, whose fill dims them (as the target's).
+--
+-- An open card's edges leave its right side one under another, 30 apart in
+-- the order of what they reach (what its tool calls touched among them, in
+-- violet), its subagents' where they were spawned, and what it reached
+-- outside its region (a PR it opened) leaves from its branch's chip.
 edge_marks : &mut Vec Mark -> &Graph -> &View -> &Layout -> &Camera -> &BTreeSet String -> &BTreeSet String -> i64 -> ()
 edge_marks out g v l c seen opened now =
   -- Culled: an edge is drawn when one of its boxes is on screen.
-  drawn = (((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && !nesting (&e.pred))).filter_map (\e -> ends_of l opened (&e.from) (&e.to) (&e.pred) e.since)).filter (\d -> seen.contains (&d.0) || seen.contains (&d.1))).collect () : BTreeSet (String, String, String, i64)
+  drawn = (((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && !nesting (&e.pred))).filter_map (\e -> ends_of l (&e.from) (&e.to) (&e.pred) e.since)).filter (\d -> seen.contains (&d.0) || seen.contains (&d.1))).collect () : BTreeSet (String, String, String, i64)
   -- A retry or an edit says more than the fork under it: one curve per pair.
   redone = ((drawn.iter ().filter (\d -> d.2 == "retries" || d.2 == "edits")).map (\d -> (d.0.clone (), d.1.clone ()))).collect () : BTreeSet (String, String)
-  kept = (drawn.iter ().filter (\d -> !(d.2 == "forked_from" && redone.contains (&(d.0.clone (), d.1.clone ()))))).cloned ().collect () : Vec (String, String, String, i64)
-  kept.iter ().for_each (\d -> curve_marks out l c (&d.0) (&d.1) (&d.2) d.3 now (opened.contains (&d.0) || opened.contains (&d.1)))
+  -- One curve per pair and predicate (two tool calls that edited one file).
+  firsts = ((drawn.iter ().filter (\d -> !(d.2 == "forked_from" && redone.contains (&(d.0.clone (), d.1.clone ()))))).fold (BTreeMap::new ()) (\acc d -> first_since acc d)) : BTreeMap (String, String, String) i64
+  kept = ((firsts.iter ()).map (\kv -> (kv.0.0.clone (), kv.0.1.clone (), kv.0.2.clone (), *kv.1))).collect () : Vec (String, String, String, i64)
+  kept.iter ().for_each (\d -> curve_marks out l c d (&kept) opened now)
   ()
+
+first_since : BTreeMap (String, String, String) i64 -> &(String, String, String, i64) -> BTreeMap (String, String, String) i64
+first_since acc d =
+  mut m = acc
+  k = (d.0.clone (), d.1.clone (), d.2.clone ())
+  t = ((m.get (&k)).copied ().unwrap_or d.3).min d.3
+  m.insert k t
+  m
 
 nesting : &str -> bool
 nesting p = ["runs_in", "runs_on", "on", "part_of", "session", "working_on", "checkout_of"].contains (&p)
 
--- An edge's boxes: content stands for its card; an open card's content
--- draws its own lines (from its tool rows).
-ends_of : &Layout -> &BTreeSet String -> &String -> &String -> &String -> i64 -> Option (String, String, String, i64)
-ends_of l opened from to pred since =
+-- An edge's boxes: content stands for its card.
+ends_of : &Layout -> &String -> &String -> &String -> i64 -> Option (String, String, String, i64)
+ends_of l from to pred since =
   a = box_id l from
   b = box_id l to
-  inner = (a.as_ref ()).is_some_and (\x -> x != from && opened.contains (x))
-  | inner = None
   | a is Some x && b is Some y && x != y = Some (x, y, pred.clone (), since)
   | _ = None
 
@@ -1376,30 +1365,48 @@ box_id l id =
   | l.bodies.contains_key (id.as_str ()) = Some id.clone ()
   | _ = ((l.owner.get (id.as_str ())).filter (\o -> l.bodies.contains_key (o.as_str ()))).cloned ()
 
--- An edge's colour: the open session's are violet, a request's amber, the
--- rest the edge token.
+-- An edge's colour: what an open session's tool calls touched violet, a
+-- request's amber, the rest the edge token.
 edge_colour : &str -> bool -> Rgba
 edge_colour p hot =
   | p == "waits_for" = amber ()
   | hot              = violet ()
   | _                = crate::theme::edge ()
 
-curve_marks : &mut Vec Mark -> &Layout -> &Camera -> &String -> &String -> &String -> i64 -> i64 -> bool -> ()
-curve_marks out l c from to pred since now hot =
+-- Where an open card's edges leave it: the first 220 under its top.
+edge_dy : f64
+edge_dy = 220.0
+
+edge_step : f64
+edge_step = 30.0
+
+-- The region a box is in.
+region_of : &Layout -> &String -> Option String
+region_of l id = ((crate::layout::ancestors l (id.as_str ())).last ()).cloned ()
+
+curve_marks : &mut Vec Mark -> &Layout -> &Camera -> &(String, String, String, i64) -> &[(String, String, String, i64)] -> &BTreeSet String -> i64 -> ()
+curve_marks out l c d kept opened now =
+  from = &d.0
+  to = &d.1
+  pred = &d.2
   | (l.bodies.get (from.as_str ()), l.bodies.get (to.as_str ())) is (Some a, Some b) =
+    z = c.zoom
     p = screen_box a c
     q = screen_box b c
+    open = opened.contains (from) && p.3 > 300.0 * z
+    away = region_of l to != region_of l from
+    chip = ((kept.iter ().find (\k -> k.0 == *from && k.2 == "on_branch")).and_then (\k -> l.bodies.get (k.1.as_str ()))).map (\cb -> screen_box cb c)
+    -- The edges under this one at the open card's side, ranked by what they reach.
+    rank = (kept.iter ().filter (\k -> k.0 == *from && k.2 != "spawned" && !(away_of l k) && (l.bodies.get (k.1.as_str ())).is_some_and (\o -> (o.y, &k.1) < (b.y, to)))).count () as f64
     rightward = q.0 >= p.0 + p.2 - 1.0
     leftward = q.0 + q.2 <= p.0 + 1.0
-    -- From an open card, an edge leaves at the height it arrives (clamped
-    -- to the card), so it runs flat.
-    py = ((q.1 + q.3 / 2.0).min (p.1 + p.3 - 40.0 * c.zoom)).max (p.1 + 40.0 * c.zoom)
-    pmid =
-      | hot && p.3 > 300.0 * c.zoom = py
-      | _                           = p.1 + p.3 / 2.0
+    mid_q = q.1 + q.3 / 2.0
     ends =
-      | rightward = (p.0 + p.2, pmid, q.0, q.1 + q.3 / 2.0)
-      | leftward  = (p.0, pmid, q.0 + q.2, q.1 + q.3 / 2.0)
+      | open && away && chip is Some cb = (cb.0 + cb.2 - 36.0 * z, cb.1 + cb.3 / 2.0, q.0, mid_q)
+      | open && *pred == "spawned"      = (p.0 + p.2 - 4.0 * z, p.1 + crate::layout::subs_dy () * z, q.0, mid_q)
+      | open && rightward               = (p.0 + p.2 - 4.0 * z, p.1 + (edge_dy + edge_step * rank) * z, q.0, mid_q)
+      | rightward = (p.0 + p.2, p.1 + p.3 / 2.0, q.0, mid_q)
+      | leftward  = (p.0, p.1 + p.3 / 2.0, q.0 + q.2, mid_q)
       | q.1 > p.1 = (p.0 + p.2 / 2.0, p.1 + p.3, q.0 + q.2 / 2.0, q.1)
       | _         = (p.0 + p.2 / 2.0, p.1, q.0 + q.2 / 2.0, q.1 + q.3)
     x0 = ends.0
@@ -1409,23 +1416,43 @@ curve_marks out l c from to pred since now hot =
     horizontal = rightward || leftward
     bend = ((x1 - x0).abs () / 2.0).max 12.0
     ctrl =
-      | horizontal && rightward = (x0 + bend, y0, x1 - bend, y1)
-      | horizontal              = (x0 - bend, y0, x1 + bend, y1)
-      | _                       = (x0, (y0 + y1) / 2.0, x1, (y0 + y1) / 2.0)
+      | horizontal && x1 >= x0 = (x0 + bend, y0, x1 - bend, y1)
+      | horizontal             = (x0 - bend, y0, x1 + bend, y1)
+      | _                      = (x0, (y0 + y1) / 2.0, x1, (y0 + y1) / 2.0)
+    hot = open && touch (pred)
     col = edge_colour (pred) hot
-    out.push (Curve x0 y0 ctrl.0 ctrl.1 ctrl.2 ctrl.3 x1 y1 1.3 col (pred == "spawned" || branchy (pred)))
+    out.push (Curve x0 y0 ctrl.0 ctrl.1 ctrl.2 ctrl.3 x1 y1 1.3 col (*pred == "spawned" || branchy (pred)))
     text =
-      | pred == "waits_for" && now > since = "{edge_words pred} · {age (now - since)}"
-      | _                                  = edge_words pred
-    edge_label out (&text) ((x0 + x1) / 2.0) ((y0 + y1) / 2.0) c
+      | *pred == "waits_for" && now > d.3 = "{edge_words pred} · {age (now - d.3)}"
+      | _                                 = edge_words pred
+    -- Said once for the edges of one kind from one box (the first, the highest).
+    said = kept.iter ().any (\k -> k.0 == *from && k.2 == *pred && (k.1 < *to))
+    -- Just above where it leaves, clear of the line (and of an open card's
+    -- slot outline).
+    lx =
+      | open && away && chip.is_some () = x0 + 42.0 * z
+      | open                            = p.0 + p.2 + 24.0 * z
+      | horizontal && x1 >= x0          = x0 + 8.0 * z
+      | horizontal                      = x0 - 8.0 * z - tw (&text) ((10.5 * z).min 11.0) 400
+      | _                               = x0 + 6.0 * z
+    ly =
+      | horizontal = y0 - 9.0 * z
+      | _          = (y0 + y1) / 2.0
+    | !said =
+      edge_label out (&text) lx ly c
   ()
 
--- An edge's label at its middle: 10.5 px, faint.
+-- Whether an open card's edge goes out of its region (it leaves from its
+-- branch's chip, not from the card's side).
+away_of : &Layout -> &(String, String, String, i64) -> bool
+away_of l k = region_of l (&k.1) != region_of l (&k.0)
+
+-- An edge's label, starting at x: 10.5 px, faint.
 edge_label : &mut Vec Mark -> &str -> f64 -> f64 -> &Camera -> ()
 edge_label out text x y c =
   size = (10.5 * c.zoom).min 11.0
   | size >= 9.0 =
-    out.push (Text x (y - 2.0) size (faint ()) (edge_words text) 400 Align::Centre)
+    out.push (Text x y size (faint ()) (edge_words text) 400 Align::Start)
   ()
 
 -- What an edge says, in words ("on branch", not `on_branch`).
@@ -1585,3 +1612,42 @@ test "the model chip carries the effort; only a mode other than default is a chi
   assert_eq! \-> model_chip (Some ("haiku".to_string ())) None \-> Some ("haiku".to_string ())
   assert_eq! \-> mode_chip (Some ("default".to_string ())) \-> None
   assert_eq! \-> mode_chip (Some ("plan".to_string ())) \-> Some ("plan".to_string ())
+
+-- The target morning with s2 open, at 100 %.
+@cfg test
+target_open : Vec Mark
+target_open =
+  g = apply_all empty (&crate::demo::target ())
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  opened = ["agent:s2".to_string ()].into_iter ().collect () : BTreeSet String
+  l = laid_out (&g) (&v) (&opened)
+  c = crate::view::Camera {
+    zoom = 1.0,
+    ...fitted (camera 1384.0 818.0) (&l)
+  }
+  marks (&g) (&v) (&l) (&c) None (&opened) (crate::demo::target_now ()) (&Chat::default ())
+
+test "an open card's edges: only what its tool calls edited is violet, each label said once, under the regions"
+  ms = target_open ()
+  curves = ((ms.iter ()).filter_map (\m -> curve_colour m)).collect () : Vec Rgba
+  assert_eq! \-> (curves.iter ().filter (\c -> **c == violet ())).count () \-> 2
+  assert_eq! \-> curves.len () \-> 5
+  ts = texts (&ms)
+  assert_eq! \-> (ts.iter ().filter (\t -> *t == "edited")).count () \-> 1
+  assert! \-> ts.contains (&"on branch".to_string ()) && ts.contains (&"opened".to_string ()) && ts.contains (&"spawned".to_string ())
+  -- Every curve comes before the first region's box.
+  last_curve = ((ms.iter ().enumerate ()).filter (\p -> (curve_colour p.1).is_some ())).map (\p -> p.0)
+  first_rect = ((ms.iter ().enumerate ()).find (\p -> rect_mark p.1)).map (\p -> p.0)
+  assert! \-> last_curve.fold 0 (\a b -> a.max b) < first_rect.unwrap_or 0
+
+@cfg test
+curve_colour : &Mark -> Option Rgba
+curve_colour m =
+  | m is Curve _ _ _ _ _ _ _ _ _ col _ = Some (*col)
+  | _ = None
+
+@cfg test
+rect_mark : &Mark -> bool
+rect_mark m =
+  | m is Rect _ _ _ _ _ _ _ _ _ = true
+  | _ = false

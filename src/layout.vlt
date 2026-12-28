@@ -174,7 +174,7 @@ outside_lift = 2.0
 chips_dy : f64
 chips_dy = 232.0
 
-subs_dy : f64
+pub subs_dy : f64
 subs_dy = 560.0
 
 region_min_h : f64
