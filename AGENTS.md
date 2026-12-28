@@ -109,7 +109,7 @@ devenv shell -- cargo run -- --screenshot /tmp/vatlas.png   # look at it
   `--renderer=pixman` (README).
 - Tests must not open a window or need a GPU: the screenshot test renders with
   vello_cpu and the embedded font.
-- Keep the binary name `vatlas` (it was `atlas` before 0.9.4; nixpkgs has another `atlas`, so there is no alias).
+- Keep the binary name `vatlas` (it was `atlas` before 0.10.0; nixpkgs has another `atlas`, so there is no alias).
 - Commits are conventional (`feat:`, `fix:`, `chore:` …): equilibrium picks the
   next release version from them.
 

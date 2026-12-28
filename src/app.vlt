@@ -84,7 +84,7 @@ config_base : Option String
 config_base = ((std::env::var "XDG_CONFIG_HOME").ok ()).or (((std::env::var "HOME").ok ()).map (\h -> "{h}/.config"))
 
 -- A file of vatlas's configuration in a config base: `BASE/vatlas/NAME`,
--- or, while only the old one is there, `BASE/atlas/NAME` (before 0.9.4 the
+-- or, while only the old one is there, `BASE/atlas/NAME` (before 0.10.0 the
 -- program was called atlas). Read and appended to where it is found; a new
 -- file goes under vatlas.
 pub config_in : &str -> &str -> String

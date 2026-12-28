@@ -231,7 +231,7 @@ vatlas --demo fleet                                     # two hosts, scripted
 ```
 
 The remotes can also live in a fleet file, `$XDG_CONFIG_HOME/vatlas/fleet`
-(or `--fleet FILE`), one setting per line. Before 0.9.4 the program was
+(or `--fleet FILE`), one setting per line. Before 0.10.0 the program was
 called `atlas`: while `~/.config/vatlas/` has no `fleet` (or `lenses`), the
 one in `~/.config/atlas/` is read (and lenses are added to it).
 

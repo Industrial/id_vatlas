@@ -29,7 +29,7 @@ options:
   --remote NAME=HOST[:PORT]          another host's vpilot daemon over the mesh (vpilot 0.8 --mesh-listen; port 7818)
   --mesh-dir DIR                     this node's certificate, the pinned peers and the cookie (default vpilot's: STATE/vpilot/mesh)
   --key FILE                         the SSH key acts on other hosts are signed with (default vpilot's; an ssh-agent key works)
-  --fleet FILE                       the fleet file (default $XDG_CONFIG_HOME/vatlas/fleet, when it exists; atlas/fleet before 0.9.4)
+  --fleet FILE                       the fleet file (default $XDG_CONFIG_HOME/vatlas/fleet, when it exists; atlas/fleet before 0.10.0)
   --act ACTION                       allow, always, deny, send, interrupt, stop, start, fork, retry or edit
   --on ID                            the node it acts on: a node id, vpilot's session id, or HOST/ID
   --text T                           the prompt (send, edit) or the reason (deny)
