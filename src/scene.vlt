@@ -652,12 +652,15 @@ glance_marks out n content s c st now =
   col = state_colour st
   icon_at out icon x (y0 - 7.0 * z) (14.0 * z) col
   words = state_words n st now
-  text_at out (x + 20.0 * z) y0 (11.5 * z) col (&words) 600 (w - 60.0 * z)
+  -- Never under the 9 px text is left out at: from 75 % (where glance
+  -- starts) the state is said, as at 100 %.
+  small = (11.5 * z).max 9.0
+  text_at out (x + 20.0 * z) y0 small col (&words) 600 (w - 60.0 * z)
   right =
     | sub && st != "running" = age ((now - n.since).max 0)
     | _                      = ((node_prop n "model").map (\m -> (((m.split " · ").next ()).unwrap_or "").to_string ())).unwrap_or_default ()
   | !right.is_empty () =
-    text_end out (s.0 + s.2 - 14.0 * z) y0 (11.5 * z) (faint ()) (&right) 500
+    text_end out (s.0 + s.2 - 14.0 * z) y0 small (faint ()) (&right) 500
   title = (node_prop n "title").unwrap_or (n.label.clone ())
   text_at out x (s.1 + 42.0 * z) (14.0 * z) (fg ()) (&title) 600 w
   latest = latest_of n content
@@ -1404,7 +1407,8 @@ permission out m chat x y w z =
   cy = qy + 8.0 * z + 8.0 * z
   (cmd_lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 12.0 * z) (cy + (8.5 + 16.0 * (p.0 as f64)) * z) (12.0 * z) (fg ()) p.1.clone () mono Align::Start))
   by = cy + ch + 8.0 * z
-  rule = always_rule (&what)
+  -- vpilot 0.8.1 says the rule the prompt's always option offers; else our guess.
+  rule = ((node_prop m "always_rule").filter (\r -> !r.trim ().is_empty ())).unwrap_or (always_rule (&what))
   x1 = hot_button out (x + 12.0 * z) by z "Allow once" true (&"allow:{m.id}")
   x2 = hot_button out x1 by z (&"Always for {rule}") false (&"always:{m.id}")
   _x3 = hot_button out x2 by z "Deny with a reason" false (&"deny:{m.id}")
@@ -1597,11 +1601,20 @@ curve_marks out l c d kept opened now =
     said =
       | open = kept.iter ().any (\k -> k.0 == *from && k.2 == *pred && k.1 != *to && (l.bodies.get (k.1.as_str ())).is_some_and (\o -> (o.y, &k.1) > (b.y, to)))
       | _    = kept.iter ().any (\k -> k.0 == *from && k.2 == *pred && (k.1 < *to))
-    lx = label_x open (away && chip.is_some ()) horizontal (x0, x1) (tw (&text) ((10.5 * z).min 11.0) 400) z
+    lw = tw (&text) ((10.5 * z).min 11.0) 400
+    lx = label_x open (away && chip.is_some ()) horizontal (x0, x1) lw z
     ly = label_y open (away && chip.is_some ()) horizontal (y0, y1) z
-    | !said =
+    -- Beside a collapsed card the label sits in the gap the edge crosses;
+    -- a gap too narrow for it (a chip right beside the card) says nothing
+    -- rather than drawing it under the chip.
+    room = open || !horizontal || label_fits ((x1 - x0).abs ()) lw z
+    | !said && room =
       edge_label out (&text) lx ly c
   ()
+
+-- Whether a label `w` wide fits in a gap, 8 clear of each end.
+label_fits : f64 -> f64 -> f64 -> bool
+label_fits gap w z = gap >= w + 16.0 * z
 
 -- Where an edge's label starts. From an open card's side: 24 into the
 -- curve; from its branch chip (what it reached outside its region): 46 in.
@@ -2127,3 +2140,57 @@ spans_y m want =
 @cfg test
 y_of : &[Mark] -> &str -> f64
 y_of out want = (out.iter ().find_map (\m -> spans_y m want)).expect "the text is drawn"
+
+-- A session as vpilot's graph has it on a host (here or over the mesh):
+-- its worktree and branch beside it, nothing opened.
+@cfg test
+small_host : (Graph, View, Layout)
+small_host =
+  cs = [
+    (1, crate::demo::n "h" Kind::Host "throwaway" (&[]) 1),
+    (2, crate::demo::n "s" Kind::Agent "work · 1" (&[("state", "waiting"), ("waits for", "a prompt")]) 2),
+    (3, crate::demo::e "s|runs_on|h" "s" "h" "runs_on" (&[]) 3),
+    (4, crate::demo::n "b" (crate::model::kind_of "Branch") "atlas-remote-test" (&[]) 4),
+    (5, crate::demo::e "s|on_branch|b" "s" "b" "on_branch" (&[]) 5),
+    (6, crate::demo::n "w" Kind::Worktree "work" (&[]) 6),
+    (7, crate::demo::e "s|works_in|w" "s" "w" "works_in" (&[]) 7),
+  ].to_vec ()
+  g = apply_all empty (&crate::demo::numbered cs 1)
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  (g, v, l)
+
+@cfg test
+small_at : f64 -> Vec Mark
+small_at z =
+  gvl = small_host ()
+  c0 = fitted (camera 1200.0 800.0) (&gvl.2)
+  c = crate::view::centred_on c0 (&gvl.2) "s" z
+  marks (&gvl.0) (&gvl.1) (&gvl.2) (&c) None (&BTreeSet::new ()) 10 (&Chat::default ())
+
+test "a collapsed card says its state at every glance zoom, as a local card does"
+  [0.75, 0.76, 0.87, 1.0].iter ().for_each (\z -> assert! \-> (texts (&small_at (*z))).contains (&"idle".to_string ()))
+
+test "a collapsed card's edge label is never drawn under the chip it points at"
+  gvl = small_host ()
+  [0.76, 0.87, 1.0, 1.4].iter ().for_each (\z -> label_clear (&gvl.2) (*z))
+
+@cfg test
+label_clear : &Layout -> f64 -> ()
+label_clear l z =
+  c = crate::view::centred_on (fitted (camera 1200.0 800.0) l) l "s" z
+  ms = small_at z
+  chip = screen_box ((l.bodies.get ("b")).expect "the branch chip") (&c)
+  size = (10.5 * z).min 11.0
+  ((ms.iter ()).filter_map (\m -> label_at m "on branch")).for_each (\p -> assert! \-> p.0 + tw "on branch" size 400 <= chip.0 || p.1 < chip.1 - size || p.1 > chip.1 + chip.3 + size)
+  ()
+
+test "Always is labelled with the rule vpilot 0.8.1 says the prompt offers, else Atlas's own guess"
+  offered = thread_node "perm:1" "PermissionRequest" 1 (&[("tool", "Bash"), ("what", "cargo test --release -q"), ("always_rule", "cargo test *")])
+  mut out = Vec::new ()
+  _y = permission (&mut out) (&offered) (&Chat::default ()) 0.0 0.0 600.0 1.0
+  assert! \-> (texts (&out)).contains (&"Always for cargo test *".to_string ())
+  guessed = thread_node "perm:2" "PermissionRequest" 1 (&[("tool", "Bash"), ("what", "cargo test --release -q"), ("always_rule", "")])
+  mut out2 = Vec::new ()
+  _y2 = permission (&mut out2) (&guessed) (&Chat::default ()) 0.0 0.0 600.0 1.0
+  assert! \-> (texts (&out2)).contains (&"Always for cargo test".to_string ())
