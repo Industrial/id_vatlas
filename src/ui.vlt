@@ -640,6 +640,14 @@ app = rust
                               let p = e.client_coordinates();
                               let n = dragged(current(atlas, &s_move), p.x - canvas_left(), p.y - canvas_top());
                               atlas.set(n);
+                          } else {
+                              // Hover: a prompt's fork, retry and edit show only under the pointer.
+                              let p = e.client_coordinates();
+                              let a0 = current(atlas, &s_move);
+                              let t = crate::state::hover_under(&a0, p.x - canvas_left(), p.y - canvas_top());
+                              if t != a0.chat.hovered {
+                                  atlas.set(crate::state::with_hover(a0, t));
+                              }
                           }
                       },
                       onmouseup: move |e: Event<MouseData>| {

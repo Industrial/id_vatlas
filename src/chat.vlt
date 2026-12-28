@@ -25,6 +25,9 @@ pub data Chat
   pub scroll   (BTreeMap String f64)
   -- The nodes the person marked, to act on together.
   pub marked   (BTreeSet String)
+  -- The turn whose prompt the pointer is over (its fork, retry and edit
+  -- show only then).
+  pub hovered  (Option String)
 
 -- A text statement: `pred`, else the blob `pred_ref` names ("…" until it is
 -- in); none when the node has neither.
