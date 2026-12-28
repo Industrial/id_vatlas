@@ -179,12 +179,14 @@ slot_of g id =
   slot = (g.edges.values ()).find (\e -> e.from == session && e.pred == "runs_in")
   (slot.and_then (\e -> g.nodes.get (e.to.as_str ()))).and_then (\s -> (node_prop s "slot").map (\k -> "slot {k}"))
 
--- When a lane's sessions ran: each session from its first update to its
--- last (to the window's end while it still runs), clipped to the window.
+-- When a lane's sessions ran: each session from its first recorded fact to
+-- its last, clipped to the window. A session still running is not drawn to
+-- "now": the bar shows what was recorded (Target-History.png ends drakkar's
+-- and muninn's bars at their last fact, 98 %, short of now).
 run_spans : &[Delta] -> &Graph -> &str -> i64 -> i64 -> Vec (f64, f64)
 run_spans log g id lo hi =
   times = ((log.iter ()).filter_map (\d -> session_time g d id)).fold (BTreeMap::new ()) (\m t -> with_time m t)
-  (((times.iter ()).map (\p -> run_of g p.0 (p.1.0) (p.1.1) lo hi)).filter (\s -> s.1 > s.0)).collect ()
+  (((times.iter ()).map (\p -> (frac (p.1.0) lo hi, frac (p.1.1) lo hi))).filter (\s -> s.1 > s.0)).collect ()
 
 session_time : &Graph -> &Delta -> &str -> Option (String, i64)
 session_time g d id =
@@ -197,14 +199,6 @@ with_time m t =
   first = ((out.get (&t.0)).map (\p -> p.0)).unwrap_or t.1
   out.insert (t.0) ((first.min t.1, t.1))
   out
-
-run_of : &Graph -> &String -> i64 -> i64 -> i64 -> i64 -> (f64, f64)
-run_of g id first last lo hi =
-  live = (g.nodes.get (id.as_str ())).is_some_and (\n -> state_of n != "stopped" && state_of n != "idle")
-  end =
-    | live = hi
-    | _    = last
-  (frac first lo hi, frac end lo hi)
 
 -- A time as 0–1 across [lo, hi].
 pub frac : i64 -> i64 -> i64 -> f64
@@ -244,6 +238,29 @@ snapped ls f tol =
   hit = ((ls.iter ()).flat_map (\l -> l.events.iter ())).find (\e -> f >= e.at && f <= e.at + tol)
   (hit.map (\e -> e.at)).unwrap_or f
 
+-- A marker's left edge on a track `track` px wide: at its time, but never
+-- past the track's end (a marker is 18 px: an event "now" stays whole).
+pub marker_left : f64 -> f64 -> f64
+marker_left at track = (at * track).min ((track - 18.0).max 0.0)
+
+-- When an error happened, in the log's time: the newest fact's time plus
+-- the wall time (ms) since that fact arrived.
+pub happened_at : i64 -> i64 -> i64
+happened_at latest since_ms = latest + since_ms.max 0
+
+-- The window's end: the newest fact, or a later error.
+pub now_of : i64 -> &[i64] -> i64
+now_of latest later_ones = (later_ones.iter ()).fold latest (\m t -> m.max (*t))
+
+-- Rewinds in flight: each ask takes the next number; an answer is shown
+-- only while its number is still the last one asked (a newer rewind, or
+-- going live, asks again).
+pub next_ask : u64 -> u64
+next_ask last = last.wrapping_add 1
+
+pub still_asked : u64 -> u64 -> bool
+still_asked ticket last = ticket == last
+
 @cfg test
 import crate::model::{apply_all, empty}
 
@@ -275,3 +292,35 @@ test "the tooltip names what asked for you while live, the event before the play
   assert_eq! \-> back.1.at \-> first.at
   assert_eq! \-> snapped (&ls) (first.at + 0.005) 0.014 \-> first.at
   assert_eq! \-> snapped (&ls) 0.0001 0.0 \-> 0.0001
+
+test "run bars end at a session's last fact: drakkar 8-28 % and 52-98 %, muninn 64-98 % (Target-History.png)"
+  log = crate::demo::target ()
+  g = apply_all empty (&log)
+  w = window Span::SixHours (crate::demo::target_now ())
+  ls = lanes (&log) (&g) w.0 w.1
+  d = ls[0].spans.clone ()
+  assert! \-> d.iter ().any (\s -> near s.0 0.08 && near s.1 0.28)
+  assert! \-> d.iter ().any (\s -> near s.0 0.52 && near s.1 0.98)
+  assert! \-> d.iter ().all (\s -> s.1 < 0.99)
+  m = ls[1].spans.clone ()
+  assert! \-> m.iter ().any (\s -> near s.0 0.64 && near s.1 0.98)
+
+test "an error is placed when it happened, and a marker at now stays on the track"
+  assert_eq! \-> happened_at 1000 250 \-> 1250
+  assert_eq! \-> happened_at 1000 (-5) \-> 1000
+  assert_eq! \-> now_of 1000 (&[900, 1250]) \-> 1250
+  assert_eq! \-> now_of 1000 (&[]) \-> 1000
+  assert_eq! \-> marker_left 0.5 1250.0 \-> 625.0
+  assert_eq! \-> marker_left 1.0 1250.0 \-> 1232.0
+
+test "a rewind answered after a newer ask, or after going live, is dropped"
+  first = next_ask 0
+  second = next_ask first
+  assert! \-> still_asked second second
+  assert! \-> !still_asked first second
+  live = next_ask second
+  assert! \-> !still_asked second live
+
+@cfg test
+near : f64 -> f64 -> bool
+near x y = (x - y).abs () < 0.006

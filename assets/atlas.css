@@ -31,7 +31,7 @@ b { font-weight: 600; }
 .crumbs b { color: var(--fg); font-weight: 600; }
 .crumbs .sep { color: var(--faint); }
 .crumb { display: flex; align-items: center; gap: 6px; }
-.search { display: flex; align-items: center; gap: 8px; width: 380px; flex: none; height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); padding: 0 10px; color: var(--faint); white-space: nowrap; overflow: hidden; }
+.search { display: flex; align-items: center; gap: 8px; width: 382px; flex: none; height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); padding: 0 10px; color: var(--faint); white-space: nowrap; overflow: hidden; }
 .kbd { font-family: "Atlas Mono"; font-size: 11px; border: 1px solid var(--line2); border-radius: 4px; padding: 1px 5px; color: var(--mute); }
 .pill { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 14px; font-size: 12px; font-weight: 600; flex: none; }
 .pill.attn { background: var(--amberbg); color: var(--amber); }
@@ -62,8 +62,10 @@ b { font-weight: 600; }
 .dhead .grow { padding-top: 2px; }
 .sec { display: flex; flex-direction: column; flex: none; }
 .h { display: flex; align-items: center; font-size: 10.5px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--faint); font-weight: 600; padding: 1px 8px 5px; }
-.h .add { display: none; width: 16px; height: 16px; border-radius: 4px; align-items: center; justify-content: center; }
-.sec:hover .add { display: flex; }
+.h { position: relative; }
+/* Laid out always (out of the flow, so the heading keeps its height) and shown on hover: Blitz does not click a box that was display: none when the pointer came. */
+.h .add { position: absolute; right: 4px; top: -2px; display: flex; visibility: hidden; width: 16px; height: 16px; border-radius: 4px; align-items: center; justify-content: center; }
+.sec:hover .add { visibility: visible; }
 .sec .prompt { margin-top: 4px; }
 /* Rows are padded 2 px at the top: Blitz sets a line of text 1 px higher than the target's browser. */
 .lens { display: flex; align-items: center; gap: 10px; height: 32px; padding: 2px 8px 0; border-radius: 7px; color: var(--mute); flex: none; }
