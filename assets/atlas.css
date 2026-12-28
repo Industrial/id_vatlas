@@ -97,7 +97,7 @@ b { font-weight: 600; }
 .axis { display: flex; justify-content: space-between; padding: 6px 14px 8px 120px; font-family: "Atlas Mono"; font-size: 11px; color: var(--faint); }
 
 /* Status bar */
-.status { height: var(--status-h); flex: 0 0 var(--status-h); display: flex; align-items: center; gap: 16px; padding: 1px 14px 0; border-top: 1px solid var(--line); background: var(--panel); font-size: 11.5px; color: var(--mute); }
+.status { height: var(--status-h); flex: 0 0 var(--status-h); display: flex; align-items: center; gap: 15.25px; padding: 1px 14px 0; border-top: 1px solid var(--line); background: var(--panel); font-size: 11.5px; color: var(--mute); }
 .host { display: flex; align-items: center; gap: 5px; }
 .host.off { color: var(--faint); }
 .host.wait { color: var(--amber); }
