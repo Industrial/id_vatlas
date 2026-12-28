@@ -37,7 +37,8 @@ b { font-weight: 600; }
 .pill.attn { background: var(--amberbg); color: var(--amber); }
 .zoom { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; height: 32px; flex: none; }
 .zoom .zb { width: 30px; height: 28px; background: var(--raised); display: flex; align-items: center; justify-content: center; }
-.zoom .pct { padding: 0 8px; font-size: 12px; color: var(--fg); }
+/* Blitz has no tabular-nums: the width Inter's tabular digits add, as padding. */
+.zoom .pct { padding: 0 10px 0 8px; font-size: 12px; color: var(--fg); }
 
 /* Rail, canvas */
 .main { flex: 1; display: flex; flex-direction: row; min-height: 0; position: relative; }
