@@ -27,15 +27,19 @@ rewind it, and lets you answer what is waiting for you.
   10.233.2.2 · 4 vCPU*; an empty one offers *Start a session*), a session a
   card in its slot with its state as icon and words, the branches and files
   it touched chips beside it; PRs and issues sit under their forge. Space+drag
-  pans, scroll zooms, double-click opens in place. The zoom changes the
+  pans, the wheel (or a pinch, or Ctrl+wheel) zooms about the pointer, and
+  over an open chat that is longer than its card the wheel scrolls it;
+  double-click opens in place. The zoom changes the
   detail, never which nodes are there: *fleet* (state icons), *hosts*
   (pills), *glance* (cards), *open* (the chat in place) and *deep* (tool
   output and diffs). An open session answers right there: Fork and Stop in
   its header, *Allow once* / *Always for …* / *Deny with a reason* on a
-  request, the composer under its thread (a draft per session), and a
+  request, the composer under its thread (each open card its own, a draft
+  per session), and a
   folded *Details* row at the end of the thread with the rest of its
   properties. Fork, retry and edit show beside a prompt while the pointer is
-  over it. There is no inspector column: a selected thing's details are a
+  over it; a fork, retry or edit sits beside its session, its curve ending
+  at the turn it came from. There is no inspector column: a selected thing's details are a
   popover by it.
 - **Needs you**: only a pending permission or a question counts. A session
   that finished its turn and waits for your next prompt says *waiting*, but

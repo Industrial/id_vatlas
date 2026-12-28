@@ -333,14 +333,22 @@ with_session a n =
   | kind_name (&n.kind) == "Turn" && owner is Some s = crate::commands::with_prop (&n) "session" (&s)
   | _ = n
 
--- The open chat whose composer takes the text box, and its box (canvas
--- pixels): the selected session's when its composer is on screen, else the
--- first on screen.
+-- Every open chat's composer on screen, and its box (canvas pixels): each
+-- gets a text box of its own.
+pub composer_boxes : &Atlas -> Vec (String, f64, f64, f64, f64)
+composer_boxes a = ((marks_of a).iter ().filter_map (\m -> composer_of m)).collect ()
+
+-- The selected session's composer when it is on screen, else the first on
+-- screen.
 pub composer_box : &Atlas -> Option (String, f64, f64, f64, f64)
 composer_box a =
-  all = ((marks_of a).iter ().filter_map (\m -> composer_of m)).collect () : Vec (String, f64, f64, f64, f64)
+  all = composer_boxes a
   sel = (all.iter ().find (\b -> a.selected.as_ref () == Some (&b.0))).cloned ()
   sel.or ((all.first ()).cloned ())
+
+-- The composer under a point, if any.
+pub composer_at : &Atlas -> f64 -> f64 -> Option (String, f64, f64, f64, f64)
+composer_at a x y = (composer_boxes a).into_iter ().find (\b -> x >= b.1 && x <= b.1 + b.3 && y >= b.2 && y <= b.2 + b.4)
 
 -- What the person has typed in a session's composer (by its card id),
 -- kept while they look at another session.
@@ -451,13 +459,67 @@ released a x y =
     grabbed = None,
     ...a.clone ()
   }
-  onto = (composer_box (&a)).filter (\b -> x >= b.1 && x <= b.1 + b.3 && y >= b.2 && y <= b.2 + b.4)
+  onto = composer_at (&a) x y
   dropped = (a.grabbed.as_ref ()).and_then (\id -> ((shown (&a)).nodes.get (id.as_str ())).cloned ())
   | was_click = clicked up x y
   | onto is Some b && dropped is Some n =
     text = mentioned (&reply_of (&up) (&b.0)) (&n)
     with_status (with_reply up (b.0.clone ()) text) "mentioned {n.label}"
   | _         = up
+
+-- Zoom about a point of the canvas (the pointer: a wheel, a pinch), which
+-- stays where it is. A flight under way stops where it is.
+pub zoomed_about : Atlas -> f64 -> f64 -> f64 -> Atlas
+zoomed_about a factor x y =
+  cam = zoomed_at a.camera factor x y
+  Atlas {
+    camera = cam,
+    follow = false,
+    motion = stopped_at a.motion cam,
+    ...a
+  }
+
+-- A zoom factor per wheel notch.
+pub notch_zoom : f64
+notch_zoom = 1.1
+
+-- How far a thread scrolls per wheel notch, in world px.
+pub notch_scroll : f64
+notch_scroll = 60.0
+
+-- A wheel turned over the canvas at (x, y), `notches` up (positive) or
+-- down. Over an open chat whose thread scrolls (it has ▲ or ▼) it scrolls
+-- the thread, up into the past; elsewhere, or with Ctrl held (`zoom`), it
+-- zooms about the pointer, in for up.
+pub wheeled : Atlas -> f64 -> f64 -> f64 -> bool -> Atlas
+wheeled a x y notches zoom =
+  over = (hit_test (shown (&a)) (&a.layout) (&a.camera) x y).filter (\id -> a.opened.contains (id.as_str ()) && scrolls (&a) id)
+  | !zoom && over is Some id = Atlas {
+    chat = scrolled (a.chat.clone ()) id (notches * notch_scroll ()),
+    ...a
+  }
+  | _ = zoomed_about a (notch_zoom ().powf notches) x y
+
+-- A pinch's magnification (winit's delta: 0.1 is 10 % larger) as notches:
+-- the same zoom.
+pub pinch_notches : f64 -> f64
+pinch_notches delta = ((1.0 + delta).max 0.01).ln () / (notch_zoom ()).ln ()
+
+-- A touchpad's scroll in pixels as notches: 40 px a notch.
+pub pixel_notches : f64 -> f64
+pixel_notches px = px / 40.0
+
+-- Whether an open card's thread scrolls: it shows ▲ earlier or ▼ latest.
+scrolls : &Atlas -> &String -> bool
+scrolls a id =
+  up = "up:{id}"
+  down = "down:{id}"
+  (marks_of a).iter ().any (\m -> hot_is m (&up) || hot_is m (&down))
+
+hot_is : &Mark -> &String -> bool
+hot_is m want =
+  | m is Mark::Hot _x _y _w _h h && h == want = true
+  | _ = false
 
 -- Zoom about the canvas centre.
 pub zoomed : Atlas -> f64 -> Atlas
@@ -915,6 +977,64 @@ test "a chip dragged onto the composer is mentioned in the prompt, and the camer
   up = released moving (t.1 + 10.0) (t.2 + 10.0)
   assert! \-> (reply_of (&up) (&t.0)).contains ("@src/credential.vlt")
   assert_eq! \-> up.grabbed \-> None
+
+test "a wheel zooms about the pointer, in for up, out for down"
+  a = demo ()
+  before = crate::view::to_world (&a.camera) 700.0 120.0
+  z = wheeled (a.clone ()) 700.0 120.0 1.0 false
+  assert! \-> (z.camera.zoom - a.camera.zoom * notch_zoom ()).abs () < 1e-9
+  after = crate::view::to_world (&z.camera) 700.0 120.0
+  assert! \-> (before.0 - after.0).abs () < 1e-9 && (before.1 - after.1).abs () < 1e-9
+  assert! \-> !z.follow
+  back = wheeled (z.clone ()) 700.0 120.0 (-1.0) false
+  assert! \-> (back.camera.zoom - a.camera.zoom).abs () < 1e-9
+  -- A touchpad's fraction of a notch zooms by as much less.
+  half = wheeled (a.clone ()) 700.0 120.0 0.5 false
+  assert! \-> half.camera.zoom > a.camera.zoom && half.camera.zoom < z.camera.zoom
+  -- A pinch zooms by its own factor; 40 px of a touchpad are a notch.
+  p = wheeled (a.clone ()) 700.0 120.0 (pinch_notches 0.25) true
+  assert! \-> (p.camera.zoom - a.camera.zoom * 1.25).abs () < 1e-9
+  assert! \-> (pinch_notches (-0.2) - (0.8f64).ln () / (1.1f64).ln ()).abs () < 1e-9
+  assert_eq! \-> pixel_notches 80.0 \-> 2.0
+
+-- The opened demo, with a thread too long for its card.
+@cfg test
+long_thread : Atlas
+long_thread =
+  long = "A long reply that takes a few lines in the card, so that a dozen of them are more than the open card has room for at once."
+  cs = ((0..12).flat_map (\i -> [crate::demo::n (&"msg:long/{i}") (crate::model::kind_of "Message") "reply" (&[("role", "assistant"), ("text", long)]) (crate::demo::at 65 i), crate::demo::e (&"msg:long/{i}|part_of|agent:s2") (&"msg:long/{i}") "agent:s2" "part_of" (&[]) (crate::demo::at 65 i)])).map (\c -> (crate::demo::now (), c))
+  received (opened_demo ()) (crate::demo::numbered (cs.collect ()) 900)
+
+test "a wheel over an open chat whose thread scrolls scrolls it; with Ctrl it zooms there too"
+  a = long_thread ()
+  assert! \-> !(scrolls (&(opened_demo ())) (&"agent:s2".to_string ()))
+  assert! \-> scrolls (&a) (&"agent:s2".to_string ())
+  c = centre_of (&a) "agent:s2"
+  up = wheeled (a.clone ()) c.0 c.1 2.0 false
+  assert_eq! \-> up.camera \-> a.camera
+  assert_eq! \-> (up.chat.scroll.get ("agent:s2")).copied () \-> Some (2.0 * notch_scroll ())
+  down = wheeled up c.0 c.1 (-5.0) false
+  assert_eq! \-> (down.chat.scroll.get ("agent:s2")).copied () \-> Some (0.0)
+  z = wheeled (a.clone ()) c.0 c.1 1.0 true
+  assert! \-> z.camera.zoom > a.camera.zoom
+  assert_eq! \-> z.chat.scroll \-> a.chat.scroll
+
+test "every open card on screen has a composer box of its own, and a chip dropped on either is mentioned there"
+  both = toggled_open (toggled_open (demo ()) ("agent:s2".to_string ())) ("agent:s1".to_string ())
+  boxes = composer_boxes (&both)
+  ids = ((boxes.iter ()).map (\b -> b.0.clone ())).collect () : BTreeSet String
+  assert! \-> ids.contains ("agent:s1") && ids.contains ("agent:s2")
+  -- The boxes do not overlap.
+  assert! \-> boxes[0].1 + boxes[0].3 <= boxes[1].1 || boxes[1].1 + boxes[1].3 <= boxes[0].1 || boxes[0].2 + boxes[0].4 <= boxes[1].2 || boxes[1].2 + boxes[1].4 <= boxes[0].2
+  -- s1 is selected; drop a chip on s2's composer: s2's draft gets it.
+  assert_eq! \-> both.selected \-> Some ("agent:s1".to_string ())
+  s2 = (boxes.iter ().find (\b -> b.0 == "agent:s2")).cloned ().expect "s2's composer"
+  assert_eq! \-> (composer_at (&both) (s2.1 + 5.0) (s2.2 + 5.0)).map (\b -> b.0) \-> Some ("agent:s2".to_string ())
+  chip = centre_of (&both) "file:src/credential.vlt"
+  down = pressed (both.clone ()) chip.0 chip.1
+  up = released (dragged down (s2.1 + 10.0) (s2.2 + 10.0)) (s2.1 + 10.0) (s2.2 + 10.0)
+  assert! \-> (reply_of (&up) "agent:s2").contains ("@src/credential.vlt")
+  assert_eq! \-> reply_of (&up) "agent:s1" \-> ""
 
 test "Esc with two cards open closes the selected one, not the one whose id sorts last"
   both = toggled_open (toggled_open (demo ()) ("agent:s2".to_string ())) ("agent:s1".to_string ())

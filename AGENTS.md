@@ -91,7 +91,10 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
 - No hand-rolled threads, loops or retries: use id_effect's streams, queues
   and effects.
 - Never attach `onwheel` or read element coordinates: Blitz 0.2 leaves wheel
-  data and `element_coordinates` unimplemented (they panic). Pointer positions
+  data and `element_coordinates` unimplemented (they panic). The wheel and
+  the pinch come from winit instead: the CPU window (`src/app.vlt`) takes
+  them while the pointer is over the canvas and offers a `ui::Wheel` to an
+  id_effect queue the app reads (`--gpu` has no wheel zoom). Pointer positions
   are client coordinates minus the canvas origin (`canvas_left`/`canvas_top`
   in `src/ui.vlt`, read from `src/theme.vlt`'s `rail_w` and `top_h`, which the
   CSS gets as `--rail-w`/`--top-h`): change sizes in `theme.vlt` only.

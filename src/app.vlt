@@ -425,6 +425,34 @@ rust
       }
   }
 
+  /// A wheel turned or a pinch with the pointer over the canvas, as a
+  /// `Wheel` in canvas pixels; `None` for any other event or place.
+  fn on_canvas(view: &mut blitz_shell::View<CpuRenderer>, event: &WindowEvent) -> Option<crate::ui::Wheel> {
+      let ctrl = view.keyboard_modifiers.state().control_key();
+      let (notches, zoom) = match event {
+          WindowEvent::MouseWheel { delta: winit::event::MouseScrollDelta::LineDelta(_, y), .. } => (*y as f64, ctrl),
+          WindowEvent::MouseWheel { delta: winit::event::MouseScrollDelta::PixelDelta(p), .. } => {
+              (crate::state::pixel_notches(p.to_logical::<f64>(view.window.scale_factor()).y), ctrl)
+          }
+          WindowEvent::PinchGesture { delta, .. } => (crate::state::pinch_notches(*delta), true),
+          _ => return None,
+      };
+      let (x, y) = view.mouse_pos;
+      let doc = view.downcast_doc_mut::<dioxus_native::DioxusDocument>();
+      let hover = doc.get_hover_node_id()?;
+      let canvas = doc.get_element_by_id("atlas-canvas");
+      let canvas_box = doc.get_element_by_id("atlas-canvas-box");
+      if Some(hover) != canvas && Some(hover) != canvas_box {
+          return None;
+      }
+      Some(crate::ui::Wheel {
+          x: x as f64 - crate::ui::canvas_left(),
+          y: y as f64 - crate::ui::canvas_top(),
+          notches,
+          zoom,
+      })
+  }
+
   impl ApplicationHandler<blitz_shell::BlitzShellEvent> for CpuWindow {
       fn resumed(&mut self, event_loop: &ActiveEventLoop) {
           if let Some(config) = self.pending.take() {
@@ -457,6 +485,14 @@ rust
               if let Some(view) = self.inner.windows.get_mut(&id) {
                   focus_kept(view.downcast_doc_mut::<dioxus_native::DioxusDocument>(), press);
               }
+          }
+          // A wheel or a pinch over the canvas zooms or scrolls the graph
+          // (src/ui.vlt's `Wheel`); over anything else (a drawer, the
+          // palette) Blitz scrolls the page as before.
+          if let Some(w) = self.inner.windows.get_mut(&id).and_then(|view| on_canvas(view, &event)) {
+              crate::ui::wheel_turned(w);
+              self.touched = true;
+              return;
           }
           if matches!(event, WindowEvent::RedrawRequested) {
               let frame = crate::cpu::shared_frame();
