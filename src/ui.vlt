@@ -205,6 +205,17 @@ follow_partials w atlas card id = rust
 -- stream of frames (id_effect's timer sleeps between them, pulled one at a
 -- time on its runtime) ticks the state; when nothing moves it stops, and
 -- `ticking` lets the next motion start it again.
+use_frame_clock : Signal Atlas -> ()
+use_frame_clock atlas = rust
+  let mut ticking = use_signal(|| false);
+  use_effect(move || {
+      let moving = crate::state::in_motion(&atlas.read());
+      if moving && !*ticking.peek() {
+          ticking.set(true);
+          frame_clock(atlas, ticking);
+      }
+  })
+
 frame_clock : Signal Atlas -> Signal bool -> ()
 frame_clock atlas ticking = rust
   let mut atlas = atlas;
@@ -496,24 +507,8 @@ pub app : Element
 app = rust
   let wiring: Wiring = use_context();
   let w0 = wiring.clone();
-  // Things move only in a window; a headless document (the screenshot)
-  // shows every value where it ends (spec §4.2).
-  let mut atlas = use_signal(move || {
-      if crate::cpu::window_renderer().is_some() {
-          crate::state::animated(w0.initial.clone())
-      } else {
-          crate::state::still(w0.initial.clone())
-      }
-  });
-  // The frame clock runs while something moves.
-  let mut ticking = use_signal(|| false);
-  use_effect(move || {
-      let moving = crate::state::in_motion(&atlas.read());
-      if moving && !*ticking.peek() {
-          ticking.set(true);
-          frame_clock(atlas, ticking);
-      }
-  });
+  let mut atlas = use_signal(move || crate::state::moving_in(w0.initial.clone(), crate::cpu::window_renderer().is_some()));
+  use_frame_clock(atlas);
   let shared = wiring.shared.clone();
   let paint_shared = shared.clone();
   // On the GPU (`--gpu`) the canvas is a wgpu paint source registered with
@@ -577,9 +572,6 @@ app = rust
   let can_forward = !a.forward.is_empty();
   let lenses_open = a.drawer == Some(Drawer::Lenses);
   let history_open = a.drawer == Some(Drawer::History);
-  let on_screen = crate::state::drawer_now(&a).map(|v| v.0);
-  let lenses_shown = on_screen == Some(Drawer::Lenses);
-  let history_shown = on_screen == Some(Drawer::History);
   let hosts = crate::nav::status_hosts(&a);
   let failed = a.status.contains("failed") || a.status.contains("refused") || a.status.starts_with("no ");
   let (mute_c, faint_c, accent_c, amber_c, fg_c) = (mute(), faint(), accent(), amber(), fg());
@@ -720,8 +712,8 @@ app = rust
                   {marked_panel(wiring.clone(), atlas, &a)}
                   {empty_state(atlas, &a)}
                   {palette(atlas, &a)}
-                  if lenses_shown { {lens_drawer(atlas, &a)} }
-                  if history_shown { {history_drawer(wiring.clone(), atlas, &a)} }
+                  if crate::state::drawer_shows(&a, Drawer::Lenses) { {lens_drawer(atlas, &a)} }
+                  if crate::state::drawer_shows(&a, Drawer::History) { {history_drawer(wiring.clone(), atlas, &a)} }
               }
           }
           div { class: "status",
@@ -747,15 +739,6 @@ app = rust
       }
   }
 
--- A drawer's inline style while it slides (spec §4.2: no fade, only its
--- edge offset); nothing once it is open, so a still frame is the CSS's own.
-slide_css : &Atlas -> Drawer -> String
-slide_css a d =
-  open = ((crate::state::drawer_now a).filter (\v -> v.0 == d)).map (\v -> v.1)
-  off = crate::motion::drawer_offset d (open.unwrap_or 1.0)
-  | off > -0.5 = String::new ()
-  | d == Drawer::Lenses = "left: {off.round ()}px;"
-  | _ = "bottom: {off.round ()}px;"
 
 -- The lens drawer: the lenses with their counts, the saved ones (and a new
 -- one being written), the kinds with theirs. Over the graph, never moving it.
@@ -770,7 +753,7 @@ lens_drawer atlas a = rust
   let pinned = a.pinned;
   let (mute_c, accent_c) = (mute(), accent());
   rsx! {
-      div { class: "drawer", style: "{slide_css(a, Drawer::Lenses)}",
+      div { class: "drawer", style: "{crate::motion::slide_css(crate::state::drawer_now(a), Drawer::Lenses)}",
           div { class: "dhead",
               span { "Lenses and kinds" }
               span { class: if pinned { "btn icon on" } else { "btn icon" }, onclick: move |_| { let n = toggled_pin(atlas.read().clone()); atlas.set(n); }, {ic(Icon::Pin, if pinned { accent_c } else { mute_c }, 14.0)} }
@@ -837,7 +820,7 @@ history_drawer w atlas a = rust
   let (mute_c, accent_c) = (mute(), accent());
   let w_rewind = w.clone();
   rsx! {
-      div { class: "hist", style: "{slide_css(a, Drawer::History)}",
+      div { class: "hist", style: "{crate::motion::slide_css(crate::state::drawer_now(a), Drawer::History)}",
           div { class: "hh",
               {ic(Icon::History, accent_c, 16.0)}
               b { "History" }

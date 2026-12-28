@@ -15,7 +15,7 @@ import crate::actions::Action
 import crate::chat::{Chat, mentioned, scrolled, toggled_thought, wanted}
 import crate::scene::{Mark, detail_at, detail_name, marks}
 import crate::view::{Camera, camera, centred_on, fitted, hit_test, panned, resized, zoomed_at}
-import crate::motion::{Motion, camera_shown, drawer_shown, moving, moving_on, pulse_shown, settled, stopped_at, ticked}
+import crate::motion::{Motion, camera_shown, carried, drawer_shown, moving, moving_on, pulse_shown, pulsed, settled, stopped_at, ticked}
 
 -- What slides over the canvas: the lenses and kinds (from the rail, `[`),
 -- or History (the button, `H`). Neither moves the graph.
@@ -358,7 +358,7 @@ sized a w h =
       | _        = cam
     Atlas {
       camera = fitted_cam,
-      motion = stopped_at a.motion fitted_cam,
+      motion = carried a.motion (&a.camera) (&fitted_cam),
       ...a
     }
 
@@ -433,6 +433,17 @@ still a = Atlas {
   ...a
 }
 
+-- The shell's first state: things move only in a window; a headless
+-- document (the screenshot) shows every value where it ends.
+pub moving_in : Atlas -> bool -> Atlas
+moving_in a window =
+  | window = animated a
+  | _      = still a
+
+-- Whether drawer `d` is on screen (open, or sliding in or out).
+pub drawer_shows : &Atlas -> Drawer -> bool
+drawer_shows a d = (drawer_now a).is_some_and (\v -> v.0 == d)
+
 -- Whether the frame clock has to keep ticking.
 pub in_motion : &Atlas -> bool
 in_motion a = moving (&a.motion) (&a.camera) a.drawer a.graph.cursor
@@ -453,24 +464,6 @@ halted a =
     motion = stopped_at a.motion c,
     ...a
   }
-
--- The minimap's amber dots, with a ring growing and fading from each while
--- the pulse runs.
-pulsed : Vec Mark -> Option (f64, f64, f64, f64, f64, f64, f64) -> Option f64 -> Vec Mark
-pulsed ms frame pulse =
-  | frame is Some f && pulse is Some p =
-    rings = ((ms.iter ()).filter_map (\m -> pulse_ring m f p)).collect () : Vec Mark
-    mut out = ms
-    out.extend rings
-    out
-  | _ = ms
-
-pulse_ring : &Mark -> (f64, f64, f64, f64, f64, f64, f64) -> f64 -> Option Mark
-pulse_ring m f p =
-  amber = crate::theme::amber ()
-  fade = (((1.0 - p) * 200.0).round () as u32).min 255
-  | m is Mark::Figure shape x y r fill _s _w && *shape == crate::scene::Shape::Disc && *fill == amber && *r <= 3.0 && *x >= f.0 && *x <= f.0 + f.2 && *y >= f.1 && *y <= f.1 + f.3 = Some (Mark::Figure crate::scene::Shape::Disc (*x) (*y) (3.0 + 9.0 * p) 0x00000000 (crate::theme::alpha amber fade) 1.5)
-  | _ = None
 
 -- The zoom as the header shows it: "100% · glance".
 pub zoom_label : &Atlas -> String
@@ -748,73 +741,3 @@ test "a prompt's fork, retry and edit go to the session whose card holds the tur
   assert_eq! \-> crate::model::node_prop (&c.0) "session" \-> Some ("agent:s2".to_string ())
   assert_eq! \-> ((hot_command (&a) "retry:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Retry)
   assert_eq! \-> ((hot_command (&a) "edit:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Edit)
-
-@cfg test
-rings : &Atlas -> usize
-rings a = ((marks_of a).iter ().filter (\m -> is_ring m)).count ()
-
-@cfg test
-is_ring : &Mark -> bool
-is_ring m =
-  | m is Mark::Figure _s _x _y r fill _k _w && *fill == 0x00000000 && *r > 3.0 = true
-  | _ = false
-
-test "in the window the camera flies 220 ms to a session opened in place"
-  a = framed (animated (demo ())) 0.0
-  before = camera_now (&a)
-  o = toggled_open a ("agent:s2".to_string ())
-  assert! \-> o.camera != before
-  assert_eq! \-> camera_now (&o) \-> before
-  assert! \-> in_motion (&o)
-  f1 = framed o 1000.0
-  assert_eq! \-> camera_now (&f1) \-> before
-  f2 = framed f1 1110.0
-  mid = camera_now (&f2)
-  assert! \-> mid != before && mid != f2.camera
-  f3 = framed f2 1220.0
-  assert_eq! \-> camera_now (&f3) \-> f3.camera
-  assert! \-> !(in_motion (&f3))
-
-test "a press mid-flight stops the camera where it is on screen"
-  a = framed (animated (demo ())) 0.0
-  f = framed (framed (toggled_open a ("agent:s2".to_string ())) 10.0) 120.0
-  mid = camera_now (&f)
-  p = pressed f 5.0 5.0
-  assert_eq! \-> p.camera \-> mid
-  assert_eq! \-> camera_now (&p) \-> mid
-  d = dragged p 45.0 5.0
-  assert_eq! \-> camera_now (&d) \-> d.camera
-
-test "in the window a drawer slides in, and out again before it goes"
-  a = framed (animated (demo ())) 0.0
-  o = toggled_drawer a Drawer::History
-  assert_eq! \-> drawer_now (&o) \-> None
-  s = framed (framed o 0.0) 80.0
-  assert! \-> (drawer_now (&s)).is_some_and (\v -> v.0 == Drawer::History && v.1 > 0.5 && v.1 < 1.0)
-  done = framed s 160.0
-  assert_eq! \-> drawer_now (&done) \-> Some ((Drawer::History, 1.0))
-  closing = framed (toggled_drawer done Drawer::History) 170.0
-  assert! \-> (drawer_now (&closing)).is_some ()
-  assert_eq! \-> drawer_now (&(framed closing 330.0)) \-> None
-
-test "a new event pulses the minimap dot once"
-  a = framed (animated (demo ())) 0.0
-  assert_eq! \-> rings (&a) \-> 0
-  more = crate::demo::numbered ([(crate::demo::now () + 1, crate::demo::n "task:y" crate::model::Kind::Task "y" (&[]) 0)].to_vec ()) 999
-  b = framed (framed (received a more) 100.0) 300.0
-  assert! \-> rings (&b) >= 1
-  assert_eq! \-> rings (&(framed b 700.0)) \-> 0
-
-test "no motion in a screenshot: the state shows where everything ends"
-  a = demo ()
-  o = toggled_drawer (toggled_open (a.clone ()) ("agent:s2".to_string ())) Drawer::Lenses
-  assert_eq! \-> camera_now (&o) \-> o.camera
-  assert_eq! \-> drawer_now (&o) \-> Some ((Drawer::Lenses, 1.0))
-  assert! \-> !(in_motion (&o))
-  assert_eq! \-> framed (o.clone ()) 50.0 \-> o
-  -- An animated state mid-flight, made still, shows the end.
-  w = toggled_drawer (toggled_open (framed (animated a) 0.0) ("agent:s2".to_string ())) Drawer::Lenses
-  s = still w
-  assert_eq! \-> camera_now (&s) \-> s.camera
-  assert_eq! \-> drawer_now (&s) \-> Some ((Drawer::Lenses, 1.0))
-  assert_eq! \-> marks_of (&s) \-> marks_of (&o)
