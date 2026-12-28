@@ -137,7 +137,7 @@ empty_h = 76.0
 
 -- What lives outside every host (a PR, an issue): a small card.
 out_w : f64
-out_w = 304.0
+out_w = 318.0
 
 out_h : f64
 out_h = 70.0
@@ -149,7 +149,33 @@ indent = 40.0
 
 -- A region with nothing in it (an offline host) is still this big.
 region_min_w : f64
-region_min_w = 336.0
+region_min_w = 350.0
+
+-- A card in a plain slot, an empty slot: as wide as such a region's inside.
+full_w : f64
+full_w = region_min_w - 2.0 * rpad
+
+-- A plain slot's cards (no outline, no label to clear) and the small cards
+-- elsewhere sit this far up into the region's header, and a plain slot's
+-- block ends this much sooner (docs/mockups/target: muninn's card at 44,
+-- github's at 46).
+plain_lift : f64
+plain_lift = 4.0
+
+plain_tail : f64
+plain_tail = 2.0
+
+outside_lift : f64
+outside_lift = 2.0
+
+-- Where an open card's satellites line up with it, from its top: its chips
+-- level with its thread's tool rows, its subagents with where they were
+-- spawned.
+chips_dy : f64
+chips_dy = 232.0
+
+pub subs_dy : f64
+subs_dy = 560.0
 
 region_min_h : f64
 region_min_h = 150.0
@@ -377,7 +403,10 @@ acc_region acc g ix r slots slot_host card_group chip_place opened =
   sat_cards = ((here.iter ().filter (\c -> !opened.contains (c.as_str ()) && (spawned_by g ix c).is_some_and (\s -> open_here.contains (&s)))).cloned ()).collect () : Vec String
   sat_chips = (((chip_place.iter ()).filter (\p -> p.1.0 == *r && p.1.1.as_ref ().is_some_and (\c -> open_here.contains (c)))).map (\p -> p.0.clone ())).collect () : Vec String
   away = ((sat_cards.iter ()).chain (sat_chips.iter ())).cloned ().collect () : BTreeSet String
-  containers = ((groups.iter ()).map (\grp -> container_block g ix grp card_group chip_place opened (&away) r)).collect () : Vec (String, Column)
+  -- One busy slot beside free ones (a laptop): it needs no outline to tell it apart.
+  busy = ((groups.iter ()).filter (\grp -> !grp.starts_with "group:" && card_group.values ().any (\x -> x == *grp))).count ()
+  idle = ((groups.iter ()).filter (\grp -> !grp.starts_with "group:" && !card_group.values ().any (\x -> x == *grp))).count ()
+  containers = ((groups.iter ()).map (\grp -> container_block g ix grp card_group chip_place opened (&away) r (busy == 1 && idle > 0))).collect () : Vec (String, Column)
 
   firsts = ((containers.iter ().filter (\c -> holds_open c opened)).map (\c -> c.1.clone ())).collect () : Vec Column
   slots_rest = ((containers.iter ().filter (\c -> !holds_open c opened && !c.0.starts_with "group:")).map (\c -> c.1.clone ())).collect () : Vec Column
@@ -389,8 +418,13 @@ acc_region acc g ix r slots slot_host card_group chip_place opened =
   mut loose = ((((chip_place.iter ()).filter (\p -> p.1.0 == *r && !inside.contains (p.0))).map (\p -> p.0.clone ())).collect ()) : Vec String
   loose.sort_by_key (\id -> (loose_rank g id, id.clone ()))
   loose_b = loose_block g (&loose) (*r == elsewhere ()) r
-  blocks = ((((((firsts.into_iter ()).chain slots_rest).chain chips_b).chain group_rest).chain subs_b).chain loose_b).collect () : Vec Column
-  packed = packed_blocks (&blocks)
+  -- The open card's top in its block (its block heads the first column).
+  open_y = ((firsts.iter ().flat_map (\c -> c.2.iter ())).find (\b -> opened.contains (b.0.as_str ()))).map (\b -> b.1.y)
+  chips_pin = open_y.map (\y -> y + chips_dy)
+  subs_pin = open_y.map (\y -> y + subs_dy)
+  heads = ((pinned_at firsts None).into_iter ().chain (pinned_at slots_rest None)).chain (pinned_at chips_b chips_pin)
+  blocks = (((heads.chain (pinned_at group_rest None)).chain (pinned_at subs_b subs_pin)).chain (pinned_at loose_b None)).collect () : Vec Pinned
+  packed = packed_pinned (&blocks)
   -- An offline host keeps what it last showed, below the two lines of why.
   top =
     | (g.nodes.get (r.as_str ())).is_some_and (\n -> offline n) = rhead + why_h
@@ -419,11 +453,11 @@ acc_region acc g ix r slots slot_host card_group chip_place opened =
 
 -- One container as a block at the origin, without what sits beside an open
 -- card (`away`).
-container_block : &Graph -> &Index -> &String -> &BTreeMap String String -> &BTreeMap String (String, Option String) -> &BTreeSet String -> &BTreeSet String -> &String -> (String, Column)
-container_block g ix grp card_group chip_place opened away r =
+container_block : &Graph -> &Index -> &String -> &BTreeMap String String -> &BTreeMap String (String, Option String) -> &BTreeSet String -> &BTreeSet String -> &String -> bool -> (String, Column)
+container_block g ix grp card_group chip_place opened away r lone =
   cg = ((card_group.iter ().filter (\p -> !away.contains (p.0))).map (\p -> (p.0.clone (), p.1.clone ()))).collect () : BTreeMap String String
   cp = ((chip_place.iter ().filter (\p -> !away.contains (p.0))).map (\p -> (p.0.clone (), p.1.clone ()))).collect () : BTreeMap String (String, Option String)
-  cols = with_column (Vec::new ()) g ix grp (&cg) (&cp) opened 0.0 0.0 r
+  cols = with_column (Vec::new ()) g ix grp (&cg) (&cp) opened 0.0 0.0 r lone
   (grp.clone (), (cols.into_iter ().next ()).unwrap_or ((0.0, 0.0, Vec::new ())))
 
 -- An open card's chips, stacked, indented.
@@ -462,9 +496,10 @@ loose_block g ids outside r =
     | outside = out_h
     | _       = chip_h
   step = bh + gap
+  lift = either outside outside_lift 0.0
   bodies = ((ids.iter ().enumerate ()).map (\p -> (p.1.clone (), Body {
     x = 0.0,
-    y = (p.0 as f64) * step,
+    y = (p.0 as f64) * step - lift,
     w,
     h = bh,
     role = Chip,
@@ -472,7 +507,7 @@ loose_block g ids outside r =
     label = ((g.nodes.get (p.1.as_str ())).map (\n -> n.label.clone ())).unwrap_or_default (),
   }))).collect () : Vec (String, Body)
   | ids.is_empty () = Vec::new ()
-  | _               = [(w, (ids.len () as f64) * step - gap, bodies)].to_vec ()
+  | _               = [(w, (ids.len () as f64) * step - gap - lift, bodies)].to_vec ()
 
 -- PRs before issues before tasks before the rest.
 loose_rank : &Graph -> &String -> u8
@@ -497,11 +532,73 @@ packed_blocks blocks =
   placed = cols.iter ().fold ((zero, zero, Vec::new ())) (\acc col -> with_col acc col tall)
   (placed.0 - col_gap, placed.1, placed.2)
 
+-- A block and where it wants its top, if anywhere.
+type Pinned = (Column, Option f64)
+
+pinned_at : Vec Column -> Option f64 -> Vec Pinned
+pinned_at cs pin = ((cs.into_iter ()).map (\c -> (c, pin))).collect ()
+
+-- Blocks in columns as `packed_blocks`, unless some are pinned (an open
+-- card's satellites): then the columns are as tall as the tallest block,
+-- a pinned block sits at its pin (or below what is above it), and the
+-- blocks between two pins are centred in the room between them.
+packed_pinned : &[Pinned] -> Column
+packed_pinned blocks =
+  plain = (blocks.iter ().map (\b -> b.0.clone ())).collect () : Vec Column
+  tallest = (blocks.iter ().map (\b -> b.0.1)).fold zero (\a b -> a.max b)
+  | blocks.iter ().all (\b -> b.1.is_none ()) = packed_blocks (&plain)
+  | _ =
+    cols = blocks.iter ().fold (Vec::new ()) (\cs b -> with_pinned_block cs b tallest)
+    placed = cols.iter ().fold ((zero, zero, Vec::new ())) (\acc col -> with_pinned_col acc col)
+    (placed.0 - col_gap, placed.1, placed.2)
+
+with_pinned_block : Vec (Vec Pinned) -> &Pinned -> f64 -> Vec (Vec Pinned)
+with_pinned_block cs b tall =
+  used = (cs.last ().map (\c -> (c.iter ().map (\x -> x.0.1 + row_gap)).fold zero (\a v -> a + v))).unwrap_or 0.0
+  fits = cs.last ().is_some () && used + b.0.1 <= tall + 0.5
+  mut out = cs
+  | fits =
+    last = out.len () - 1
+    out[last].push (b.clone ())
+  | _ =
+    out.push ([b.clone ()].to_vec ())
+  out
+
+-- A column of pinned and free blocks at x = acc.0.
+with_pinned_col : Column -> &Vec Pinned -> Column
+with_pinned_col acc col =
+  ys = (0..col.len ()).fold (Vec::new ()) (\ys i -> with_pinned_y ys col i)
+  w = (col.iter ().map (\b -> b.0.0)).fold zero (\a v -> a.max v)
+  h = ((col.iter ().zip (ys.iter ())).map (\p -> *p.1 + p.0.0.1)).fold zero (\a v -> a.max v)
+  laid = ((col.iter ().zip (ys.iter ())).flat_map (\p -> moved (&p.0.0.2) acc.0 (*p.1))).collect () : Vec (String, Body)
+  (acc.0 + w + col_gap, acc.1.max h, ((acc.2.into_iter ()).chain laid).collect ())
+
+-- The top of block i, from those above it.
+with_pinned_y : Vec f64 -> &[Pinned] -> usize -> Vec f64
+with_pinned_y ys col i =
+  end = (ys.last ().map (\y -> *y + col[i - 1].0.1)).unwrap_or 0.0
+  below = either (i == 0) 0.0 (end + row_gap)
+  after_pin = i > 0 && col[i - 1].1.is_some ()
+  -- A run of free blocks after a pin, up to the next pin: a little above
+  -- the middle of the room (43 % of it above, as the target's .dotfiles card).
+  run = (((col.iter ()).skip i).take_while (\b -> b.1.is_none ())).collect () : Vec (&Pinned)
+  next = ((col.iter ()).skip i).find_map (\b -> b.1)
+  run_h = (run.iter ().map (\b -> b.0.1)).fold zero (\a v -> a + v) + row_gap * ((run.len ().max 1) - 1) as f64
+  y =
+    | col[i].1 is Some p = p.max below
+    | after_pin && next is Some p = end + ((p - end - run_h) * 0.43).max row_gap
+    | _ = below
+  mut out = ys
+  out.push y
+  out
+
 -- A block into the last column while it fits under `tall`, else a new one.
 with_block : Vec (Vec Column) -> &Column -> f64 -> Vec (Vec Column)
 with_block cs b tall =
   used = (cs.last ().map (\c -> (c.iter ().map (\x -> x.1 + row_gap)).fold zero (\a v -> a + v))).unwrap_or 0.0
-  fits = cs.last ().is_some () && used + b.1 <= tall + 0.5
+  -- A free slot (a container and nothing in it) never opens a column.
+  free = b.2.len () == 1 && b.2[0].1.role == Container
+  fits = cs.last ().is_some () && (used + b.1 <= tall + 0.5 || free)
   mut out = cs
   | fits =
     last = out.len () - 1
@@ -543,8 +640,8 @@ cols_width cs = cs.iter ().fold zero (\a c -> a + c.0 + gap)
 
 -- One container as a column at (x, y) in its region: its cards top to
 -- bottom, each subagent right after its spawner.
-with_column : Vec Column -> &Graph -> &Index -> &String -> &BTreeMap String String -> &BTreeMap String (String, Option String) -> &BTreeSet String -> f64 -> f64 -> &String -> Vec Column
-with_column cs g ix grp card_group chip_place opened left y r =
+with_column : Vec Column -> &Graph -> &Index -> &String -> &BTreeMap String String -> &BTreeMap String (String, Option String) -> &BTreeSet String -> f64 -> f64 -> &String -> bool -> Vec Column
+with_column cs g ix grp card_group chip_place opened left y r lone =
   x = left + cols_width (&cs)
   everyone = ((card_group.iter ().filter (\p -> p.1 == grp)).map (\p -> p.0.clone ())).collect () : Vec String
   -- Branches (forks, retries, edits, resumes) sit beside what they came
@@ -554,9 +651,11 @@ with_column cs g ix grp card_group chip_place opened left y r =
   members = ((everyone.iter ().filter (\c -> !branches.contains (c))).cloned ()).collect () : Vec String
   tops = ((members.iter ().filter (\c -> !is_sub_in g ix c (&members))).cloned ()).collect () : Vec String
   ordered = (tops.iter ().flat_map (\t -> with_subs g ix t (&members))).collect () : Vec String
-  sized = ((ordered.iter ()).map (\c -> (c.clone (), size_of g ix c opened (is_sub_in g ix c (&members))))).collect () : Vec (String, (f64, f64))
-  inner = (sized.iter ().map (\s -> s.1.0)).fold card_w (\a b -> a.max b)
-  column = sized.iter ().fold (Vec::new ()) (\acc s -> with_card acc s x (y + head) grp)
+  -- A plain slot (not a microVM) has no outline: its cards fill the region.
+  plain = lone && plain_slot g grp && !ordered.is_empty () && !ordered.iter ().any (\c -> opened.contains (c))
+  sized = ((ordered.iter ()).map (\c -> (c.clone (), plain_size (size_of g ix c opened (is_sub_in g ix c (&members))) plain))).collect () : Vec (String, (f64, f64))
+  inner = (sized.iter ().map (\s -> s.1.0)).fold (either plain full_w card_w) (\a b -> a.max b)
+  column = sized.iter ().fold (Vec::new ()) (\acc s -> with_card acc s (either plain (x - pad) x) (either plain (y - plain_lift) (y + head)) grp)
   -- Heights first; the branches' x once the chips' column is known.
   placed = branches.iter ().fold (Vec::new ()) (\acc c -> with_branch acc g ix (&column) c (size_of g ix c opened false) 0.0 (y + head) grp)
   side_w = (placed.iter ().map (\b -> b.1.w + 16.0)).fold zero (\a b -> a.max b)
@@ -573,18 +672,25 @@ with_column cs g ix grp card_group chip_place opened left y r =
     ...b.1.clone ()
   }))).collect () : Vec (String, Body)
   cards = (column.into_iter ().chain side).collect () : Vec (String, Body)
-  w = inner + 2.0 * pad + side_w + either (chips.is_empty ()) 0.0 (chip_w + 16.0)
-  bottom = ((cards.iter ()).chain (chips.iter ())).map (\c -> c.1.y + c.1.h - y)
-  body_h =
-    | cards.is_empty () = empty_h - head
-    | _                 = bottom.fold zero (\a b -> a.max b) - head + gap
-  h = head + body_h
-  label = container_label g grp
+  w =
+    | plain             = inner + side_w + either (chips.is_empty ()) 0.0 (chip_w + 16.0)
+    | cards.is_empty () = full_w
+    | _                 = inner + 2.0 * pad + side_w + either (chips.is_empty ()) 0.0 (chip_w + 16.0)
+  bottom = (((cards.iter ()).chain (chips.iter ())).map (\c -> c.1.y + c.1.h - y)).fold zero (\a b -> a.max b)
+  h =
+    | cards.is_empty () = empty_h
+    | plain             = bottom - plain_tail
+    | _                 = bottom + gap
+  -- A plain slot says nothing (the scene draws no outline for an empty label).
+  label =
+    | plain = String::new ()
+    | _     = container_label g grp
+  -- Its box still holds its cards; the block is what the column counts.
   cont = Body {
     x,
-    y,
+    y = either plain (y - plain_lift) y,
     w,
-    h,
+    h = either plain (bottom + plain_lift) h,
     role = Container,
     parent = Some r.clone (),
     label,
@@ -613,6 +719,16 @@ slot_label n =
   | ip is Some a  = "slot {num} · microVM {a}{cpus.unwrap_or_default ()}"
   | vm.is_some () = "slot {num} · microVM{cpus.unwrap_or_default ()}"
   | _             = "slot {num}"
+
+-- A slot that is not a microVM (vpilot says nothing of a `vm`): its
+-- sessions run on the host, the slot has no outline of its own.
+pub plain_slot : &Graph -> &str -> bool
+plain_slot g id = (g.nodes.get (id)).is_some_and (\n -> n.kind == Kind::Slot && (node_prop n "vm").is_none ())
+
+plain_size : (f64, f64) -> bool -> (f64, f64)
+plain_size s plain =
+  | plain && s.0 < full_w = (full_w, s.1)
+  | _                     = s
 
 is_sub_in : &Graph -> &Index -> &String -> &[String] -> bool
 is_sub_in g ix c members = (spawner_of g ix c).is_some_and (\s -> members.contains (&s))
@@ -1001,3 +1117,24 @@ test "an offline host keeps what it showed, below why it is not reachable"
   off = laid_out (&g) (&v) (&BTreeSet::new ())
   dy = off.bodies["agent:s2"].y - off.bodies["host:drakkar"].y - (t.1.bodies["agent:s2"].y - t.1.bodies["host:drakkar"].y)
   assert! \-> (dy - why_h).abs () < 0.01
+
+test "the target: muninn's one session fills its region, an open card's chips line up with it"
+  g = apply_all empty (&crate::demo::target ())
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  opened = ["agent:s2".to_string ()].into_iter ().collect () : BTreeSet String
+  l = laid_out (&g) (&v) (&opened)
+  m = &l.bodies["host:muninn"]
+  stig = &l.bodies["agent:stig"]
+  assert! \-> (m.w - 350.0).abs () < 0.01 && (m.h - 250.0).abs () < 0.01
+  assert! \-> (stig.x - m.x - 16.0).abs () < 0.01 && (stig.y - m.y - 44.0).abs () < 0.01 && (stig.w - 318.0).abs () < 0.01
+  -- Its slot draws nothing; drakkar's two busy slots keep their outlines.
+  assert! \-> l.bodies["slot:muninn/agent-1"].label.is_empty ()
+  assert! \-> !l.bodies["slot:drakkar/agent-1"].label.is_empty ()
+  s2 = &l.bodies["agent:s2"]
+  branch = &l.bodies["branch:agent/s2-gw-expiry"]
+  review = &l.bodies["agent:review"]
+  assert! \-> (branch.y - s2.y - chips_dy).abs () < 0.01
+  assert! \-> (review.y - s2.y - subs_dy).abs () < 0.01
+  pr = &l.bodies["pr:2"]
+  gh = &l.bodies[elsewhere ().as_str ()]
+  assert! \-> (pr.y - gh.y - 46.0).abs () < 0.01 && (gh.h - 216.0).abs () < 0.01
