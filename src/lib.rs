@@ -56,6 +56,7 @@ voltaic!(query);
 voltaic!(chat);
 voltaic!(scene);
 voltaic!(paint);
+voltaic!(motion);
 voltaic!(state);
 voltaic!(nav);
 voltaic!(ui);

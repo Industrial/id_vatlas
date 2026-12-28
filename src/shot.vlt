@@ -48,7 +48,7 @@ shot wiring width height = rust
   doc.initial_build();
   doc.resolve(0.0);
   let canvas = canvas_box(&doc).ok_or_else(|| "the document has no #atlas-canvas".to_string())?;
-  let atlas = sized(wiring.initial.clone(), canvas.2, canvas.3);
+  let atlas = sized(crate::state::still(wiring.initial.clone()), canvas.2, canvas.3);
   // The window's CPU renderer: Blitz paints the document, the canvas's custom
   // fill is our marks (src/cpu.vlt), in document order.
   let mut renderer = crate::cpu::AtlasCpu::with_shared(width, height, Some(wiring.shared.clone()));
@@ -308,3 +308,14 @@ test "the target picture: its rail, top bar, icons and drawers, headless"
   h = (shot (Wiring { initial = crate::state::toggled_drawer a crate::state::Drawer::History, ...w }) 1440 900).expect "a shot"
   assert_eq! \-> pixel (&h) 70 862 \-> crate::theme::panel ()
   assert! \-> pixel (&s) 70 862 != crate::theme::panel ()
+
+test "no motion in a screenshot: a state caught mid-move is shot where it ends"
+  w = scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0
+  a = crate::state::opened_at (w.initial.clone ()) ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0
+  ended = crate::state::toggled_drawer (crate::state::fit (a.clone ())) crate::state::Drawer::Lenses
+  caught = crate::state::toggled_drawer (crate::state::fit (crate::state::framed (crate::state::animated a) 0.0)) crate::state::Drawer::Lenses
+  assert! \-> crate::state::in_motion (&caught)
+  e = (shot (Wiring { initial = ended, ...w.clone () }) 1440 900).expect "a shot"
+  c = (shot (Wiring { initial = caught, ...w }) 1440 900).expect "a shot"
+  assert! \-> !(crate::state::in_motion (&c.atlas))
+  assert! \-> e.pixels == c.pixels

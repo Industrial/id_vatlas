@@ -238,6 +238,46 @@ follow_partials w atlas card id = rust
       }
   })
 
+-- Motion (src/motion.vlt): the frame clock. While something moves, a
+-- stream of frames (id_effect's timer sleeps between them, pulled one at a
+-- time on its runtime) ticks the state; when nothing moves it stops, and
+-- `ticking` lets the next motion start it again.
+use_frame_clock : Signal Atlas -> ()
+use_frame_clock atlas = rust
+  let mut ticking = use_signal(|| false);
+  use_effect(move || {
+      let moving = crate::state::in_motion(&atlas.read());
+      if moving && !*ticking.peek() {
+          ticking.set(true);
+          frame_clock(atlas, ticking);
+      }
+  })
+
+frame_clock : Signal Atlas -> Signal bool -> ()
+frame_clock atlas ticking = rust
+  let mut atlas = atlas;
+  let mut ticking = ticking;
+  static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+  let epoch = *EPOCH.get_or_init(std::time::Instant::now);
+  let period = std::time::Duration::from_millis(crate::motion::frame_ms());
+  let frames: Stream<f64, id_effect::Never, HNil> = Stream::unfold_effect((), move |()| {
+      id_effect::sleep(period).map(move |_| Some((epoch.elapsed().as_secs_f64() * 1000.0, ())))
+  });
+  spawn(async move {
+      let mut frames = frames;
+      while let Exit::Success(Some((chunk, rest))) = Runtime::global().run(frames.next_chunk()).await {
+          let now = chunk.into_vec().pop().unwrap_or_else(|| epoch.elapsed().as_secs_f64() * 1000.0);
+          let next = crate::state::framed(atlas.read().clone(), now);
+          let more = crate::state::in_motion(&next);
+          atlas.set(next);
+          if !more {
+              break;
+          }
+          frames = rest;
+      }
+      ticking.set(false);
+  })
+
 -- A hotspot that is the shell's to run: the clipboard, or a command.
 hot_effect : Wiring -> Signal Atlas -> &Atlas -> String -> ()
 hot_effect w atlas a hot = rust
@@ -661,7 +701,8 @@ pub app : Element
 app = rust
   let wiring: Wiring = use_context();
   let w0 = wiring.clone();
-  let mut atlas = use_signal(move || w0.initial.clone());
+  let mut atlas = use_signal(move || crate::state::moving_in(w0.initial.clone(), crate::cpu::window_renderer().is_some()));
+  use_frame_clock(atlas);
   let shared = wiring.shared.clone();
   let paint_shared = shared.clone();
   // On the GPU (`--gpu`) the canvas is a wgpu paint source registered with
@@ -896,8 +937,8 @@ app = rust
                   {marked_panel(wiring.clone(), atlas, &a)}
                   {empty_state(atlas, &a)}
                   {palette(wiring.clone(), atlas, &a)}
-                  if lenses_open { {lens_drawer(wiring.clone(), atlas, drafting, &a)} }
-                  if history_open { {history_drawer(wiring.clone(), atlas, scrub, asked, errs, &a)} }
+                  if crate::state::drawer_shows(&a, Drawer::Lenses) { {lens_drawer(wiring.clone(), atlas, drafting, &a)} }
+                  if crate::state::drawer_shows(&a, Drawer::History) { {history_drawer(wiring.clone(), atlas, scrub, asked, errs, &a)} }
               }
           }
           div { class: "status",
@@ -943,7 +984,7 @@ lens_drawer w atlas drafting a = rust
   let s_key = w.shared.clone();
   let (mute_c, faint_c, accent_c) = (mute(), faint(), accent());
   rsx! {
-      div { class: "drawer",
+      div { class: "drawer", style: "{crate::motion::slide_css(crate::state::drawer_now(a), Drawer::Lenses)}",
           div { class: "dhead",
               span { class: "grow", "Lenses and kinds" }
               span { class: "dbtns",
@@ -1041,7 +1082,7 @@ history_drawer w atlas scrub asked errs a = rust
   let (l_down, l_up) = (lanes.clone(), lanes.clone());
   let (w_move, w_up) = (w.clone(), w.clone());
   rsx! {
-      div { class: "hist",
+      div { class: "hist", style: "{crate::motion::slide_css(crate::state::drawer_now(a), Drawer::History)}",
           div { class: "hh",
               {ic(Icon::History, accent_c, 16.0)}
               b { "History" }

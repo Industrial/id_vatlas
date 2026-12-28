@@ -1,0 +1,550 @@
+-- Motion (docs/design/target-ui.md §4.2): drawers slide 160 ms ease-out
+-- without fading, the camera eases 220 ms, the minimap dot pulses once on a
+-- new event, and nothing moves in `--screenshot`.
+--
+-- Pure: the shell's frame clock calls `ticked` with the time (ms) and the
+-- values the transitions left (the camera, the drawer, the log's cursor);
+-- what is on screen between ticks is read at the last tick's time. A
+-- transition never starts motion itself: the tick sees that the target
+-- moved away from what is on screen and starts it from there, so every way
+-- the camera or a drawer changes (Back, fit, open in place, the minimap, a
+-- lens) moves the same way. Motion is off by default (tests, the headless
+-- screenshot); only the window turns it on.
+
+import crate::scene::{Mark, Shape}
+import crate::state::Drawer
+import crate::view::{Camera, resized}
+
+-- How long a drawer slides, the camera flies and the dot pulses (ms).
+pub drawer_ms : f64
+drawer_ms = 160.0
+
+pub camera_ms : f64
+camera_ms = 220.0
+
+pub pulse_ms : f64
+pulse_ms = 600.0
+
+-- The frame clock's period (ms).
+pub frame_ms : u64
+frame_ms = 16
+
+-- Ease-out (cubic): fast, then settling.
+pub ease_out : f64 -> f64
+ease_out t =
+  u = 1.0 - t.clamp 0.0 1.0
+  1.0 - u * u * u
+
+-- Ease in and out (cubic), for the camera.
+pub ease : f64 -> f64
+ease t =
+  s = t.clamp 0.0 1.0
+  | s < 0.5 = 4.0 * s * s * s
+  | _       =
+    u = -2.0 * s + 2.0
+    1.0 - u * u * u / 2.0
+
+-- How far through `duration` the time `now` is, from `start`: 0 to 1.
+pub progress : f64 -> f64 -> f64 -> f64
+progress start now duration =
+  | duration <= 0.0 = 1.0
+  | _               = ((now - start) / duration).clamp 0.0 1.0
+
+pub lerp : f64 -> f64 -> f64 -> f64
+lerp a b t = a + (b - a) * t
+
+-- A camera part way from one to another: the centre in a straight line, the
+-- zoom geometrically (each step scales by the same factor), the canvas size
+-- the target's.
+pub between : &Camera -> &Camera -> f64 -> Camera
+between from to t =
+  z0 = from.zoom.max 1e-6
+  z1 = to.zoom.max 1e-6
+  | t >= 1.0 = *to
+  | t <= 0.0 = Camera {
+    width = to.width,
+    height = to.height,
+    ...*from
+  }
+  | _ = Camera {
+    x = lerp from.x to.x t,
+    y = lerp from.y to.y t,
+    zoom = (lerp (z0.ln ()) (z1.ln ()) t).exp (),
+    ...*to
+  }
+
+-- The camera on its way to `to`, since `start`.
+@derive Debug Clone Copy PartialEq
+pub data Flight
+  pub from  Camera
+  pub to    Camera
+  pub start f64
+
+-- A drawer on its way from one openness to another (0 hidden, 1 open), since `start`.
+@derive Debug Clone Copy PartialEq
+pub data Slide
+  pub drawer Drawer
+  pub from   f64
+  pub to     f64
+  pub start  f64
+
+@derive Debug Clone Copy PartialEq Default
+pub data Motion
+  -- Whether anything moves (the window), or every value is shown as it is.
+  pub on     bool
+  -- The last tick's time (ms).
+  pub now    f64
+  -- The camera on screen while nothing flies, once a tick has seen one.
+  pub rest   (Option Camera)
+  pub flight (Option Flight)
+  -- The drawer on screen when the last tick ran, and its slide.
+  pub drawn  (Option Drawer)
+  pub slide  (Option Slide)
+  -- The log's cursor the last tick saw, and when the dot's pulse began.
+  pub events u64
+  pub pulse  (Option f64)
+
+-- Motion for the window.
+pub moving_on : Motion
+moving_on = Motion {
+  on = true,
+  ...Motion::default ()
+}
+
+-- Everything shown where it ends: no motion (the screenshot's guard).
+pub settled : Motion -> Motion
+settled _m = Motion::default ()
+
+-- The camera stopped where it is on screen (a press, a drag, a resize: the
+-- person moves it directly, so it never trails behind).
+pub stopped_at : Motion -> Camera -> Motion
+stopped_at m c =
+  | m.on = Motion {
+    rest = Some c,
+    flight = None,
+    ...m
+  }
+  | _ = m
+
+-- The motion carried through a resize of the canvas, from target `was` to
+-- target `to`: a flight keeps flying and a camera at rest stays where it
+-- is on screen, each resized the same way (centre and zoom kept); what was
+-- at the old target is at the new one (a following camera's refit is
+-- direct). The window's painter resizes its copy of the state on every
+-- paint, so a resize must never stop what is moving.
+pub carried : Motion -> &Camera -> &Camera -> Motion
+carried m was to =
+  | !m.on = m
+  | _ = Motion {
+    rest = m.rest.map (\r -> through (&r) was to),
+    flight = m.flight.map (\f -> Flight {
+      from = through (&f.from) was to,
+      to = through (&f.to) was to,
+      start = f.start,
+    }),
+    ...m
+  }
+
+through : &Camera -> &Camera -> &Camera -> Camera
+through c was to =
+  | *c == *was = *to
+  | _          = resized (*c) to.width to.height
+
+flight_at : &Flight -> f64 -> Camera
+flight_at f now = between (&f.from) (&f.to) (ease $ progress f.start now camera_ms)
+
+-- The camera on screen, given where the transitions put it.
+pub camera_shown : &Motion -> &Camera -> Camera
+camera_shown m target =
+  | !m.on = *target
+  | m.flight is Some f = flight_at (&f) m.now
+  | m.rest is Some r && r.width == target.width && r.height == target.height = r
+  | _ = *target
+
+slide_at : &Slide -> f64 -> f64
+slide_at s now = lerp s.from s.to (ease_out $ progress s.start now drawer_ms)
+
+-- How open drawer `d` is on screen now (0 to 1), as the motion has it.
+openness : &Motion -> Drawer -> f64
+openness m d =
+  | m.slide is Some s && s.drawer == d = slide_at (&s) m.now
+  | m.drawn == Some d = 1.0
+  | _ = 0.0
+
+-- The drawer on screen and how open it is (0 hidden, 1 open), given the one
+-- the transitions left open.
+pub drawer_shown : &Motion -> Option Drawer -> Option (Drawer, f64)
+drawer_shown m drawer =
+  | !m.on = drawer.map (\d -> (d, 1.0))
+  | m.slide is Some s = Some ((s.drawer, slide_at (&s) m.now))
+  | m.drawn != drawer = m.drawn.map (\d -> (d, 1.0))
+  | _ = drawer.map (\d -> (d, 1.0))
+
+-- The minimap dot's pulse, 0 (begun) to 1 (over), while it runs.
+pub pulse_shown : &Motion -> Option f64
+pulse_shown m = (m.pulse.filter (\_s -> m.on)).map (\s -> progress s m.now pulse_ms)
+
+-- How far a drawer `open` (0 to 1) sits off its edge, in pixels: the lens
+-- drawer slides from the left, History from the bottom; hidden, its shadow
+-- is off the canvas too.
+pub drawer_offset : Drawer -> f64 -> f64
+drawer_offset d open =
+  size =
+    | d == Drawer::Lenses = crate::theme::drawer_w ()
+    | _                   = crate::theme::history_h ()
+  0.0 - (size + 64.0) * (1.0 - open.clamp 0.0 1.0)
+
+-- A drawer's inline style while it slides, given the drawer on screen and
+-- how open it is (spec §4.2: no fade, only its edge offset); nothing once
+-- it is open, so a still frame is the CSS's own.
+pub slide_css : Option (Drawer, f64) -> Drawer -> String
+slide_css shown d =
+  open = (shown.filter (\v -> v.0 == d)).map (\v -> v.1)
+  off = drawer_offset d (open.unwrap_or 1.0)
+  | off > -0.5          = String::new ()
+  | d == Drawer::Lenses = "left: {off.round ()}px;"
+  | _                   = "bottom: {off.round ()}px;"
+
+-- The minimap's amber dots (inside `frame`), with a ring growing and fading
+-- from each while the pulse runs (`pulse` 0 to 1).
+pub pulsed : Vec Mark -> Option (f64, f64, f64, f64, f64, f64, f64) -> Option f64 -> Vec Mark
+pulsed ms frame pulse =
+  | frame is Some f && pulse is Some p =
+    rings = ((ms.iter ()).filter_map (\m -> pulse_ring m f p)).collect () : Vec Mark
+    mut out = ms
+    out.extend rings
+    out
+  | _ = ms
+
+pulse_ring : &Mark -> (f64, f64, f64, f64, f64, f64, f64) -> f64 -> Option Mark
+pulse_ring m f p =
+  amber = crate::theme::amber ()
+  fade = (((1.0 - p) * 200.0).round () as u32).min 255
+  | m is Mark::Figure shape x y r fill _s _w && *shape == Shape::Disc && *fill == amber && *r <= 3.0 && *x >= f.0 && *x <= f.0 + f.2 && *y >= f.1 && *y <= f.1 + f.3 = Some (Mark::Figure Shape::Disc (*x) (*y) (3.0 + 9.0 * p) 0x00000000 (crate::theme::alpha amber fade) 1.5)
+  | _ = None
+
+-- Whether the frame clock has to keep running: something moves, or a tick
+-- has yet to see what the transitions left.
+pub moving : &Motion -> &Camera -> Option Drawer -> u64 -> bool
+moving m target drawer cursor = m.on && (m.flight.is_some () || m.slide.is_some () || m.pulse.is_some () || m.rest != Some (*target) || m.drawn != drawer || m.events != cursor)
+
+-- One frame at `now`: start what the transitions asked for (from what is on
+-- screen), drop what has ended.
+pub ticked : Motion -> &Camera -> Option Drawer -> u64 -> f64 -> Motion
+ticked m target drawer cursor now =
+  | !m.on = m
+  | _ =
+    on_screen = camera_shown (&m) target
+    flight =
+      | m.rest.is_none () = None
+      | m.flight is Some f && f.to == *target = Some f
+      | on_screen != *target = Some Flight {
+        from = on_screen,
+        to = *target,
+        start = now,
+      }
+      | _ = None
+    flying = flight.filter (\f -> progress f.start now camera_ms < 1.0)
+    -- Opening slides the new drawer in; closing slides the old one out.
+    towards =
+      | drawer.is_some () = 1.0
+      | _                 = 0.0
+    slide =
+      | m.drawn == drawer = m.slide
+      | _ = (drawer.or m.drawn).map (\d -> Slide {
+        drawer = d,
+        from = openness (&m) d,
+        to = towards,
+        start = now,
+      })
+    sliding = slide.filter (\s -> progress s.start now drawer_ms < 1.0)
+    pulse =
+      | cursor > m.events && m.events > 0 = Some now
+      | _ = m.pulse.filter (\s -> progress (*s) now pulse_ms < 1.0)
+    rest =
+      | flying.is_some () = m.rest
+      | _ = Some (*target)
+    Motion {
+      on = true,
+      now,
+      rest,
+      flight = flying,
+      drawn = drawer,
+      slide = sliding,
+      events = cursor,
+      pulse,
+    }
+
+@cfg test
+cam : f64 -> f64 -> f64 -> Camera
+cam x y zoom = Camera {
+  x,
+  y,
+  zoom,
+  width = 800.0,
+  height = 600.0,
+}
+
+@cfg test
+near : f64 -> f64 -> bool
+near a b = (a - b).abs () < 1e-9
+
+test "the easings are pure, start at 0, end at 1 and only go forward"
+  assert! \-> near (ease_out 0.0) 0.0 && near (ease_out 1.0) 1.0
+  assert! \-> near (ease 0.0) 0.0 && near (ease 1.0) 1.0 && near (ease 0.5) 0.5
+  assert! \-> near (ease_out (-1.0)) 0.0 && near (ease 7.0) 1.0
+  assert! \-> ease_out 0.3 == ease_out 0.3
+  assert! \-> ease_out 0.25 > 0.25
+  assert! \-> (1..=20).all (\i -> ease_out ((i as f64) / 20.0) >= ease_out (((i - 1) as f64) / 20.0) && ease ((i as f64) / 20.0) >= ease (((i - 1) as f64) / 20.0))
+  assert! \-> near (progress 100.0 180.0 160.0) 0.5 && near (progress 100.0 9000.0 160.0) 1.0 && near (progress 100.0 0.0 160.0) 0.0
+
+test "a camera between two keeps its ends and zooms geometrically"
+  a = cam 0.0 0.0 0.5
+  b = cam 100.0 (-50.0) 2.0
+  assert_eq! \-> between (&a) (&b) 0.0 \-> a
+  assert_eq! \-> between (&a) (&b) 1.0 \-> b
+  m = between (&a) (&b) 0.5
+  assert! \-> near m.x 50.0 && near m.y (-25.0) && near m.zoom 1.0
+
+test "off (tests, the screenshot), everything is where the transitions put it"
+  m = Motion::default ()
+  b = cam 100.0 0.0 2.0
+  assert_eq! \-> camera_shown (&m) (&b) \-> b
+  assert_eq! \-> drawer_shown (&m) (Some Drawer::Lenses) \-> Some ((Drawer::Lenses, 1.0))
+  assert! \-> !(moving (&m) (&b) (Some Drawer::Lenses) 9)
+  t = ticked m (&b) (Some Drawer::History) 10 500.0
+  assert_eq! \-> t \-> m
+  assert_eq! \-> pulse_shown (&t) \-> None
+  assert_eq! \-> settled (ticked moving_on (&b) None 3 0.0) \-> Motion::default ()
+
+test "the camera eases 220 ms from where it is on screen to where it goes"
+  a = cam 0.0 0.0 1.0
+  b = cam 200.0 0.0 1.0
+  m0 = ticked moving_on (&a) None 0 0.0
+  assert_eq! \-> camera_shown (&m0) (&a) \-> a
+  assert! \-> !(moving (&m0) (&a) None 0)
+  -- A transition moved it: until the next tick the screen still shows a.
+  assert_eq! \-> camera_shown (&m0) (&b) \-> a
+  assert! \-> moving (&m0) (&b) None 0
+  m1 = ticked m0 (&b) None 0 1000.0
+  assert_eq! \-> camera_shown (&m1) (&b) \-> a
+  m2 = ticked m1 (&b) None 0 1110.0
+  assert! \-> near (camera_shown (&m2) (&b)).x 100.0
+  m3 = ticked m2 (&b) None 0 1220.0
+  assert_eq! \-> camera_shown (&m3) (&b) \-> b
+  assert! \-> !(moving (&m3) (&b) None 0)
+  -- A new target mid-flight starts from where the camera is.
+  c = cam 0.0 300.0 1.0
+  r = ticked (ticked m2 (&c) None 0 1110.0) (&c) None 0 1220.0
+  shown = camera_shown (&r) (&c)
+  assert! \-> shown.x < 100.0 && shown.y > 0.0 && shown.y < 300.0
+
+test "a camera stopped by the person stays where it is"
+  a = cam 0.0 0.0 1.0
+  b = cam 200.0 0.0 1.0
+  m = ticked (ticked moving_on (&a) None 0 0.0) (&b) None 0 10.0
+  mid = camera_shown (&(ticked m (&b) None 0 120.0)) (&b)
+  s = stopped_at (ticked m (&b) None 0 120.0) mid
+  assert_eq! \-> camera_shown (&s) (&mid) \-> mid
+  assert! \-> !(moving (&s) (&mid) None 0)
+
+test "a drawer slides in and out 160 ms ease-out, never fading"
+  m0 = ticked moving_on (&cam 0.0 0.0 1.0) None 0 0.0
+  c = cam 0.0 0.0 1.0
+  assert_eq! \-> drawer_shown (&m0) (Some Drawer::Lenses) \-> None
+  m1 = ticked m0 (&c) (Some Drawer::Lenses) 0 100.0
+  assert_eq! \-> drawer_shown (&m1) (Some Drawer::Lenses) \-> Some ((Drawer::Lenses, 0.0))
+  m2 = ticked m1 (&c) (Some Drawer::Lenses) 0 180.0
+  half = ((drawer_shown (&m2) (Some Drawer::Lenses)).map (\v -> v.1)).unwrap_or 0.0
+  assert! \-> half > 0.8 && half < 1.0
+  m3 = ticked m2 (&c) (Some Drawer::Lenses) 0 260.0
+  assert_eq! \-> drawer_shown (&m3) (Some Drawer::Lenses) \-> Some ((Drawer::Lenses, 1.0))
+  assert! \-> !(moving (&m3) (&c) (Some Drawer::Lenses) 0)
+  -- Closed: it stays on screen while it slides out.
+  assert_eq! \-> drawer_shown (&m3) None \-> Some ((Drawer::Lenses, 1.0))
+  m4 = ticked m3 (&c) None 0 300.0
+  m5 = ticked m4 (&c) None 0 380.0
+  out = ((drawer_shown (&m5) None).map (\v -> v.1)).unwrap_or 1.0
+  assert! \-> out > 0.0 && out < 0.2
+  m6 = ticked m5 (&c) None 0 460.0
+  assert_eq! \-> drawer_shown (&m6) None \-> None
+  assert! \-> !(moving (&m6) (&c) None 0)
+
+test "a new event pulses the minimap dot once"
+  c = cam 0.0 0.0 1.0
+  m0 = ticked moving_on (&c) None 40 0.0
+  assert_eq! \-> pulse_shown (&m0) \-> None
+  m1 = ticked m0 (&c) None 41 100.0
+  assert_eq! \-> pulse_shown (&m1) \-> Some 0.0
+  m2 = ticked m1 (&c) None 41 400.0
+  assert! \-> (pulse_shown (&m2)).is_some_and (\p -> p > 0.4 && p < 0.6)
+  m3 = ticked m2 (&c) None 41 700.0
+  assert_eq! \-> pulse_shown (&m3) \-> None
+  assert! \-> !(moving (&m3) (&c) None 41)
+  -- The first events seen (a window opening on its history) do not pulse.
+  assert_eq! \-> pulse_shown (&(ticked (ticked moving_on (&c) None 0 0.0) (&c) None 500 16.0)) \-> None
+
+test "an open drawer sits at its edge, a hidden one fully off it, shadow and all"
+  assert! \-> near (drawer_offset Drawer::Lenses 1.0) 0.0
+  assert! \-> near (drawer_offset Drawer::History 1.0) 0.0
+  assert! \-> drawer_offset Drawer::Lenses 0.0 <= 0.0 - crate::theme::drawer_w () - 40.0
+  assert! \-> drawer_offset Drawer::History 0.0 <= 0.0 - crate::theme::history_h () - 40.0
+  assert! \-> near (drawer_offset Drawer::Lenses 0.5) (drawer_offset Drawer::Lenses 0.0 / 2.0)
+
+-- The state's motion (src/state.vlt), as the window drives it.
+
+@cfg test
+demo_state : crate::state::Atlas
+demo_state = crate::state::received (crate::state::atlas (crate::demo::t0 ()) (crate::demo::now ()) 900.0 600.0) (crate::demo::history ())
+
+@cfg test
+rings : &crate::state::Atlas -> usize
+rings a = ((crate::state::marks_of a).iter ().filter (\m -> is_ring m)).count ()
+
+@cfg test
+is_ring : &Mark -> bool
+is_ring m =
+  | m is Mark::Figure _s _x _y r fill _k _w && *fill == 0x00000000 && *r > 3.0 = true
+  | _ = false
+
+test "in the window the camera flies 220 ms to a session opened in place"
+  a = crate::state::framed (crate::state::animated (demo_state ())) 0.0
+  before = crate::state::camera_now (&a)
+  o = crate::state::toggled_open a ("agent:s2".to_string ())
+  assert! \-> o.camera != before
+  assert_eq! \-> crate::state::camera_now (&o) \-> before
+  assert! \-> crate::state::in_motion (&o)
+  f1 = crate::state::framed o 1000.0
+  assert_eq! \-> crate::state::camera_now (&f1) \-> before
+  f2 = crate::state::framed f1 1110.0
+  mid = crate::state::camera_now (&f2)
+  assert! \-> mid != before && mid != f2.camera
+  f3 = crate::state::framed f2 1220.0
+  assert_eq! \-> crate::state::camera_now (&f3) \-> f3.camera
+  assert! \-> !(crate::state::in_motion (&f3))
+
+test "a press mid-flight stops the camera where it is on screen"
+  a = crate::state::framed (crate::state::animated (demo_state ())) 0.0
+  f = crate::state::framed (crate::state::framed (crate::state::toggled_open a ("agent:s2".to_string ())) 10.0) 120.0
+  mid = crate::state::camera_now (&f)
+  p = crate::state::pressed f 5.0 5.0
+  assert_eq! \-> p.camera \-> mid
+  assert_eq! \-> crate::state::camera_now (&p) \-> mid
+  d = crate::state::dragged p 45.0 5.0
+  assert_eq! \-> crate::state::camera_now (&d) \-> d.camera
+
+test "in the window a drawer slides in, and out again before it goes"
+  a = crate::state::framed (crate::state::animated (demo_state ())) 0.0
+  o = crate::state::toggled_drawer a Drawer::History
+  assert_eq! \-> crate::state::drawer_now (&o) \-> None
+  s = crate::state::framed (crate::state::framed o 0.0) 80.0
+  assert! \-> (crate::state::drawer_now (&s)).is_some_and (\v -> v.0 == Drawer::History && v.1 > 0.5 && v.1 < 1.0)
+  done = crate::state::framed s 160.0
+  assert_eq! \-> crate::state::drawer_now (&done) \-> Some ((Drawer::History, 1.0))
+  closing = crate::state::framed (crate::state::toggled_drawer done Drawer::History) 170.0
+  assert! \-> (crate::state::drawer_now (&closing)).is_some ()
+  assert_eq! \-> crate::state::drawer_now (&(crate::state::framed closing 330.0)) \-> None
+
+test "a new event pulses the minimap dot once"
+  a = crate::state::framed (crate::state::animated (demo_state ())) 0.0
+  assert_eq! \-> rings (&a) \-> 0
+  more = crate::demo::numbered ([(crate::demo::now () + 1, crate::demo::n "task:y" crate::model::Kind::Task "y" (&[]) 0)].to_vec ()) 999
+  b = crate::state::framed (crate::state::framed (crate::state::received a more) 100.0) 300.0
+  assert! \-> rings (&b) >= 1
+  assert_eq! \-> rings (&(crate::state::framed b 700.0)) \-> 0
+
+test "no motion in a screenshot: the state shows where everything ends"
+  a = demo_state ()
+  o = crate::state::toggled_drawer (crate::state::toggled_open (a.clone ()) ("agent:s2".to_string ())) Drawer::Lenses
+  assert_eq! \-> crate::state::camera_now (&o) \-> o.camera
+  assert_eq! \-> crate::state::drawer_now (&o) \-> Some ((Drawer::Lenses, 1.0))
+  assert! \-> !(crate::state::in_motion (&o))
+  assert_eq! \-> crate::state::framed (o.clone ()) 50.0 \-> o
+  -- An crate::state::animated state mid-flight, made still, shows the end.
+  w = crate::state::toggled_drawer (crate::state::toggled_open (crate::state::framed (crate::state::animated a) 0.0) ("agent:s2".to_string ())) Drawer::Lenses
+  s = crate::state::still w
+  assert_eq! \-> crate::state::camera_now (&s) \-> s.camera
+  assert_eq! \-> crate::state::drawer_now (&s) \-> Some ((Drawer::Lenses, 1.0))
+  assert_eq! \-> crate::state::marks_of (&s) \-> crate::state::marks_of (&o)
+
+-- A state flying 110 ms into its 220 ms flight to session s2, at the
+-- state's own size (900x600).
+@cfg test
+mid_flight : crate::state::Atlas
+mid_flight =
+  a = crate::state::framed (crate::state::animated (demo_state ())) 0.0
+  o = crate::state::toggled_open a ("agent:s2".to_string ())
+  crate::state::framed (crate::state::framed o 1000.0) 1110.0
+
+test "the painter's canvas size never stops a flight: a resize carries it"
+  f = mid_flight ()
+  -- The window's painter resizes its copy of the state on every paint.
+  p = crate::state::sized (f.clone ()) 1384.0 818.0
+  shown = crate::state::camera_now (&p)
+  assert! \-> crate::state::in_motion (&p)
+  assert! \-> shown.width == 1384.0 && shown.height == 818.0
+  assert! \-> shown != p.camera
+  assert! \-> crate::state::marks_of (&p) != crate::state::marks_of (&(crate::state::still (p.clone ())))
+  -- It goes on and lands at the resized target.
+  h = crate::state::camera_now (&(crate::state::framed (p.clone ()) 1165.0))
+  assert! \-> h != shown && h != p.camera
+  assert_eq! \-> crate::state::camera_now (&(crate::state::framed p 1220.0)) \-> (crate::state::sized f 1384.0 818.0).camera
+
+test "a resize before the tick keeps the camera where it is on screen"
+  a = crate::state::framed (crate::state::animated (demo_state ())) 0.0
+  before = crate::state::camera_now (&a)
+  o = crate::state::toggled_open a ("agent:s2".to_string ())
+  p = crate::state::sized o 1384.0 818.0
+  c = crate::state::camera_now (&p)
+  assert! \-> c.x == before.x && c.y == before.y && c.zoom == before.zoom && c.width == 1384.0
+  -- The next tick starts the flight from there.
+  m = crate::state::camera_now (&(crate::state::framed (crate::state::framed (p.clone ()) 10.0) 120.0))
+  assert! \-> m != c && m != p.camera
+
+test "the first press after a resize, mid-flight, stops where the camera is, not at its target"
+  f = mid_flight ()
+  s = crate::state::sized f 1384.0 818.0
+  mid = crate::state::camera_now (&s)
+  assert! \-> mid != s.camera
+  p = crate::state::pressed s 5.0 5.0
+  assert_eq! \-> p.camera \-> mid
+  assert! \-> !(crate::state::in_motion (&p))
+
+test "a resize with nothing moving is direct"
+  a = crate::state::framed (crate::state::animated (demo_state ())) 0.0
+  p = crate::state::sized a 1384.0 818.0
+  assert_eq! \-> crate::state::camera_now (&p) \-> p.camera
+  assert! \-> !(crate::state::in_motion (&p))
+  -- Off (tests, the screenshot), a resize leaves the motion alone.
+  m = Motion::default ()
+  assert_eq! \-> carried m (&cam 0.0 0.0 1.0) (&cam 5.0 5.0 2.0) \-> m
+
+test "a sliding drawer's style is only its edge offset, and nothing once open"
+  assert_eq! \-> slide_css None Drawer::Lenses \-> String::new ()
+  assert_eq! \-> slide_css (Some ((Drawer::Lenses, 1.0))) Drawer::Lenses \-> String::new ()
+  assert_eq! \-> slide_css (Some ((Drawer::History, 0.5))) Drawer::Lenses \-> String::new ()
+  l = slide_css (Some ((Drawer::Lenses, 0.5))) Drawer::Lenses
+  lo = (drawer_offset Drawer::Lenses 0.5).round ()
+  lw = "left: {lo}px;"
+  assert_eq! \-> l \-> lw
+  assert! \-> l.starts_with "left: -"
+  h = slide_css (Some ((Drawer::History, 0.0))) Drawer::History
+  ho = (drawer_offset Drawer::History 0.0).round ()
+  hw = "bottom: {ho}px;"
+  assert_eq! \-> h \-> hw
+  assert! \-> !(h.contains "opacity")
+
+test "the window's state moves and mounts a drawer only while it is on screen; a headless one is still"
+  w = crate::state::moving_in (demo_state ()) true
+  h = crate::state::moving_in (crate::state::framed (crate::state::animated (demo_state ())) 0.0) false
+  assert! \-> w.motion.on && !h.motion.on
+  o = crate::state::toggled_drawer (crate::state::framed w 0.0) Drawer::History
+  -- Opened by a click: on screen from the clock's first tick, sliding in.
+  assert! \-> !(crate::state::drawer_shows (&o) Drawer::History)
+  t = crate::state::framed o 16.0
+  assert! \-> crate::state::drawer_shows (&t) Drawer::History && !(crate::state::drawer_shows (&t) Drawer::Lenses)
+  assert! \-> (slide_css (crate::state::drawer_now (&t)) Drawer::History).starts_with "bottom: -"
+  -- Headless, a toggled drawer is there at once, at its edge.
+  s = crate::state::toggled_drawer h Drawer::History
+  assert! \-> crate::state::drawer_shows (&s) Drawer::History
+  assert_eq! \-> slide_css (crate::state::drawer_now (&s)) Drawer::History \-> String::new ()
