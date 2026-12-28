@@ -157,7 +157,17 @@ drawer_shown m drawer =
 
 -- The minimap dot's pulse, 0 (begun) to 1 (over), while it runs.
 pub pulse_shown : &Motion -> Option f64
-pulse_shown m =(m.pulse.filter (\_s -> m.on)).map (\s -> progress s m.now pulse_ms)
+pulse_shown m = (m.pulse.filter (\_s -> m.on)).map (\s -> progress s m.now pulse_ms)
+
+-- How far a drawer `open` (0 to 1) sits off its edge, in pixels: the lens
+-- drawer slides from the left, History from the bottom; hidden, its shadow
+-- is off the canvas too.
+pub drawer_offset : Drawer -> f64 -> f64
+drawer_offset d open =
+  size =
+    | d == Drawer::Lenses = crate::theme::drawer_w ()
+    | _                   = crate::theme::history_h ()
+  0.0 - (size + 64.0) * (1.0 - open.clamp 0.0 1.0)
 
 -- Whether the frame clock has to keep running: something moves, or a tick
 -- has yet to see what the transitions left.
@@ -181,21 +191,18 @@ ticked m target drawer cursor now =
       }
       | _ = None
     flying = flight.filter (\f -> progress f.start now camera_ms < 1.0)
+    -- Opening slides the new drawer in; closing slides the old one out.
+    towards =
+      | drawer.is_some () = 1.0
+      | _                 = 0.0
     slide =
       | m.drawn == drawer = m.slide
-      | drawer is Some d = Some Slide {
+      | _ = (drawer.or m.drawn).map (\d -> Slide {
         drawer = d,
         from = openness (&m) d,
-        to = 1.0,
+        to = towards,
         start = now,
-      }
-      | m.drawn is Some d = Some Slide {
-        drawer = d,
-        from = openness (&m) d,
-        to = 0.0,
-        start = now,
-      }
-      | _ = None
+      })
     sliding = slide.filter (\s -> progress s.start now drawer_ms < 1.0)
     pulse =
       | cursor > m.events && m.events > 0 = Some now
@@ -322,3 +329,10 @@ test "a new event pulses the minimap dot once"
   assert! \-> !(moving (&m3) (&c) None 41)
   -- The first events seen (a window opening on its history) do not pulse.
   assert_eq! \-> pulse_shown (&(ticked (ticked moving_on (&c) None 0 0.0) (&c) None 500 16.0)) \-> None
+
+test "an open drawer sits at its edge, a hidden one fully off it, shadow and all"
+  assert! \-> near (drawer_offset Drawer::Lenses 1.0) 0.0
+  assert! \-> near (drawer_offset Drawer::History 1.0) 0.0
+  assert! \-> drawer_offset Drawer::Lenses 0.0 <= 0.0 - crate::theme::drawer_w () - 40.0
+  assert! \-> drawer_offset Drawer::History 0.0 <= 0.0 - crate::theme::history_h () - 40.0
+  assert! \-> near (drawer_offset Drawer::Lenses 0.5) (drawer_offset Drawer::Lenses 0.0 / 2.0)
