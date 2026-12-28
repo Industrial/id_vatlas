@@ -54,10 +54,10 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust, and the entry point |
 | `spec/model.vlt` | The interaction model, as id_vbdd's `Model`: every handler, event, timer, animation and CLI option, each with a stable id, its source, states (and keyframes); the denominator of e2e coverage |
 | `spec/lint.vlt` | Its lint (a test): every way into the app in `src/*.vlt` must be in the model, and every entry must still exist |
-| `spec/driver.vlt` | The vatlas Driver (id_vbdd's `Driver`): `vatlas --test-driver` over its JSON lines, on a fixture (the demos; a throwaway vpilot daemon whose claude is a stand-in, as source by socket or by Graph service; none); headless, or `--window` on an Xvfb of its own |
+| `spec/driver.vlt` | The vatlas Driver (id_vbdd's `Driver`): `vatlas --test-driver` over its JSON lines, on a fixture (the demos; a throwaway vpilot daemon whose claude and vagent are stand-ins, as source by socket or by Graph service (`graph-noblobs`: one that cannot keep long texts); none); headless, or `--window` on an Xvfb of its own |
 | `spec/steps.vlt`, `spec/suite.vlt` | Step helpers; the suite (model, one line per area, every change) and its judgement |
 | `spec/features/AREA.vlt` | The scenarios, one file per area (canvas, cards, composer, permissions, session-acts, lenses, history, fleet, keyboard, animations, cli) |
-| `spec/play/`, `spec/standin/claude` | The stand-in claude (id_vpilot's, A4's) and the scripts it plays for the vpilot fixtures |
+| `spec/play/`, `spec/standin/` | The stand-in claude (id_vpilot's, A4's) and the scripts it plays for the vpilot fixtures (permission, idle, cards: a turn with every kind of tool, dialog: held at the trust dialog); the stand-in vagent, a microVM that stays up |
 | `changes/NNNN-slug.vlt` | Change files: the scenarios a change adds run expected-fail until it is `implemented` |
 | `tests/spec.rs`, `tests/vbdd.rs` | The spec's own tests (lint, driver, suite); the scenario runner (`devenv shell -- bdd`) |
 | `spec/ids.md` | The element ids scenarios select, and the model entries each drives |

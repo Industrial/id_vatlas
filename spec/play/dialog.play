@@ -1,0 +1,6 @@
+# A session held at Claude Code's workspace-trust dialog: vpilot's policy
+# presses Down to move the cursor to "Yes", but this screen never redraws, so
+# the session stays `dialog:trust` until it is stopped.
+draw  Claude stand-in|────────────────| Do you trust the files in this folder?||   ❯ 1. No, exit|     2. Yes, I trust this folder|| Enter to confirm · Esc to exit
+expect /exit
+exit 0

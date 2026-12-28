@@ -69,18 +69,20 @@ pub data Setup
 pub setup_of : &str -> Result Setup String
 setup_of name =
   (base, play) = (name.split_once ':').unwrap_or ((name, ""))
-  | !play.is_empty () && base != "vpilot" && base != "graph" = Err "fixture {name}: only vpilot and graph take a play"
+  | !play.is_empty () && base != "vpilot" && base != "graph" && base != "graph-noblobs" = Err "fixture {name}: only vpilot and graph take a play"
   | base == "default" || base == "evening" = Ok $ demo_setup "evening"
   | base == "fleet" || base == "target"    = Ok $ demo_setup base
   | base == "vpilot"                       = daemon_setup play false
-  | base == "graph"                        = daemon_setup play true
+  -- graph-noblobs: the same, but its daemon cannot keep long texts (its
+  -- blobs directory is a file, `prepared`): the graph names blobs not there.
+  | base == "graph" || base == "graph-noblobs" = daemon_setup play true
   | base == "none"                         = Ok $ Setup {
     source = Vec::new (),
     play = None,
     graph = false,
     vatlas = false,
   }
-  | _                                      = Err "no fixture {name} (evening, fleet, target, vpilot[:PLAY], graph[:PLAY], none)"
+  | _                                      = Err "no fixture {name} (evening, fleet, target, vpilot[:PLAY], graph[:PLAY], graph-noblobs[:PLAY], none)"
 
 demo_setup : &str -> Setup
 demo_setup d = Setup {
@@ -115,6 +117,8 @@ play_of name = rust
   match name {
       "idle" => Some(play!("idle")),
       "permission" => Some(play!("permission")),
+      "cards" => Some(play!("cards")),
+      "dialog" => Some(play!("dialog")),
       _ => None,
   }
 
@@ -127,6 +131,12 @@ standin shell = rust
   let text = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/spec/standin/claude"));
   let body = text.split_once('\n').map(|(_, rest)| rest).unwrap_or("");
   format!("#!{shell}\n{body}")
+
+-- The stand-in vagent (spec/standin/vagent): a microVM that stays up at
+-- the input box until hung up, so a VM session's slot is busy while it lives.
+pub standin_vagent : String
+standin_vagent = rust
+  include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/spec/standin/vagent")).to_string()
 
 -- The bash on PATH (the stand-in reads keys one at a time), else /bin/sh.
 pub shell_on_path : String
@@ -246,6 +256,9 @@ vatlas_args s root graph window =
       "ws://{graph}/rpc/ws",
       "--graph-token".to_string (),
       "{root}run/graph.token",
+      -- The daemon's socket beside its graph: commands and partial text.
+      "--vpilot".to_string (),
+      "{root}run/api.sock",
     ].to_vec ())
   | s.play.is_some () = args.extend (["--vpilot".to_string (), "{root}run/api.sock"].to_vec ())
   args
@@ -271,12 +284,19 @@ free_port : Result u16 String
 free_port = rust
   std::net::TcpListener::bind("127.0.0.1:0").and_then(|s| s.local_addr()).map(|a| a.port()).map_err(|e| format!("a free TCP port: {e}"))
 
--- A free X display number: no socket, no lock.
+-- A free X display number: no socket, no lock, and not one this process
+-- handed out in the last half minute (scenarios start side by side, before
+-- their Xvfb has made its lock).
 free_display : Result u32 String
 free_display = rust
-  (90..200)
-      .find(|n| !std::path::Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() && !std::path::Path::new(&format!("/tmp/.X{n}-lock")).exists())
-      .ok_or_else(|| "no free X display between :90 and :199".to_string())
+  static TAKEN: std::sync::Mutex<std::collections::BTreeMap<u32, std::time::Instant>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+  let mut taken = TAKEN.lock().map_err(|_| "the displays' lock".to_string())?;
+  taken.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(30));
+  let n = (90..200)
+      .find(|n| !taken.contains_key(n) && !std::path::Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() && !std::path::Path::new(&format!("/tmp/.X{n}-lock")).exists())
+      .ok_or_else(|| "no free X display between :90 and :199".to_string())?;
+  taken.insert(n, std::time::Instant::now());
+  Ok(n)
 
 -- The scratch root made (directories, the stand-in, the play), and what the
 -- fixture needs before vatlas started: Xvfb, the daemon.
@@ -326,12 +346,18 @@ prepared p fixture mode = rust
       let path = root.join("bin/claude");
       std::fs::write(&path, standin(&shell_on_path())).map_err(|e| format!("{}: {e}", path.display()))?;
       std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{}: {e}", path.display()))?;
+      let vagent = root.join("bin/vagent");
+      std::fs::write(&vagent, standin_vagent()).map_err(|e| format!("{}: {e}", vagent.display()))?;
+      std::fs::set_permissions(&vagent, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{}: {e}", vagent.display()))?;
       std::fs::write(root.join("play/script"), play).map_err(|e| format!("the script: {e}"))?;
       std::fs::write(root.join("play/log"), "").map_err(|e| format!("the play log: {e}"))?;
+      if fixture.starts_with("graph-noblobs") {
+          std::fs::write(root.join("state/blobs"), "not a directory\n").map_err(|e| format!("state/blobs: {e}"))?;
+      }
       let graph = format!("127.0.0.1:{}", free_port()?);
       let args: Vec<String> = [
           "daemon", "--socket", &at("run/api.sock"), "--hook-socket", &at("run/hook.sock"),
-          "--claude", &at("bin/claude"), "--vagent", "/nonexistent/vagent",
+          "--claude", &at("bin/claude"), "--vagent", &at("bin/vagent"),
           "--state-dir", &at("state"), "--runtime-dir", &at("run"), "--facts", &at("state/facts.jsonl"),
           "--graph", &at("state/graph"), "--graph-listen", &graph, "--graph-token", &at("run/graph.token"),
           "--host", "bdd", "--mesh-listen", "off",
@@ -492,8 +518,23 @@ session_prompted p = rust
 -- The state the play leaves its session in.
 settled_state : &Atlas -> String
 settled_state p = rust
-  match p.lab.lock().ok().and_then(|l| l.setup.play.clone()).as_deref() {
+  settled_of(p.lab.lock().ok().and_then(|l| l.setup.play.clone()).as_deref())
+
+-- The state a play leaves its session in, by the play's name.
+pub settled_of : Option &str -> String
+settled_of play = rust
+  match play {
       Some("permission") => "awaiting-permission".to_string(),
+      Some("dialog") => "dialog:trust".to_string(),
+      _ => "idle".to_string(),
+  }
+
+-- The state the play's session starts in (before the fixture prompts it):
+-- at its input box, or held at the dialog the dialog play draws.
+started_state : &Atlas -> String
+started_state p = rust
+  match p.lab.lock().ok().and_then(|l| l.setup.play.clone()).as_deref() {
+      Some("dialog") => "dialog:trust".to_string(),
       _ => "idle".to_string(),
   }
 
@@ -671,7 +712,7 @@ phase_ran p ph =
   | ph is Phase::Prepare name mode = prepared p name (*mode)
   | ph is Phase::HelpersUp         = helpers_ready p
   | ph is Phase::StartSession      = session_started p
-  | ph is Phase::SessionIdle       = session_in p "idle"
+  | ph is Phase::SessionIdle       = session_in p (&started_state p)
   | ph is Phase::Prompt            = session_prompted p
   | ph is Phase::SessionSettled    = session_in p (&settled_state p)
   | ph is Phase::Launch mode       = launched p (*mode)
@@ -779,6 +820,18 @@ test "vatlas's arguments follow the fixture"
   assert! \-> (vatlas_args (&vp) "/r/" "127.0.0.1:9" true).ends_with (&["--window".to_string (), "--vpilot".to_string (), "/r/run/api.sock".to_string ()])
   gr = (setup_of "graph").unwrap ()
   assert! \-> (vatlas_args (&gr) "/r/" "127.0.0.1:9" false).contains (&"ws://127.0.0.1:9/rpc/ws".to_string ())
+  -- On the graph, commands and partial text still go to the daemon's socket.
+  assert! \-> (vatlas_args (&gr) "/r/" "127.0.0.1:9" false).ends_with (&["--vpilot".to_string (), "/r/run/api.sock".to_string ()])
+
+test "the cards and dialog plays exist, and the dialog play settles in its dialog"
+  assert! \-> (play_of "cards").is_some_and (\p -> p.contains "expect go")
+  assert! \-> (play_of "dialog").is_some_and (\p -> p.contains "Yes, I trust this folder")
+  assert_eq! \-> settled_of (Some "dialog") \-> "dialog:trust"
+  assert_eq! \-> settled_of (Some "permission") \-> "awaiting-permission"
+  assert_eq! \-> settled_of (Some "cards") \-> "idle"
+  assert! \-> (standin_vagent ()).contains "exec cat"
+  assert_eq! \-> setup_of "graph-noblobs:cards" \-> setup_of "graph:cards"
+  assert! \-> (setup_of "evening:cards").is_err ()
 
 test "variables are replaced in selectors and arguments, the longest name first"
   mut vars = BTreeMap::new ()
