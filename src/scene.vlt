@@ -579,9 +579,55 @@ card_marks out g l id b c d now chat =
       text_at out (s.0 + 24.0) (s.1 + s.3 / 2.0) 11.0 (fg ()) (&title) 500 (s.2 - 30.0)
     | _ =
       content = content_of g l id
-      | d >= Open = open_marks out g n (&content) s c st now (d == Deep) chat
+      | d >= Open = open_marks out g n (&(thread_content g l id)) s c st now (d == Deep) chat
       | _         = glance_marks out n (&content) s c st now
   ()
+
+-- An opened card's thread: what a fork inherited, then its own content.
+pub thread_content : &Graph -> &Layout -> &String -> Vec Node
+thread_content g l id = ((inherited_of g l id 3).into_iter ().chain (content_of g l id)).collect ()
+
+-- What a fork keeps of the session it came from: vpilot 0.7's `forked_from`
+-- names the last turn it keeps (`vpilot graph sessions`' forked_at), so the
+-- parent's thread up to and including that turn, each item marked
+-- `inherited` (the parent's title). Its queued prompts and requests stay
+-- the parent's. A fork of a fork follows up, `depth` steps at most.
+pub inherited_of : &Graph -> &Layout -> &String -> u32 -> Vec Node
+inherited_of g l id depth =
+  at = (g.edges.values ().find (\e -> e.from == *id && e.pred == "forked_from")).and_then (\e -> (g.nodes.get (e.to.as_str ())).cloned ())
+  turn = at.filter (\t -> kind_name (&t.kind) == "Turn")
+  parent = (turn.as_ref ()).and_then (\t -> (l.owner.get (&t.id)).cloned ())
+  | depth > 0 && turn is Some t && parent is Some p && p != *id = kept_of g l (&t) (&p) (depth - 1)
+  | _ = Vec::new ()
+
+-- The parent's thread up to turn `t`: its turns no later than `t`, what
+-- belongs to them, and what belongs to no turn from before the next one.
+kept_of : &Graph -> &Layout -> &Node -> &String -> u32 -> Vec Node
+kept_of g l t parent depth =
+  all = ((inherited_of g l parent depth).into_iter ().chain (content_of g l parent)).collect () : Vec Node
+  turns = ((all.iter ()).filter (\n -> kind_name (&n.kind) == "Turn")).collect () : Vec (&Node)
+  kept = (((turns.iter ()).filter (\n -> (n.since, &n.id) <= (t.since, &t.id))).map (\n -> n.id.clone ())).collect () : BTreeSet String
+  cutoff = (((turns.iter ()).filter (\n -> !kept.contains (&n.id))).map (\n -> n.since)).fold i64::MAX (\a b -> a.min b)
+  title = (((g.nodes.get (parent.as_str ())).and_then (\n -> node_prop n "title")).or ((g.nodes.get (parent.as_str ())).map (\n -> n.label.clone ()))).unwrap_or (parent.clone ())
+  (((all.iter ()).filter (\n -> keeps g (&kept) cutoff n)).map (\n -> inherited_from n (&title))).collect ()
+
+keeps : &Graph -> &BTreeSet String -> i64 -> &Node -> bool
+keeps g kept cutoff n =
+  k = kind_name (&n.kind)
+  own = (g.edges.values ().find (\e -> e.from == n.id && e.pred == "part_of" && kept_turnish g (&e.to))).map (\e -> e.to.clone ())
+  | k == "Pending" || k == "PermissionRequest" = false
+  | k == "Turn"                                = kept.contains (&n.id)
+  | own is Some t                              = kept.contains (&t)
+  | _                                          = n.since < cutoff
+
+kept_turnish : &Graph -> &str -> bool
+kept_turnish g id = (g.nodes.get (id)).is_some_and (\n -> kind_name (&n.kind) == "Turn")
+
+-- An item marked as inherited from `title` (an earlier mark stays).
+inherited_from : &Node -> &str -> Node
+inherited_from n title =
+  | (node_prop n "inherited").is_some () = n.clone ()
+  | _                                    = crate::commands::with_prop n "inherited" title
 
 -- The content of a card, in time order: turns, tool calls, messages,
 -- permission requests.
@@ -971,9 +1017,15 @@ thread out content results chat card dir x w z deep =
   turns = (((content.iter ()).filter (\m -> kind_name (&m.kind) == "Message" && node_prop m "role" == Some ("user".to_string ()))).filter_map (\m -> (node_prop m "turn").map (\t -> turn_key (&t)))).collect () : BTreeSet String
   said = ((texts.into_iter ()).chain turns).collect () : BTreeSet String
   mut sorted = content.to_vec ()
-  sorted.sort_by_key (\m -> (rank_of m, at_of m results, m.id.clone ()))
+  sorted.sort_by_key (\m -> ((node_prop m "inherited").is_none (), rank_of m, at_of m results, m.id.clone ()))
   items = with_cuts (&sorted) chat
-  end = (items.iter ()).fold 0.0 (\y m -> item out m results chat dir x y w z deep messages (&said))
+  -- A fork's inherited turns first, under "Inherited from …", then a rule
+  -- where it forked, then its own.
+  from = (items.first ()).and_then (\m -> node_prop m "inherited")
+  y0 = (from.as_ref ()).map_or 0.0 (\t -> inherited_line out (&"Inherited from {t}") x 0.0 w z)
+  y1 = ((items.iter ()).filter (\m -> (node_prop m "inherited").is_some ())).fold y0 (\y m -> item out m results chat dir x y w z deep messages (&said))
+  y2 = (from.as_ref ()).map_or y1 (\_t -> forked_rule out x y1 w z)
+  end = ((items.iter ()).filter (\m -> (node_prop m "inherited").is_none ())).fold y2 (\y m -> item out m results chat dir x y w z deep messages (&said))
   | chat.partials.get (card) is Some p = streaming out p x end w z
   | _                                  = end
 
@@ -1014,7 +1066,7 @@ cut_of m chat =
       id = "cut:{m.id}",
       kind = crate::model::kind_of "Interrupted",
       label = "interrupted".to_string (),
-      props = [("text".to_string (), text)].to_vec (),
+      props = (([("text".to_string (), text)].into_iter ()).chain ((node_prop m "inherited").map (\t -> ("inherited".to_string (), t)))).collect (),
       since = m.since,
     })
   | _ = None
@@ -1172,6 +1224,26 @@ subagent out m chat x y w z =
   kx = x + 33.0 * z + tw (&kind) (12.0 * z) 600 + 9.0 * z
   text_at out kx (y + h / 2.0) (12.0 * z) (mute ()) (&what) 400 (x + w - kx - 10.0 * z)
   y + h + step z
+
+-- The mark over a fork's inherited turns: the fork icon and whose they are.
+inherited_line : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> f64
+inherited_line out label x y w z =
+  h = 14.5 * z
+  icon_at out Icon::Fork x (y + h / 2.0 - 7.0 * z) (14.0 * z) (faint ())
+  text_at out (x + 20.0 * z) (y + h / 2.0) (12.0 * z) (faint ()) label 600 (w - 20.0 * z)
+  y + h + step z
+
+-- Where the fork's own thread starts: a rule, "forked here" in it.
+forked_rule : &mut Vec Mark -> f64 -> f64 -> f64 -> f64 -> f64
+forked_rule out x y w z =
+  label = "forked here"
+  size = 10.5 * z
+  lw = tw label size 600
+  mid = y + 8.0 * z
+  out.push (Line x mid (x + ((w - lw) / 2.0 - 8.0 * z).max 0.0) mid 1.0 (line2 ()))
+  out.push (Line (x + (w + lw) / 2.0 + 8.0 * z) mid (x + w) mid 1.0 (line2 ()))
+  out.push (Text (x + (w - lw) / 2.0) mid size (faint ()) label.to_string () 600 Align::Start)
+  y + 16.0 * z + step z
 
 -- An interrupted turn: "interrupted" and what it had written when Esc came,
 -- as markdown (unless a message of the thread already holds it).
@@ -2289,3 +2361,63 @@ spans_text m =
   | m is Text _ _ _ _ t _ _ = Some t.clone ()
   | m is Spans _ _ _ _ runs _ = Some (joined runs)
   | _ = None
+
+-- A session and a fork of its first turn (vpilot 0.7: `forked_from` the
+-- last turn it keeps), on one host.
+@cfg test
+forked : (Graph, View, Layout)
+forked =
+  cs = [
+    (1, crate::demo::n "h" Kind::Host "drakkar" (&[]) 1),
+    (2, crate::demo::n "p" Kind::Agent "work · 1" (&[("state", "waiting"), ("title", "the parent")]) 2),
+    (3, crate::demo::e "p|runs_on|h" "p" "h" "runs_on" (&[]) 3),
+    (4, crate::demo::n "pt1" (crate::model::kind_of "Turn") "turn 1" (&[("prompt", "name a colour"), ("outcome", "ended")]) 4),
+    (5, crate::demo::e "pt1|part_of|p" "pt1" "p" "part_of" (&[]) 5),
+    (6, fmsg "pm1" "user" "name a colour" "6"),
+    (7, crate::demo::e "pm1|part_of|pt1" "pm1" "pt1" "part_of" (&[]) 7),
+    (8, crate::demo::n "pm2" (crate::model::kind_of "Message") "pm2" (&[("role", "assistant"), ("text_ref", "abc"), ("at", "8")]) 8),
+    (9, crate::demo::e "pm2|part_of|pt1" "pm2" "pt1" "part_of" (&[]) 9),
+    (10, crate::demo::n "pt2" (crate::model::kind_of "Turn") "turn 2" (&[("prompt", "another one"), ("outcome", "ended")]) 20),
+    (11, crate::demo::e "pt2|part_of|p" "pt2" "p" "part_of" (&[]) 20),
+    (12, fmsg "pm3" "user" "another one" "21"),
+    (13, crate::demo::e "pm3|part_of|pt2" "pm3" "pt2" "part_of" (&[]) 21),
+    (14, crate::demo::n "f" Kind::Agent "work · 2" (&[("state", "waiting"), ("title", "the fork")]) 30),
+    (15, crate::demo::e "f|runs_on|h" "f" "h" "runs_on" (&[]) 30),
+    (16, crate::demo::e "f|forked_from|pt1" "f" "pt1" "forked_from" (&[]) 30),
+    (17, crate::demo::n "ft1" (crate::model::kind_of "Turn") "turn 1" (&[("prompt", "a darker one"), ("outcome", "ended")]) 31),
+    (18, crate::demo::e "ft1|part_of|f" "ft1" "f" "part_of" (&[]) 31),
+    (19, fmsg "fm1" "user" "a darker one" "32"),
+    (20, crate::demo::e "fm1|part_of|ft1" "fm1" "ft1" "part_of" (&[]) 32),
+  ].to_vec ()
+  g = apply_all empty (&crate::demo::numbered cs 1)
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  op = (["f".to_string ()].into_iter ()).collect () : BTreeSet String
+  l = laid_out (&g) (&v) (&op)
+  (g, v, l)
+
+test "a fork's thread starts with its parent's turns up to the fork point, marked inherited"
+  gvl = forked ()
+  ids = ((thread_content (&gvl.0) (&gvl.2) (&"f".to_string ())).iter ().map (\n -> (n.id.clone (), (node_prop n "inherited").is_some ()))).collect () : Vec (String, bool)
+  assert! \-> ids.contains (&("pt1".to_string (), true)) && ids.contains (&("pm1".to_string (), true)) && ids.contains (&("pm2".to_string (), true))
+  assert! \-> !(ids.iter ().any (\p -> p.0 == "pt2" || p.0 == "pm3"))
+  assert! \-> ids.contains (&("fm1".to_string (), false))
+  -- The parent's own thread is not inherited by anything.
+  assert! \-> (thread_content (&gvl.0) (&gvl.2) (&"p".to_string ())).iter ().all (\n -> (node_prop n "inherited").is_none ())
+  -- Its long texts are fetched as the fork's own.
+  op = (["f".to_string ()].into_iter ()).collect () : BTreeSet String
+  assert_eq! \-> crate::chat::wanted (&gvl.0) (&gvl.2) (&op) (&Chat::default ()) \-> ["abc".to_string ()].to_vec ()
+
+test "an opened fork draws the inherited turns first, under their mark, then where it forked"
+  gvl = forked ()
+  op = (["f".to_string ()].into_iter ()).collect () : BTreeSet String
+  c = crate::view::centred_on (camera 1200.0 900.0) (&gvl.2) "f" 1.0
+  ms = marks (&gvl.0) (&gvl.1) (&gvl.2) (&c) None (&op) 40 (&Chat::default ())
+  head = y_of (&ms) "Inherited from the parent"
+  parent = y_of (&ms) "name a colour"
+  fork = y_of (&ms) "forked here"
+  own = y_of (&ms) "a darker one"
+  assert! \-> head < parent && parent < fork && fork < own
+
+@cfg test
+fmsg : &str -> &str -> &str -> &str -> crate::model::Change
+fmsg id role text at = crate::demo::n id (crate::model::kind_of "Message") id (&[("role", role), ("text", text), ("at", at)]) 0

@@ -106,9 +106,10 @@ history_changes =
   , (at 24 0, r "tool:s2/4" "part_of" "turn:s2/1" (at 24 0))
   , (at 30 0, n "agent:review" Agent "review" (&[("state", "stopped"), ("title", "review: credential.vlt"), ("subagent", "done"), ("last", "No token in any error path. One nit: describe the expiry in minutes."), ("turns", "1")]) (at 30 0))
   , (at 30 0, r "agent:s2" "spawned" "agent:review" (at 30 0))
-  , (at 32 0, n "agent:s2b" Agent "s2b · vgateway" (&[("state", "stopped"), ("title", "vgateway: refuse with 401 instead"), ("turns", "1"), ("model", "sonnet · high"), ("branch", "agent/s2b-gw-401"), ("repo", "id_vgateway"), ("forked from", "turn:s2/1"), ("session", "v1-5")]) (at 32 0))
+  , (at 32 0, n "agent:s2b" Agent "s2b · vgateway" (&[("state", "stopped"), ("title", "vgateway: refuse with 401 instead"), ("turns", "1"), ("model", "sonnet · high"), ("branch", "agent/s2b-gw-401"), ("repo", "id_vgateway"), ("forked from", "agent:s2"), ("session", "v1-5")]) (at 32 0))
   , (at 32 0, r "agent:s2b" "runs_in" "slot:drakkar/agent-2" (at 32 0))
-  , (at 32 0, r "agent:s2b" "forked_from" "turn:s2/1" (at 32 0))
+  -- An edit of the first turn: a fresh session, forked from the session (vpilot 0.7).
+  , (at 32 0, r "agent:s2b" "forked_from" "agent:s2" (at 32 0))
   , (at 32 0, n "turn:s2b/1" (kind_of "Turn") "turn 1" (&[("prompt", "Make vgateway refuse an expired Claude login with a 401 and a clear message, and add a test."), ("reply", "Done: an expired login is a 401 with \"login expired; run claude\". 34 passed.")]) (at 32 0))
   , (at 32 0, r "turn:s2b/1" "part_of" "agent:s2b" (at 32 0))
   , (at 32 0, r "turn:s2b/1" "edits" "turn:s2/1" (at 32 0))

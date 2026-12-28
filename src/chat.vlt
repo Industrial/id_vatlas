@@ -87,7 +87,9 @@ refs_of n = ((["text_ref", "input_ref", "output_ref"].iter ()).filter_map (\k ->
 pub wanted : &Graph -> &Layout -> &BTreeSet String -> &Chat -> Vec String
 wanted g l opened chat =
   mine = ((l.owner.iter ().filter (\p -> opened.contains (p.1))).filter_map (\p -> g.nodes.get (p.0.as_str ()))).collect () : Vec (&Node)
-  refs = ((mine.iter ()).flat_map (\n -> refs_of n)).collect () : BTreeSet String
+  -- A fork's inherited turns are drawn in it: their texts too.
+  kept = ((opened.iter ()).flat_map (\id -> crate::scene::inherited_of g l id 3)).collect () : Vec Node
+  refs = (((mine.iter ()).flat_map (\n -> refs_of n)).chain ((kept.iter ()).flat_map (\n -> refs_of n))).collect () : BTreeSet String
   ((refs.into_iter ()).filter (\h -> !chat.blobs.contains_key (h) && !chat.asked.contains (h))).collect ()
 
 pub asked_for : Chat -> &[String] -> Chat
