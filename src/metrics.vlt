@@ -1,0 +1,37 @@
+-- How wide text is, without a font: Inter's advance widths (the embedded
+-- Atlas Sans, measured once with parley at 1 em, in thousandths) for
+-- printable ASCII, regular and semibold; JetBrains Mono is 0.6 em for every
+-- glyph. The scene places things after text (a title after a pill, a tag
+-- after a tag) with these; the painter lays the text out for real.
+
+-- Inter, weight 400, for ' ' (32) to '~' (126).
+regular : &'static [u16]
+regular = &[281, 288, 466, 633, 642, 982, 644, 300, 365, 365, 501, 617, 288, 415, 288, 360, 631, 407, 610, 618, 646, 593, 620, 566, 619, 620, 288, 302, 662, 594, 662, 511, 966, 690, 654, 730, 722, 601, 590, 746, 743, 269, 571, 672, 565, 903, 753, 765, 639, 765, 644, 642, 521, 744, 690, 985, 682, 679, 629, 365, 360, 365, 471, 456, 323, 562, 590, 526, 590, 538, 390, 591, 591, 242, 242, 549, 242, 876, 591, 555, 590, 590, 392, 528, 347, 591, 562, 818, 546, 562, 552, 426, 333, 426, 617]
+
+-- Inter, weight 600.
+semibold : &'static [u16]
+semibold = &[252, 321, 523, 644, 650, 1004, 663, 326, 373, 373, 540, 628, 319, 420, 319, 379, 660, 423, 623, 636, 666, 612, 640, 576, 640, 640, 319, 329, 673, 605, 673, 543, 999, 728, 659, 737, 722, 605, 588, 749, 746, 277, 580, 703, 565, 922, 759, 769, 645, 773, 652, 650, 535, 736, 728, 1020, 720, 713, 652, 373, 379, 373, 481, 469, 351, 574, 602, 538, 602, 546, 408, 603, 612, 262, 262, 569, 262, 900, 612, 564, 602, 602, 413, 549, 373, 612, 587, 839, 569, 588, 566, 455, 359, 455, 628]
+
+-- One glyph's advance in em at a weight (500 and up are semibold).
+pub advance : char -> u16 -> f64
+advance c weight =
+  i = c as u32
+  table =
+    | weight >= 500 = semibold ()
+    | _             = regular ()
+  | weight == crate::scene::mono () = 0.6
+  | (32..127).contains (&i)            = (f64::from (table[(i - 32) as usize])) / 1000.0
+  | c == '…' || c == '·'           = 0.3
+  | _                              = 0.6
+
+-- The width of a line of text at a size and weight (`scene::mono` for code).
+pub text_width : &str -> f64 -> u16 -> f64
+text_width text size weight = (text.chars ().map (\c -> advance c weight)).fold 0.0 (\a b -> a + b) * size
+
+test "widths follow the font: wide letters are wider, mono is fixed"
+  assert! \-> text_width "W" 13.0 400 > text_width "i" 13.0 400
+  assert! \-> text_width "Atlas" 13.0 600 > text_width "Atlas" 13.0 400
+  assert! \-> (text_width "abc" 12.0 (crate::scene::mono ()) - 21.6).abs () < 1e-9
+  -- "Everything" at 13 px is about 66 px in the mockups.
+  w = text_width "Everything" 13.0 400
+  assert! \-> w > 60.0 && w < 72.0

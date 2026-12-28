@@ -8,13 +8,13 @@ import std::borrow::Cow
 import std::sync::Arc
 
 import anyrender::{Glyph, PaintScene}
-import kurbo::{Affine, BezPath, Circle, Point, RoundedRect, Stroke}
+import kurbo::{Affine, BezPath, Cap, Circle, Join, Point, RoundedRect, RoundedRectRadii, Stroke}
 import parley::{Alignment, AlignmentOptions, FontContext, FontStack, FontWeight, Layout, LayoutContext, PositionedLayoutItem, StyleProperty}
 import parley::fontique::{Blob, Collection, CollectionOptions, FamilyId, FontInfo, FontInfoOverride, SourceCache}
 import peniko::{Color, Fill}
 
 import crate::scene::{Align, Mark, Shape}
-import crate::scene::Mark::{Arrow, Curve, Figure, Glow, Hot, Label, Line, Rect, Text}
+import crate::scene::Mark::{Arrow, Corners, Curve, Dots, Figure, Glow, Glyph as IconMark, Hot, Label, Line, Rect, Shadow, Spans, Text}
 import crate::scene::Shape::{Diamond, Disc, Pill, Rounded, Square}
 
 -- Inter 4.1 (SIL OFL 1.1, assets/OFL.txt).
@@ -114,8 +114,71 @@ painted scene f m at =
     scene.stroke (&stroke_of (*w) (*dashed)) at (colour (*c)) None (&p)
   | m is Text x y size c text weight align =
     text_mark scene f (text.as_str ()) (*x) (*y) (*size) (*c) (*weight) (*align) at
+  | m is Corners x y w h r fill stroke sw =
+    shape = RoundedRect::from_rect (kurbo::Rect::new (*x) (*y) (*x + *w) (*y + *h)) (RoundedRectRadii::new r.0 r.1 r.2 r.3)
+    filled scene (&shape) (*fill) at
+    outlined scene (&shape) (*stroke) (*sw) false at
+  | m is Spans x y size c runs =
+    spans scene f (*x) (*y) (*size) (*c) runs at
+  | m is IconMark i x y size c =
+    icon scene (*i) (*x) (*y) (*size) (*c) at
+  | m is Shadow x y w h r blur c =
+    scene.draw_box_shadow at (kurbo::Rect::new (*x) (*y) (*x + *w) (*y + *h)) (colour (*c)) (*r) (*blur / 2.0)
+  | m is Dots x0 y0 step r c w h =
+    dots scene (*x0) (*y0) (*step) (*r) (*c) (*w) (*h) at
   -- Hotspots are not drawn.
   | m is Hot _x _y _w _h _a = ()
+
+-- An icon: its 24-unit outline paths scaled to `size`, stroked at 1.7 per
+-- 24 with round caps and joins (a dotted circle dashed).
+icon : PaintScene s => &mut s -> crate::icons::Icon -> f64 -> f64 -> f64 -> u32 -> Affine -> ()
+icon scene i x y size c at =
+  k = size / 24.0
+  place = at * (Affine::translate ((x, y))) * (Affine::scale k)
+  brush = colour c
+  (crate::icons::icon_paths i).iter ().for_each (\p -> icon_path scene (&p.0) p.1 place brush)
+  ()
+
+icon_path : PaintScene s => &mut s -> &String -> Option (f64, f64) -> Affine -> Color -> ()
+icon_path scene d dash place brush =
+  base = ((Stroke::new 1.7).with_caps Cap::Round).with_join Join::Round
+  st =
+    | dash is Some (on, off) = base.with_dashes 0.0 ([on, off])
+    | _                      = base
+  | BezPath::from_svg (d.as_str ()) is Ok path =
+    scene.stroke (&st) place brush None (&path)
+  ()
+
+-- The dot grid over the canvas, from its first dot at (x0, y0).
+dots : PaintScene s => &mut s -> f64 -> f64 -> f64 -> f64 -> u32 -> f64 -> f64 -> Affine -> ()
+dots scene x0 y0 step r c w h at =
+  cols = (w / step).ceil () as usize + 1
+  rows = (h / step).ceil () as usize + 1
+  mut p = BezPath::new ()
+  (0..rows).for_each (\j -> (0..cols).for_each (\i -> p.extend (kurbo::Shape::path_elements (&Circle::new (Point::new (x0 + (i as f64) * step) (y0 + (j as f64) * step)) r) 0.1)))
+  scene.fill Fill::NonZero at (colour c) None (&p)
+  ()
+
+-- A line of runs: plain text, and code in the mono face on a raised patch.
+spans : PaintScene s => &mut s -> &mut Fonts -> f64 -> f64 -> f64 -> u32 -> &Vec (String, bool) -> Affine -> ()
+spans scene f x y size c runs at =
+  space = crate::metrics::text_width " " size 400
+  _end = runs.iter ().fold x (\cx r -> span scene f r cx y size c at + space)
+  ()
+
+span : PaintScene s => &mut s -> &mut Fonts -> &(String, bool) -> f64 -> f64 -> f64 -> u32 -> Affine -> f64
+span scene f r x y size c at =
+  | r.1 =
+    cs = size * 0.92
+    w = crate::metrics::text_width (r.0.as_str ()) cs (crate::scene::mono ()) + 10.0
+    patch = RoundedRect::new x (y - size * 0.72) (x + w) (y + size * 0.72) 4.0
+    filled scene (&patch) (crate::theme::raised ()) at
+    outlined scene (&patch) (crate::theme::line ()) 1.0 false at
+    text_mark scene f (r.0.as_str ()) (x + 5.0) y cs (crate::theme::fg ()) (crate::scene::mono ()) Align::Start at
+    x + w
+  | _ =
+    text_mark scene f (r.0.as_str ()) x y size c 400 Align::Start at
+    x + crate::metrics::text_width (r.0.as_str ()) size 400
 
 filled : PaintScene s => &mut s -> &RoundedRect -> u32 -> Affine -> ()
 filled scene shape fill at =

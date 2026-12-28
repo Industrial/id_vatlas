@@ -203,10 +203,14 @@ card_centres a = ((a.layout.bodies.values ().filter (\b -> b.role == crate::layo
 -- A wiring for the demo at one instant, for screenshots and tests: the demo
 -- history applied, a lens, a selected node.
 pub demo_wiring : crate::lens::Lens -> Option String -> f64 -> f64 -> Wiring
-demo_wiring lens selected width height =
-  src = crate::source::demo_source ()
-  base = crate::state::atlas (crate::demo::t0 ()) (crate::demo::now ()) width height
-  a0 = crate::state::received (crate::state::chose_lens base lens) (crate::demo::history ())
+demo_wiring lens selected width height = scene_wiring "fleet" lens selected width height
+
+-- A demo scene, for a screenshot.
+pub scene_wiring : &str -> crate::lens::Lens -> Option String -> f64 -> f64 -> Wiring
+scene_wiring name lens selected width height =
+  src = crate::source::scene_source name
+  base = crate::state::atlas (crate::demo::scene_t0 name) (crate::demo::scene_now name) width height
+  a0 = crate::state::received (crate::state::chose_lens base lens) (crate::demo::scene_history name)
   a1 =
     | selected is Some id = crate::state::select a0 id
     | _                   = a0
@@ -216,7 +220,7 @@ demo_wiring lens selected width height =
       source = src,
     },
     driver = None,
-    initial = crate::state::with_status a1 ("demo, as of 21:08".to_string ()),
+    initial = crate::state::with_status a1 "demo, as of {crate::model::clock (crate::demo::scene_now name)}",
     shared = Arc::new $ Mutex::new $ Shared::default (),
     live = false,
   }
@@ -227,9 +231,9 @@ test "a headless screenshot renders the shell and the graph"
   -- The canvas sits where the shell's CSS puts it.
   assert_eq! \-> (s.canvas.0, s.canvas.1) \-> (crate::ui::canvas_left (), crate::ui::canvas_top ())
   assert! \-> s.canvas.2 > 500.0 && s.canvas.3 > 500.0
-  -- The panes are painted, not blank: the left pane has its background and text.
+  -- The shell is painted, not blank: the rail and the graph by it.
   assert! \-> colours_in (&s) 0 50 200 400 > 8
-  -- The inspector shows the selected node: many colours on the right.
+  -- The graph fills the canvas: many colours on the right.
   assert! \-> colours_in (&s) 1010 50 1310 400 > 8
   -- Every node is drawn where the layout put it: the pixel at its centre is
   -- not the canvas background.
@@ -286,3 +290,21 @@ test "typing into an open chat's composer in the window's document fills it and 
   assert_eq! \-> t.value \-> "ship it"
   assert! \-> t.ink > 10.0
   assert! \-> changed_in (&t.before) (&t.after) 1320 t.area > 20
+
+test "the target picture: its rail, top bar, icons and drawers, headless"
+  w = scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0
+  a = crate::state::opened_at (w.initial.clone ()) ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0
+  s = (shot (Wiring { initial = a.clone (), ...w.clone () }) 1440 900).expect "a shot"
+  assert_eq! \-> (s.canvas.0, s.canvas.1) \-> (56.0, 52.0)
+  -- The rail's active lens is the accent patch; its icon has strokes on it.
+  assert! \-> colours_in (&s) 9 121 47 159 > 3
+  -- The open card's Fork icon (canvas marks) is drawn: more than its button.
+  assert! \-> colours_in (&s) 594 147 620 173 > 3
+  -- The lens drawer covers the graph's left part and lists the lenses.
+  d = (shot (Wiring { initial = crate::state::toggled_drawer (a.clone ()) crate::state::Drawer::Lenses, ...w.clone () }) 1440 900).expect "a shot"
+  assert_eq! \-> pixel (&d) 66 505 \-> crate::theme::panel ()
+  assert! \-> pixel (&s) 66 505 != crate::theme::panel ()
+  -- History is 196 px over the canvas's bottom, above the status bar.
+  h = (shot (Wiring { initial = crate::state::toggled_drawer a crate::state::Drawer::History, ...w }) 1440 900).expect "a shot"
+  assert_eq! \-> pixel (&h) 70 862 \-> crate::theme::panel ()
+  assert! \-> pixel (&s) 70 862 != crate::theme::panel ()

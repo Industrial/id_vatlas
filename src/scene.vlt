@@ -1,28 +1,32 @@
 -- What the canvas draws, as a display list in canvas pixels: one `Mark` per
--- rectangle, curve, dot or text, in paint order (regions, containers, edges,
--- cards and chips, then their text). It is pure, so the picture is tested
--- here and the painter (`paint.vlt`) only turns marks into drawing commands.
+-- rectangle, curve, icon or text, in paint order (the dot grid, regions,
+-- containers, edges, cards and chips, then their text). It is pure, so the
+-- picture is tested here and the painter (`paint.vlt`) only turns marks into
+-- drawing commands. Colours are the tokens of `theme.vlt`, icons those of
+-- `icons.vlt` (docs/design/target-ui.md §2–3).
 --
 -- Semantic zoom: the zoom picks a level of detail, and every box is drawn at
 -- that level; it never decides whether a box is drawn. Far out (fleet) a
--- session is a dot in its host's region; then (hosts) slots appear as dashed
--- containers and sessions as labelled pills; then (glance) a session is a
--- card with its state, title, latest line, pending question and counts; an
--- opened session (double-click) is its chat (open), and close up its tool
--- calls show their output (deep). Only what is on screen is marked (culling),
--- and text is left out where it would be too small to read.
+-- session is a state icon in its host's region; then (hosts) slots appear as
+-- dashed containers and sessions as pills; then (glance) a session is a card
+-- with its state, title, latest line and todo; an opened session
+-- (double-click) is its whole chat (open), and close up its tool calls show
+-- their output (deep). Only what is on screen is marked (culling); text
+-- under 9 px is left out, icons are drawn down to 8 px.
 
 import std::collections::{BTreeMap, BTreeSet}
 
 import crate::chat::{Block, Chat, blocks, meter, meter_text, num_of}
-
+import crate::icons::{Icon, host_icon, kind_colour, node_icon, state_icon, tool_icon}
 import crate::layout::{Body, Layout, Role}
 import crate::lens::{View, needs_me}
+import crate::metrics::text_width
 import crate::model::{Graph, Kind, Node, age, kind_name, node_prop, state_of}
+import crate::theme::{accent, accentbg, accentink, accentline, amber, amberbg, amberink, amberline, ambersoft, bg, faint, fg, green, line, line2, mute, panel, raised, red, violet}
 import crate::view::{Camera, to_screen, to_world}
 
 -- A colour, 0xRRGGBBAA.
-type Rgba = u32
+pub type Rgba = u32
 
 @derive Debug Clone Copy PartialEq Eq
 pub data Shape
@@ -32,7 +36,7 @@ pub data Shape
   | Square
   | Pill
 
--- Text weight and alignment.
+-- Text alignment.
 @derive Debug Clone Copy PartialEq Eq
 pub data Align
   = Start
@@ -48,10 +52,23 @@ pub data Mark
   | Label f64 f64 f64 Rgba String bool
   -- x, y, w, h, corner radius, fill, stroke, stroke width, dashed.
   | Rect f64 f64 f64 f64 f64 Rgba Rgba f64 bool
+  -- x, y, w, h, the corners' radii (top left, top right, bottom right,
+  -- bottom left), fill, stroke, stroke width.
+  | Corners f64 f64 f64 f64 (f64, f64, f64, f64) Rgba Rgba f64
   -- From, two control points, to; width, colour, dashed.
   | Curve f64 f64 f64 f64 f64 f64 f64 f64 f64 Rgba bool
   -- x, y (vertical centre), size, colour, text, weight, alignment.
   | Text f64 f64 f64 Rgba String u16 Align
+  -- A line of text with inline code: x, y (vertical centre), size, colour,
+  -- and its runs (text, is code).
+  | Spans f64 f64 f64 Rgba (Vec (String, bool))
+  -- An icon: which, x, y (top left), size, colour.
+  | Glyph Icon f64 f64 f64 Rgba
+  -- A soft shadow under a box: x, y, w, h, corner radius, blur, colour.
+  | Shadow f64 f64 f64 f64 f64 f64 Rgba
+  -- The dot grid over the canvas: the screen position of a dot, the
+  -- spacing, the dots' radius and colour, the canvas's width and height.
+  | Dots f64 f64 f64 f64 Rgba f64 f64
   -- A clickable area (not drawn): x, y, w, h and what a click on it does
   -- (`think:ID`, `copy:TEXT`, `allow:ID`, `compose:ID` …).
   | Hot f64 f64 f64 f64 String
@@ -92,104 +109,41 @@ card_detail d opened =
   | d == Deep             = Glance
   | _                     = d
 
--- The palette (the mockups' dark tokens).
+-- The canvas ground.
 pub canvas_bg : Rgba
-canvas_bg = 0x0b1117ff
+canvas_bg = bg ()
 
+-- Kept for the shell and older callers: primary and secondary text.
 pub ink : Rgba
-ink = 0xe6edf3ff
+ink = fg ()
 
 pub muted : Rgba
-muted = 0x8b9babff
+muted = mute ()
 
-soft : Rgba
-soft = 0xc4d0dbff
-
-card_bg : Rgba
-card_bg = 0x111a22ff
-
-panel : Rgba
-panel = 0x151f28ff
-
-line_ink : Rgba
-line_ink = 0x2a3a47ff
-
-region_ink : Rgba
-region_ink = 0x2b5562ff
-
-region_fill : Rgba
-region_fill = 0x4fb3c809
-
-region_title : Rgba
-region_title = 0x8bd3e2ff
-
-slot_ink : Rgba
-slot_ink = 0x36505eff
-
-wait : Rgba
-wait = 0xf0a04bff
-
-wait_ink : Rgba
-wait_ink = 0x1a1206ff
-
-wait_soft : Rgba
-wait_soft = 0xf5d2a8ff
-
-wait_line : Rgba
-wait_line = 0x6b4a22ff
-
-wait_bg : Rgba
-wait_bg = 0x1f1810ff
-
-run : Rgba
-run = 0x5fd08aff
-
-run_ink : Rgba
-run_ink = 0x7fdca2ff
-
-run_line : Rgba
-run_line = 0x2f6a49ff
-
-idle : Rgba
-idle = 0x6b7c8cff
-
-user_bg : Rgba
-user_bg = 0x1b3440ff
-
--- A kind's colour (the legend's swatches, a chip's dot, a dot far out).
+-- A kind's colour (an icon's, the legend's).
 pub colour_of : &Kind -> Rgba
-colour_of k =
-  name = kind_name k
-  | k == &Kind::Host                                     = 0x4fb3c8ff
-  | k == &Kind::Slot                                     = 0x6d8aa0ff
-  | k == &Kind::Agent                                    = 0x5fd08aff
-  | k == &Kind::PermissionRequest                        = 0xf0a04bff
-  | k == &Kind::PullRequest                              = 0xb392f0ff
-  | k == &Kind::Issue                                    = 0xe7a3a3ff
-  | k == &Kind::Task                                     = 0xe0d35cff
-  | name == "Turn" || name == "Message"                  = 0x3f8f62ff
-  | name == "ToolCall"                                   = 0x8a7fd0ff
-  | name == "File"                                       = 0xa99ee6ff
-  | _                                                    = 0x9aa7b4ff
+colour_of k = kind_colour k
 
 -- The colour at an alpha (0–255).
 pub alpha : Rgba -> u32 -> Rgba
-alpha c a = (c & 0xffffff00) + (a & 0xff)
+alpha c a = crate::theme::alpha c a
 
--- A session's state as drawn: waiting on you, running, idle or stopped.
+-- A session's state as drawn: waiting on you, running, idle, done or stopped.
 pub session_state : &Node -> &'static str
 session_state n =
   st = state_of n
+  sub = (node_prop n "subagent").unwrap_or_default ()
   | needs_me n                       = "waiting"
   | st == "running" || st == "busy"  = "running"
+  | sub == "done"                    = "done"
   | st == "stopped"                  = "stopped"
   | _                                = "idle"
 
 state_colour : &str -> Rgba
 state_colour st =
-  | st == "waiting" = wait
-  | st == "running" = run
-  | _               = idle
+  | st == "waiting" = amber ()
+  | st == "running" || st == "done" = green ()
+  | _               = mute ()
 
 -- The marks for the shown part of a graph.
 pub marks : &Graph -> &View -> &Layout -> &Camera -> Option String -> &BTreeSet String -> i64 -> &Chat -> Vec Mark
@@ -198,54 +152,75 @@ marks g v l c selected opened now chat =
   seen = visible l c
   bodies = ((l.bodies.iter ().filter (\kv -> seen.contains (kv.0)))).collect () : Vec (&String, &Body)
   mut out = Vec::new ()
-  (bodies.iter ().filter (\kv -> kv.1.role == Role::Region)).for_each (\kv -> region_marks (&mut out) g kv.0 kv.1 c d)
+  grid_marks (&mut out) c
+  (bodies.iter ().filter (\kv -> kv.1.role == Role::Region)).for_each (\kv -> region_marks (&mut out) g l kv.0 kv.1 c d)
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Container)).for_each (\kv -> container_marks (&mut out) g l kv.0 kv.1 c d)
   | d != Fleet =
     edge_marks (&mut out) g v l c (&seen) opened now
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Chip)).for_each (\kv -> chip_marks (&mut out) g kv.0 kv.1 c d)
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Card)).for_each (\kv -> card_marks (&mut out) g l kv.0 kv.1 c (card_detail d (opened.contains (kv.0))) now chat)
-  | selected.as_ref ().and_then (\id -> l.bodies.get (id.as_str ())) is Some b =
+  shown = (selected.as_ref ().filter (\id -> !opened.contains (id.as_str ()))).and_then (\id -> l.bodies.get (id.as_str ()))
+  | shown is Some b =
     p = to_screen c b.x b.y
-    out.push (Rect (p.0 - 4.0) (p.1 - 4.0) (b.w * c.zoom + 8.0) (b.h * c.zoom + 8.0) (12.0 * c.zoom + 4.0) 0x00000000 ink 1.5 false)
+    out.push (Rect (p.0 - 3.0) (p.1 - 3.0) (b.w * c.zoom + 6.0) (b.h * c.zoom + 6.0) (11.0 * c.zoom + 3.0) 0x00000000 (accent ()) 1.5 false)
   ((chat.marked.iter ()).filter_map (\id -> l.bodies.get (id.as_str ()))).for_each (\b -> marked_box (&mut out) b c)
   minimap_marks (&mut out) g l c
   out
+
+-- The dot grid: 1 px dots every 24 px, anchored to the world (it pans with
+-- the graph), never closer than 12 px.
+grid_marks : &mut Vec Mark -> &Camera -> ()
+grid_marks out c =
+  step = spacing (24.0 * c.zoom)
+  o = to_screen c 0.0 0.0
+  out.push (Dots (o.0.rem_euclid step) (o.1.rem_euclid step) step 1.0 (crate::theme::grid ()) c.width c.height)
+  ()
+
+spacing : f64 -> f64
+spacing s =
+  | s >= 12.0 = s
+  | _         = spacing (s * 2.0)
 
 -- A marked box: a dashed violet ring.
 marked_box : &mut Vec Mark -> &Body -> &Camera -> ()
 marked_box out b c =
   p = to_screen c b.x b.y
-  out.push (Rect (p.0 - 7.0) (p.1 - 7.0) (b.w * c.zoom + 14.0) (b.h * c.zoom + 14.0) (12.0 * c.zoom + 7.0) 0x00000000 0xb392f0ff 1.5 true)
+  out.push (Rect (p.0 - 7.0) (p.1 - 7.0) (b.w * c.zoom + 14.0) (b.h * c.zoom + 14.0) (12.0 * c.zoom + 7.0) 0x00000000 (violet ()) 1.5 true)
   ()
 
--- The minimap at the canvas's bottom right: the regions, what needs the
--- person, and the part on screen; a click there moves the camera.
+-- The minimap at the canvas's bottom right: a ghost box per region (an
+-- offline one dashed), the part on screen framed, an amber dot where
+-- something waits; a click there moves the camera.
 minimap_marks : &mut Vec Mark -> &Graph -> &Layout -> &Camera -> ()
 minimap_marks out g l c =
   | crate::nav::minimap_frame l c is Some f =
-    at = \x y -> (f.0 + 6.0 + (x - f.4) * f.6, f.1 + 6.0 + (y - f.5) * f.6)
-    out.push (Rect f.0 f.1 f.2 f.3 6.0 0x0f171ef0 0x263543ff 1.0 false)
-    ((l.bodies.values ()).filter (\b -> b.role == Role::Region)).for_each (\b -> mini_box out (at b.x b.y) (b.w * f.6) (b.h * f.6) 0x1a2a36ff)
-    ((l.bodies.iter ()).filter (\kv -> kv.1.role == Role::Card && (g.nodes.get (kv.0.as_str ())).is_some_and (\n -> needs_me n))).for_each (\kv -> mini_dot out (at (kv.1.x + kv.1.w / 2.0) (kv.1.y + kv.1.h / 2.0)))
+    at = \x y -> (f.0 + 8.0 + (x - f.4) * f.6, f.1 + 8.0 + (y - f.5) * f.6)
+    out.push (Shadow f.0 (f.1 + 8.0) f.2 f.3 10.0 12.0 0x00000040)
+    out.push (Rect f.0 f.1 f.2 f.3 10.0 (alpha (panel ()) 0xf0) (line2 ()) 1.0 false)
+    ((l.bodies.iter ()).filter (\kv -> kv.1.role == Role::Region)).for_each (\kv -> mini_box out (at kv.1.x kv.1.y) (kv.1.w * f.6) (kv.1.h * f.6) ((g.nodes.get (kv.0.as_str ())).is_some_and (\n -> crate::layout::offline n)))
     tl = to_world c 0.0 0.0
     br = to_world c c.width c.height
     v0 = at (tl.0.max f.4) (tl.1.max f.5)
     v1 = at br.0 br.1
-    vw = (v1.0.min (f.0 + f.2)) - v0.0
-    vh = (v1.1.min (f.1 + f.3)) - v0.1
+    vw = (v1.0.min (f.0 + f.2 - 4.0)) - v0.0
+    vh = (v1.1.min (f.1 + f.3 - 4.0)) - v0.1
     | vw > 0.0 && vh > 0.0 =
-      out.push (Rect v0.0 v0.1 vw vh 2.0 0x00000000 0x5ec4d8ff 1.0 false)
+      out.push (Rect v0.0 v0.1 vw vh 3.0 0x00000000 (accent ()) 1.5 false)
+    ((l.bodies.iter ()).filter (\kv -> kv.1.role == Role::Card && (g.nodes.get (kv.0.as_str ())).is_some_and (\n -> needs_me n))).for_each (\kv -> mini_dot out (at (kv.1.x + 18.0 / f.6) (kv.1.y + 18.0 / f.6)))
     out.push (Hot f.0 f.1 f.2 f.3 ("minimap".to_string ()))
   ()
 
-mini_box : &mut Vec Mark -> (f64, f64) -> f64 -> f64 -> Rgba -> ()
-mini_box out p w h col =
-  out.push (Rect p.0 p.1 w h 2.0 col 0x00000000 0.0 false)
+mini_box : &mut Vec Mark -> (f64, f64) -> f64 -> f64 -> bool -> ()
+mini_box out p w h dashed =
+  | dashed =
+    out.push (Rect p.0 p.1 w h 3.0 0x00000000 (line2 ()) 1.0 true)
+  | _ =
+    out.push (Rect p.0 p.1 w h 3.0 (crate::theme::ghost ()) 0x00000000 0.0 false)
   ()
 
 mini_dot : &mut Vec Mark -> (f64, f64) -> ()
 mini_dot out p =
-  out.push (Figure Shape::Disc p.0 p.1 2.5 wait wait 0.0)
+  out.push (Figure Shape::Disc p.0 p.1 3.0 (amber ()) (amber ()) 0.0)
   ()
 
 -- The ids of the bodies that touch the canvas (with a small margin).
@@ -261,108 +236,287 @@ screen_box b c =
   p = to_screen c b.x b.y
   (p.0, p.1, b.w * c.zoom, b.h * c.zoom)
 
--- Text at a world size, or none when it would be smaller than 6 px; at most
--- `max` px.
-sized : f64 -> &Camera -> f64 -> Option f64
-sized world c max =
-  s = (world * c.zoom).min max
-  | s >= 6.0 = Some s
-  | _        = None
-
--- The text that fits `width` px at `size`, with an ellipsis when cut.
+-- The text that fits `width` px at `size` and `weight`, with an ellipsis
+-- when cut.
 pub fitted_text : &str -> f64 -> f64 -> String
-fitted_text text width size =
-  room = ((width / (size * 0.56)).floor () as usize).max 1
-  n = text.chars ().count ()
-  | n <= room = text.to_string ()
-  | room <= 1 = "…".to_string ()
-  | _         =
-    head = (text.chars ().take (room - 1)).collect () : String
-    "{head}…"
+fitted_text text width size = fitted_at text width size 400
 
+pub fitted_at : &str -> f64 -> f64 -> u16 -> String
+fitted_at text width size weight =
+  | text_width text size weight <= width = text.to_string ()
+  | _ =
+    room = width - text_width "…" size weight
+    kept = (text.chars ()).fold ((String::new (), 0.0)) (\acc ch -> kept_char acc ch room size weight)
+    "{kept.0}…"
+
+kept_char : (String, f64) -> char -> f64 -> f64 -> u16 -> (String, f64)
+kept_char acc ch room size weight =
+  w = acc.1 + crate::metrics::advance ch weight * size
+  mut s = acc.0
+  | w <= room =
+    s.push ch
+    (s, w)
+  | _ = (s, f64::MAX)
+
+-- Text at a size, cut to a width; left out under 9 px.
 text_at : &mut Vec Mark -> f64 -> f64 -> f64 -> Rgba -> &str -> u16 -> f64 -> ()
 text_at out x y size colour text weight width =
-  | width > size =
-    out.push (Text x y size colour (fitted_text text width size) weight Align::Start)
+  | size >= 9.0 && width > size =
+    out.push (Text x y size colour (fitted_at text width size weight) weight Align::Start)
   ()
 
--- A host's region: its box and title ("drakkar  desktop · 2 slots").
-region_marks : &mut Vec Mark -> &Graph -> &String -> &Body -> &Camera -> Detail -> ()
-region_marks out g id b c d =
+-- Text that ends at x; left out under 9 px.
+text_end : &mut Vec Mark -> f64 -> f64 -> f64 -> Rgba -> &str -> u16 -> ()
+text_end out x y size colour text weight =
+  | size >= 9.0 =
+    out.push (Text x y size colour text.to_string () weight Align::End)
+  ()
+
+-- An icon of `size` px with its top left at (x, y); left out under 8 px.
+icon_at : &mut Vec Mark -> Icon -> f64 -> f64 -> f64 -> Rgba -> ()
+icon_at out i x y size colour =
+  | size >= 8.0 =
+    out.push (Glyph i x y size colour)
+  ()
+
+-- How wide text is drawn.
+tw : &str -> f64 -> u16 -> f64
+tw text size weight = text_width text size weight
+
+-- A host's region: its box and header (icon, name, what it is, online);
+-- an offline host is a dashed outline with why. Far out its name sits above
+-- it, with a count per state.
+region_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> ()
+region_marks out g l id b c d =
   s = screen_box b c
-  out.push (Rect s.0 s.1 s.2 s.3 ((14.0 * c.zoom).max 3.0) region_fill region_ink 1.0 false)
+  z = c.zoom
   n = g.nodes.get (id.as_str ())
-  sub = (n.and_then (\n -> node_prop n "role")).unwrap_or_default ()
-  title = (11.0 * (c.zoom.max 0.3) / 0.3).min 12.0
+  off = n.is_some_and (\n -> crate::layout::offline n)
+  outside = *id == crate::layout::elsewhere ()
+  | off =
+    out.push (Rect s.0 s.1 s.2 s.3 ((14.0 * z).max 3.0) 0x00000000 (line2 ()) 1.0 true)
+  | _ =
+    out.push (Rect s.0 s.1 s.2 s.3 ((14.0 * z).max 3.0) (crate::theme::region ()) (line ()) 1.0 false)
+  icon =
+    | outside   = Icon::Globe
+    | n is Some h = host_icon h
+    | _         = Icon::Desktop
+  icol =
+    | off = faint ()
+    | _   = accent ()
+  name_col =
+    | off = mute ()
+    | _   = fg ()
+  label =
+    | outside = region_forge g l id
+    | _       = b.label.clone ()
+  sub =
+    | outside = region_owner g l id
+    | _       = (n.and_then (\n -> node_prop n "role")).unwrap_or_default ()
   | d == Fleet =
     -- Far out the name goes above the region, where the dots are not.
-    out.push (Glow (s.0 + 4.0) (s.1 - 7.0) 3.0 run)
-    out.push (Text (s.0 + 11.0) (s.1 - 7.0) 10.0 region_title b.label.clone () 700 Align::Start)
+    icon_at out icon s.0 (s.1 - 20.0) 14.0 icol
+    out.push (Text (s.0 + 19.0) (s.1 - 13.0) 11.0 name_col label.clone () 600 Align::Start)
+    counts = state_counts g l id
+    | !counts.is_empty () =
+      out.push (Text (s.0 + 25.0 + tw (&label) 11.0 600) (s.1 - 13.0) 10.5 (faint ()) counts 400 Align::Start)
   | s.2 > 40.0 =
-    ty = s.1 + (20.0 * c.zoom).min 14.0
-    out.push (Glow (s.0 + 14.0) ty 4.0 run)
-    text_at out (s.0 + 24.0) ty title region_title (&b.label) 700 (s.2 - 30.0)
-    | d >= Hosts && !sub.is_empty () =
-      text_at out (s.0 + 30.0 + (b.label.chars ().count () as f64) * title * 0.6) ty title muted (&sub) 400 (s.2 - 40.0 - (b.label.chars ().count () as f64) * title * 0.6)
+    size = (13.0 * z).max 11.0
+    hy = s.1 + 19.0 * z.max 0.6
+    icon_at out icon (s.0 + 14.0 * z) (hy - 8.0 * size / 13.0) (16.0 * size / 13.0) icol
+    nx = s.0 + 14.0 * z + 24.0 * size / 13.0
+    text_at out nx hy size name_col (&label) 600 (s.2 - 40.0)
+    sx = nx + tw (&label) size 600 + 8.0 * size / 13.0
+    right =
+      | !off && n.is_some_and (\n -> state_of n == "online") = tw "online" (size * 0.885) 600 + 26.0 * z
+      | _ = 0.0
+    sub_w = s.0 + s.2 - sx - right - 10.0
+    region_sub out (&sub) sx hy (size * 0.96) sub_w
+    region_online out (right > 0.0) (s.0 + s.2 - 14.0 * z) hy (size * 0.885) z
+    region_why out (off && d >= Glance) n s z
   ()
 
--- A slot (or a host's own sessions): a dashed box with its name; far out
--- the region alone stands for it.
+region_sub : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> ()
+region_sub out sub x y size width =
+  | !sub.is_empty () =
+    text_at out x y size (mute ()) sub 400 width
+  ()
+
+-- A reachable host's "online", at the header's right.
+region_online : &mut Vec Mark -> bool -> f64 -> f64 -> f64 -> f64 -> ()
+region_online out on right y size z =
+  | on && size >= 9.0 =
+    out.push (Text right y size (green ()) ("online".to_string ()) 600 Align::End)
+    out.push (Figure Shape::Disc (right - tw "online" size 600 - 9.0 * z) y (3.5 * z) (green ()) (green ()) 0.0)
+  ()
+
+-- Why an offline host has nothing in it.
+region_why : &mut Vec Mark -> bool -> Option (&Node) -> (f64, f64, f64, f64) -> f64 -> ()
+region_why out on n s z =
+  | on =
+    why = (n.and_then (\n -> node_prop n "why")).unwrap_or ("Not reachable.".to_string ())
+    icon_at out Icon::Offline (s.0 + 14.0 * z) (s.1 + 40.0 * z) (14.0 * z) (faint ())
+    lines = wrapped (&why) (s.2 - 64.0 * z) (12.0 * z)
+    (lines.iter ().enumerate ()).for_each (\p -> text_at out (s.0 + 36.0 * z) (s.1 + (47.0 + 18.0 * (p.0 as f64)) * z) (12.0 * z) (faint ()) p.1 400 (s.2 - 50.0 * z))
+  ()
+
+-- The name of the region elsewhere: the forge its things live on.
+region_forge : &Graph -> &Layout -> &String -> String
+region_forge g l id =
+  forges = ((l.bodies.iter ().filter (\kv -> kv.1.parent.as_ref () == Some id)).filter_map (\kv -> (g.nodes.get (kv.0.as_str ())).and_then (\n -> node_prop n "forge"))).collect () : BTreeSet String
+  | forges.len () == 1 = (forges.into_iter ().next ()).unwrap_or_default ()
+  | _ = "elsewhere".to_string ()
+
+-- What the region elsewhere holds is from: "Industrial" when every PR and
+-- issue there names one owner.
+region_owner : &Graph -> &Layout -> &String -> String
+region_owner g l id =
+  owners = ((l.bodies.iter ().filter (\kv -> kv.1.parent.as_ref () == Some id)).filter_map (\kv -> (g.nodes.get (kv.0.as_str ())).and_then (\n -> node_prop n "owner"))).collect () : BTreeSet String
+  | owners.len () == 1 = (owners.into_iter ().next ()).unwrap_or_default ()
+  | _ = String::new ()
+
+-- "2 running · 1 waiting": the sessions in a region by state (far out).
+state_counts : &Graph -> &Layout -> &String -> String
+state_counts g l id =
+  inside = ((l.bodies.iter ().filter (\kv -> kv.1.role == Role::Card && (crate::layout::ancestors l (kv.0.as_str ())).contains (id))).filter_map (\kv -> g.nodes.get (kv.0.as_str ()))).map (\n -> session_state n)
+  counts = inside.fold (BTreeMap::new ()) (\acc st -> counted acc st)
+  parts = ((["waiting", "running", "idle"].iter ()).filter_map (\st -> (counts.get (*st)).map (\k -> "{k} {st}"))).collect () : Vec String
+  parts.join " · "
+
+counted : BTreeMap (&'static str) usize -> &'static str -> BTreeMap (&'static str) usize
+counted acc st =
+  mut m = acc
+  *(m.entry (st)).or_insert 0 += 1
+  m
+
+-- A slot: a dashed outline with its label sitting on the top border; an
+-- empty one is the button that starts a session there. A host's own
+-- sessions have no outline.
 container_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> ()
 container_marks out g l id b c d =
-  | d >= Hosts =
+  bare = !(l.bodies.values ().any (\x -> x.parent.as_deref () == Some (id.as_str ())))
+  z = c.zoom
+  | d >= Hosts && !id.starts_with "group:" =
     s = screen_box b c
-    out.push (Rect s.0 s.1 s.2 s.3 (10.0 * c.zoom) 0x00000000 slot_ink 1.0 true)
-    | sized 11.0 c 11.0 is Some size =
-      text_at out (s.0 + 12.0 * c.zoom) (s.1 + 14.0 * c.zoom) size muted (&b.label) 400 (s.2 - 20.0 * c.zoom)
-    bare = !(l.bodies.values ().any (\x -> x.parent.as_deref () == Some (id.as_str ())))
-    _g = g
-    | d >= Glance && bare && !id.starts_with "group:" =
-      out.push (Rect (s.0 + 12.0 * c.zoom) (s.1 + 34.0 * c.zoom) (s.2 - 24.0 * c.zoom) (64.0 * c.zoom) (10.0 * c.zoom) 0x00000000 line_ink 1.0 true)
-      | sized 12.0 c 13.0 is Some size =
-        text_at out (s.0 + s.2 / 2.0 - 60.0 * c.zoom) (s.1 + 66.0 * c.zoom) size muted "+  Start a session here" 400 (s.2 - 24.0 * c.zoom)
+    out.push (Rect s.0 s.1 s.2 s.3 (11.0 * z) 0x00000000 (line2 ()) 1.0 true)
+    | bare && d >= Glance =
+      num = ((g.nodes.get (id.as_str ())).and_then (\n -> node_prop n "slot")).unwrap_or ((id.trim_start_matches "slot:").to_string ())
+      text = "Start a session in slot {num}"
+      size = 12.0 * z
+      w = tw (&text) size 400 + 20.0 * z
+      x0 = s.0 + (s.2 - w) / 2.0
+      icon_at out Icon::Plus x0 (s.1 + s.3 / 2.0 - 7.0 * z) (14.0 * z) (faint ())
+      text_at out (x0 + 20.0 * z) (s.1 + s.3 / 2.0) size (faint ()) (&text) 400 (s.2 - 20.0)
+      out.push (Hot s.0 s.1 s.2 s.3 "start:{id}")
+    | !bare && 11.0 * z >= 9.0 =
+      size = 11.0 * z
+      tx = s.0 + 12.0 * z
+      label = fitted_text (&b.label) (s.2 - 60.0 * z) size
+      w = 6.0 * z + 14.0 * z + 5.0 * z + tw (&label) size 400 + 6.0 * z
+      out.push (Rect tx (s.1 - 9.0 * z) w (18.0 * z) 0.0 (bg ()) 0x00000000 0.0 false)
+      icon_at out Icon::SlotIcon (tx + 6.0 * z) (s.1 - 7.0 * z) (14.0 * z) (faint ())
+      out.push (Text (tx + 25.0 * z) s.1 size (faint ()) label 400 Align::Start)
   ()
 
--- A chip: an artifact beside what touched it.
+-- A chip: a thing a session touched (a branch, a file), or what lives
+-- elsewhere (a PR, an issue) as a small card.
 chip_marks : &mut Vec Mark -> &Graph -> &String -> &Body -> &Camera -> Detail -> ()
 chip_marks out g id b c d =
   s = screen_box b c
+  z = c.zoom
   n = g.nodes.get (id.as_str ())
   kind = (n.map (\n -> n.kind.clone ())).unwrap_or (Kind::Other (String::new ()))
-  dot = colour_of (&kind)
-  outside = kind == Kind::PullRequest || kind == Kind::Issue
-  border =
-    | outside = 0x4a3d6eff
-    | _       = 0x3a4652ff
-  bg =
-    | outside = 0x151226ff
-    | _       = 0x121a21ff
+  outside = kind == Kind::PullRequest || kind == Kind::Issue || kind == Kind::Task
+  note = (n.and_then (\n -> chip_note n)).unwrap_or_default ()
+  icon = (n.map (\n -> chip_icon n (&note))).unwrap_or (Icon::File)
+  col = kind_colour (&kind)
   | d == Fleet =
-    out.push (Figure Shape::Square (s.0 + s.2 / 2.0) (s.1 + s.3 / 2.0) 2.5 dot dot 0.0)
+    icon_at out icon (s.0 + s.2 / 2.0 - 4.0) (s.1 + s.3 / 2.0 - 4.0) 8.0 col
+  | outside =
+    out.push (Rect s.0 s.1 s.2 s.3 (11.0 * z) (raised ()) (line2 ()) 1.0 false)
+    y1 = s.1 + 18.0 * z
+    icon_at out icon (s.0 + 12.0 * z) (y1 - 7.0 * z) (14.0 * z) col
+    parts = (n.map (\n -> outside_parts n)).unwrap_or ((b.label.clone (), String::new ()))
+    text_at out (s.0 + 33.0 * z) y1 (12.0 * z) (fg ()) (&parts.0) 600 (s.2 * 0.5)
+    note_right out (&note) (s.0 + s.2 - 12.0 * z) y1 (11.0 * z) z
+    text_at out (s.0 + 12.0 * z) (s.1 + 38.0 * z) (12.0 * z) (mute ()) (&parts.1) 400 (s.2 - 24.0 * z)
   | _ =
-    out.push (Rect s.0 s.1 s.2 s.3 (8.0 * c.zoom) bg border 1.0 false)
-    out.push (Figure Shape::Square (s.0 + 14.0 * c.zoom) (s.1 + s.3 / 2.0) ((4.0 * c.zoom).max 1.5) 0x00000000 dot 1.2)
-    note = (n.and_then (\n -> chip_note n)).unwrap_or_default ()
-    | sized 12.0 c 13.0 is Some size =
-      weight =
-        | outside = 700
-        | _       = 400
-      text_at out (s.0 + 26.0 * c.zoom) (s.1 + s.3 / 2.0) size soft (&b.label) weight (s.2 - 40.0 * c.zoom - (note.chars ().count () as f64) * size * 0.6)
-      | !note.is_empty () =
-        out.push (Text (s.0 + s.2 - 10.0 * c.zoom) (s.1 + s.3 / 2.0) (size * 0.92) (note_colour (&note)) note 400 Align::End)
+    out.push (Rect s.0 s.1 s.2 s.3 (8.0 * z) (panel ()) (line2 ()) 1.0 false)
+    cy = s.1 + s.3 / 2.0
+    icon_at out icon (s.0 + 10.0 * z) (cy - 7.0 * z) (14.0 * z) col
+    name = chip_name n (&b.label)
+    note_w = diff_width (&note) (11.0 * z)
+    text_at out (s.0 + 32.0 * z) cy (12.0 * z) (fg ()) (&name) mono (s.2 - 52.0 * z - note_w)
+    diff_right out (&note) (s.0 + s.2 - 10.0 * z) cy (11.0 * z) (faint ())
   ()
+
+-- A chip's name: a file's base name, else its label.
+chip_name : Option (&Node) -> &str -> String
+chip_name n label =
+  file = n.is_some_and (\n -> kind_name (&n.kind) == "File")
+  | file = (((label.rsplit ('/')).next ()).unwrap_or label).to_string ()
+  | _    = label.to_string ()
+
+-- A chip's icon: a file says how it was touched (written new, edited).
+chip_icon : &Node -> &str -> Icon
+chip_icon n note =
+  file = kind_name (&n.kind) == "File"
+  | file && note == "new" = Icon::Write
+  | file && (note.starts_with "+" || note.contains ("−")) = Icon::Edit
+  | _ = node_icon n
+
+-- A PR's or issue's two lines: "PR #2" and its title.
+outside_parts : &Node -> (String, String)
+outside_parts n =
+  split = n.label.split_once "  "
+  title = node_prop n "title"
+  | title is Some t = ((split.map (\p -> p.0.to_string ())).unwrap_or (n.label.clone ()), t)
+  | split is Some (a, b) = (a.to_string (), b.trim ().to_string ())
+  | _ = (n.label.clone (), String::new ())
 
 -- What a chip says at its right: a PR's checks, a file's change, a branch's
 -- lead.
 chip_note : &Node -> Option String
 chip_note n = ((node_prop n "note").or (node_prop n "checks")).or (node_prop n "change")
 
+-- A PR's or issue's note at the right: checks passed (an icon and
+-- "checks"), else the note in its colour.
+note_right : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> ()
+note_right out note x y size z =
+  passed = note.contains ("✓")
+  word = (note.replace "✓" "").trim ().to_string ()
+  | passed && size >= 9.0 =
+    out.push (Text x y size (green ()) word.clone () 400 Align::End)
+    icon_at out Icon::Check (x - tw (&word) size 400 - 17.0 * z) (y - 7.0 * z) (14.0 * z) (green ())
+  | !note.is_empty () = text_end out x y size (note_colour note) note 400
+  ()
+
+-- A change note ("+5 −4", "new", "33 passed · 1m 12s") ending at x: the
+-- additions green, the removals red, the rest in `rest`.
+diff_right : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> Rgba -> ()
+diff_right out note x y size rest =
+  words = (note.split (' ')).collect () : Vec (&str)
+  _end = (words.iter ().rev ()).fold x (\right word -> diff_word out word right y size rest)
+  ()
+
+diff_word : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> Rgba -> f64
+diff_word out word right y size rest =
+  col =
+    | word.starts_with "+" || word == "new" || word == "passed" = green ()
+    | word.starts_with "−" || word.starts_with "-" || word == "failed" = red ()
+    | _ = rest
+  text_end out right y size col word 400
+  right - tw (&"{word} ") size 400
+
+diff_width : &str -> f64 -> f64
+diff_width note size = tw note size 400
+
 note_colour : &str -> Rgba
 note_colour s =
-  | s.contains ("✓") || s.starts_with "+" || s == "new" || s.contains ("passed") = run
-  | s.contains ("red") || s.contains ("failed")                                    = 0xf47067ff
-  | s.contains ("needs")                                                           = wait
-  | _                                                                              = muted
+  | s.contains ("✓") || s.starts_with "+" || s == "new" || s.contains ("passed") = green ()
+  | s.contains ("red") || s.contains ("failed")                                    = red ()
+  | s.contains ("needs")                                                           = amber ()
+  | _                                                                              = faint ()
 
 -- A session, at its level of detail.
 card_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> i64 -> &Chat -> ()
@@ -376,16 +530,16 @@ card_marks out g l id b c d now chat =
       cx = s.0 + s.2 / 2.0
       cy = s.1 + s.3 / 2.0
       | st == "waiting" =
-        out.push (Glow cx cy 9.0 (alpha wait 0x40))
-      out.push (Figure Shape::Disc cx cy 5.0 col col 0.0)
+        out.push (Glow cx cy 9.0 (alpha (amber ()) 0x40))
+      out.push (Glyph (state_icon st).0 (cx - 5.0) (cy - 5.0) 10.0 col)
     | d == Hosts =
       border =
-        | st == "waiting" = wait
-        | st == "running" = run_line
-        | _               = line_ink
-      out.push (Rect s.0 s.1 s.2 s.3 ((s.3 / 2.0).min 16.0) card_bg border 1.5 sub)
-      out.push (Figure Shape::Disc (s.0 + 12.0) (s.1 + s.3 / 2.0) 3.5 col col 0.0)
-      text_at out (s.0 + 20.0) (s.1 + s.3 / 2.0) 11.0 ink (&n.label) 500 (s.2 - 26.0)
+        | st == "waiting" = amber ()
+        | _               = line2 ()
+      out.push (Rect s.0 s.1 s.2 s.3 ((s.3 / 2.0).min 16.0) (raised ()) border 1.0 sub)
+      icon_at out (state_icon st).0 (s.0 + 8.0) (s.1 + s.3 / 2.0 - 6.0) 12.0 col
+      title = (node_prop n "title").unwrap_or (n.label.clone ())
+      text_at out (s.0 + 24.0) (s.1 + s.3 / 2.0) 11.0 (fg ()) (&title) 500 (s.2 - 30.0)
     | _ =
       content = content_of g l id
       | d >= Open = open_marks out g l n (&content) s c st now (d == Deep) chat
@@ -418,10 +572,13 @@ wants p =
   what = ((node_prop p "command").or (node_prop p "what")).unwrap_or (p.label.clone ())
   "{tool} wants: {what}"
 
--- The chip at a card's top left: "waiting · 2m", "running · turn 6".
-state_chip : &Node -> &str -> i64 -> String
-state_chip n st now =
+-- A card's state words: "waiting · 2m", "running · turn 6", "idle · 41
+-- turns", "subagent · done".
+state_words : &Node -> &str -> i64 -> String
+state_words n st now =
   turns = (node_prop n "turns").unwrap_or_default ()
+  sub = (node_prop n "subagent").unwrap_or_default ()
+  | !sub.is_empty () && st != "running" && st != "waiting" = "subagent · {sub}"
   | st == "waiting" && now > n.since = "waiting · {age (now - n.since)}"
   | st == "waiting"                  = "waiting".to_string ()
   | st == "running" && !turns.is_empty () = "running · turn {turns}"
@@ -437,111 +594,124 @@ latest_of n content =
   | last_text is Some t          = t
   | _                            = ((node_prop n "waits for").map (\w -> "waits for {w}")).unwrap_or_default ()
 
-count_kind : &[Node] -> &str -> String
-count_kind content kind =
-  k = (content.iter ().filter (\m -> kind_name (&m.kind) == kind)).count ()
-  "{k}"
-
-counts_of : &Node -> &[Node] -> String
-counts_of n content =
-  turns = (node_prop n "turns").unwrap_or (count_kind content "Turn")
-  tools = (node_prop n "tool calls").unwrap_or (count_kind content "ToolCall")
-  ctx = ((node_prop n "context").map (\x -> " · {x} ctx")).unwrap_or_default ()
-  "{turns} turns · {tools} tool calls{ctx}"
-
--- A card: the state chip and model, the title, the latest line (and the
--- pending question's buttons), the counts.
+-- A card at a glance: state icon and words, the model at the right; the
+-- title; the latest line (two lines at most); the todo bar. A subagent's is
+-- dashed; one waiting on you has an amber border and its two answers.
 glance_marks : &mut Vec Mark -> &Node -> &[Node] -> (f64, f64, f64, f64) -> &Camera -> &str -> i64 -> ()
 glance_marks out n content s c st now =
   z = c.zoom
   sub = (node_prop n "subagent").is_some ()
   border =
-    | st == "waiting" = wait
-    | st == "running" = run_line
-    | _               = line_ink
-  | st == "waiting" =
-    out.push (Rect (s.0 - 5.0 * z) (s.1 - 5.0 * z) (s.2 + 10.0 * z) (s.3 + 10.0 * z) (16.0 * z) (alpha wait 0x1f) 0x00000000 0.0 false)
-  out.push (Rect s.0 s.1 s.2 s.3 (10.0 * z) card_bg border ((2.0 * z).max 1.0) sub)
-  x = s.0 + 12.0 * z
-  w = s.2 - 24.0 * z
-  chip = state_chip n st now
-  model = (node_prop n "model").unwrap_or_default ()
-  y0 = s.1 + 18.0 * z
-  chip_marks_at out x y0 z (&chip) st
-  | !model.is_empty () =
-    out.push (Text (s.0 + s.2 - 12.0 * z) y0 (10.0 * z) muted model 400 Align::End)
+    | st == "waiting" = amber ()
+    | _               = line2 ()
+  out.push (Rect s.0 s.1 s.2 s.3 (11.0 * z) (raised ()) border 1.0 sub)
+  x = s.0 + 14.0 * z
+  w = s.2 - 28.0 * z
+  y0 = s.1 + 20.0 * z
+  icon =
+    | sub = Icon::Subagent
+    | _   = (state_icon st).0
+  col = state_colour st
+  icon_at out icon x (y0 - 7.0 * z) (14.0 * z) col
+  words = state_words n st now
+  text_at out (x + 20.0 * z) y0 (11.5 * z) col (&words) 600 (w - 60.0 * z)
+  right =
+    | sub && st != "running" = age ((now - n.since).max 0)
+    | _                      = ((node_prop n "model").map (\m -> (((m.split " · ").next ()).unwrap_or "").to_string ())).unwrap_or_default ()
+  | !right.is_empty () =
+    text_end out (s.0 + s.2 - 14.0 * z) y0 (11.5 * z) (faint ()) (&right) 500
   title = (node_prop n "title").unwrap_or (n.label.clone ())
-  text_at out x (s.1 + 42.0 * z) (13.0 * z) ink (&title) 600 w
-  text_at out x (s.1 + 64.0 * z) (11.0 * z) soft (&latest_of n content) 400 w
-  | (pending_of content).is_some () =
-    button out x (s.1 + 78.0 * z) z "Allow" true
-    button out (x + 56.0 * z) (s.1 + 78.0 * z) z "Deny" false
-  text_at out x (s.1 + s.3 - 14.0 * z) (10.0 * z) muted (&counts_of n content) 400 w
+  text_at out x (s.1 + 42.0 * z) (14.0 * z) (fg ()) (&title) 600 w
+  latest = latest_of n content
+  lines = (((spans_wrapped (&latest) w (12.0 * z)).into_iter ()).take 2).collect () : Vec (Vec (String, bool))
+  (lines.iter ().enumerate ()).for_each (\p -> spans_at out x (s.1 + (63.0 + 17.5 * (p.0 as f64)) * z) (12.0 * z) (mute ()) p.1)
+  | (node_prop n "todo") is Some t =
+    todo_marks out (&t) x (s.1 + s.3 - 41.0 * z) w z
+  | (pending_of content) is Some p && s.3 > 130.0 * z =
+    _x = hot_button out x (s.1 + s.3 - 38.0 * z) z "Allow once" true (&"allow:{p.id}")
   ()
 
-chip_marks_at : &mut Vec Mark -> f64 -> f64 -> f64 -> &str -> &str -> ()
-chip_marks_at out x y z text st =
-  size = 10.0 * z
-  w = (text.chars ().count () as f64) * size * 0.6 + 14.0 * z
-  | st == "waiting" =
-    out.push (Rect x (y - 8.0 * z) w (16.0 * z) (8.0 * z) wait 0x00000000 0.0 false)
-    out.push (Text (x + 7.0 * z) y size wait_ink text.to_string () 700 Align::Start)
-  | st == "running" =
-    out.push (Figure Shape::Disc (x + 4.0 * z) y (4.0 * z) run run 0.0)
-    out.push (Text (x + 14.0 * z) y size run_ink text.to_string () 600 Align::Start)
-  | _ =
-    out.push (Figure Shape::Disc (x + 4.0 * z) y (4.0 * z) idle idle 0.0)
-    out.push (Text (x + 14.0 * z) y size soft text.to_string () 400 Align::Start)
+-- "todo 3 / 5" and its bar.
+todo_marks : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> ()
+todo_marks out t x y w z =
+  parts = (t.split ('/')).map (\p -> (p.trim ().parse () : Result f64 std::num::ParseFloatError).unwrap_or 0.0)
+  nums = parts.collect () : Vec f64
+  done = (nums.first ()).copied ().unwrap_or 0.0
+  all = ((nums.get 1).copied ().unwrap_or 1.0).max 1.0
+  text = "todo {done} / {all}"
+  icon_at out Icon::Todo x (y - 7.0 * z) (14.0 * z) (faint ())
+  text_at out (x + 22.0 * z) y (11.0 * z) (faint ()) (&text) 400 (w * 0.5)
+  bx = x + 22.0 * z + tw (&text) (11.0 * z) 400 + 8.0 * z
+  bw = (x + w - bx).max 0.0
+  out.push (Rect bx (y - 2.0 * z) bw (4.0 * z) (2.0 * z) (line ()) 0x00000000 0.0 false)
+  out.push (Rect bx (y - 2.0 * z) (bw * (done / all).min 1.0) (4.0 * z) (2.0 * z) (green ()) 0x00000000 0.0 false)
   ()
 
-button : &mut Vec Mark -> f64 -> f64 -> f64 -> &str -> bool -> ()
+-- A button with its hotspot; returns the x after it.
+hot_button : &mut Vec Mark -> f64 -> f64 -> f64 -> &str -> bool -> &str -> f64
+hot_button out x y z text primary action =
+  w = button out x y z text primary
+  out.push (Hot x y w (28.0 * z) action.to_string ())
+  x + w + 6.0 * z
+
+-- A button in the permission block: Allow filled amber, the rest outlined;
+-- returns its width.
+button : &mut Vec Mark -> f64 -> f64 -> f64 -> &str -> bool -> f64
 button out x y z text primary =
-  size = 11.0 * z
-  w = (text.chars ().count () as f64) * size * 0.6 + 16.0 * z
-  h = 22.0 * z
+  size = 12.0 * z
+  weight =
+    | primary = 700
+    | _       = 400
+  w = tw text size weight + 24.0 * z
+  h = 28.0 * z
   | primary =
-    out.push (Rect x y w h (5.0 * z) wait 0x00000000 0.0 false)
-    out.push (Text (x + 8.0 * z) (y + h / 2.0) size wait_ink text.to_string () 700 Align::Start)
+    out.push (Rect x y w h (7.0 * z) (amber ()) 0x00000000 0.0 false)
+    out.push (Text (x + 12.0 * z) (y + h / 2.0) size (amberink ()) text.to_string () 700 Align::Start)
   | _ =
-    out.push (Rect x y w h (5.0 * z) 0x00000000 wait_line 1.0 false)
-    out.push (Text (x + 8.0 * z) (y + h / 2.0) size wait_soft text.to_string () 400 Align::Start)
-  ()
+    out.push (Rect x y w h (7.0 * z) 0x00000000 (ambersoft ()) 1.0 false)
+    out.push (Text (x + 12.0 * z) (y + h / 2.0) size (fg ()) text.to_string () 400 Align::Start)
+  w
 
--- An opened session: its chat. The header (state, title, chips, the context
--- and cost meter), the thread (prompts, replies as markdown, thoughts folded,
--- tool calls with a line to what they touched, close up their output; the
--- pending request with its three answers; queued prompts; what is being
--- written now), bottom-anchored and scrolled by its arrows, and the composer
+-- An opened session: its whole chat, in place (§3.5). The header (the wait
+-- pill, the title, Fork and Stop; its tags, tokens and cost), the thread
+-- (your prompts, thoughts folded, replies with inline code, a row per tool
+-- call, close up its output; the pending request with its three answers;
+-- queued prompts; what is being written now), top-down while it fits and
+-- bottom-anchored and scrolled by its arrows when not, and the composer
 -- (the shell lays its text box over it). Clickable parts are `Hot` marks.
 open_marks : &mut Vec Mark -> &Graph -> &Layout -> &Node -> &[Node] -> (f64, f64, f64, f64) -> &Camera -> &str -> i64 -> bool -> &Chat -> ()
 open_marks out g l n content s c st now deep chat =
   z = c.zoom
-  border =
-    | st == "waiting" = wait
-    | st == "running" = run_line
-    | _               = line_ink
-  | st == "waiting" =
-    out.push (Rect (s.0 - 6.0 * z) (s.1 - 6.0 * z) (s.2 + 12.0 * z) (s.3 + 12.0 * z) (18.0 * z) (alpha wait 0x1f) 0x00000000 0.0 false)
-  out.push (Rect s.0 s.1 s.2 s.3 (14.0 * z) card_bg border ((2.0 * z).max 1.0) false)
-  x = s.0 + 14.0 * z
-  w = s.2 - 28.0 * z
-  -- Header.
-  chip_text =
-    | st == "waiting" && now > n.since = "waiting on you · {age (now - n.since)}"
-    | _                                = state_chip n st now
-  chip_marks_at out x (s.1 + 22.0 * z) z (&chip_text) st
+  ring =
+    | st == "waiting" = amber ()
+    | _               = accent ()
+  out.push (Shadow s.0 (s.1 + 24.0 * z) s.2 s.3 (14.0 * z) (24.0 * z) 0x00000059)
+  out.push (Rect (s.0 - 2.75 * z) (s.1 - 2.75 * z) (s.2 + 5.5 * z) (s.3 + 5.5 * z) (16.75 * z) 0x00000000 (alpha ring 0x1f) (4.0 * z) false)
+  out.push (Rect s.0 s.1 s.2 s.3 (14.0 * z) (panel ()) ring (1.5 * z) false)
+  x = s.0 + 16.0 * z
+  w = s.2 - 32.0 * z
+  -- Header, row 1: the state pill, the title, Fork and Stop.
+  y1 = s.1 + 27.0 * z
+  pill = open_pill n st now
+  px = pill_marks out x y1 z (&pill) st
+  stop_x = s.0 + s.2 - 16.0 * z - 30.0 * z
+  fork_x = stop_x - 6.0 * z - 30.0 * z
   title = (node_prop n "title").unwrap_or (n.label.clone ())
-  tx = x + ((chip_text.chars ().count () as f64) * 10.0 * 0.6 + 26.0) * z
-  text_at out tx (s.1 + 22.0 * z) (14.0 * z) ink (&title) 600 (s.0 + s.2 - tx - 14.0 * z)
+  text_at out (px + 8.0 * z) y1 (14.5 * z) (fg ()) (&title) 600 (fork_x - px - 16.0 * z)
+  icon_button out fork_x (y1 - 15.0 * z) z Icon::Fork (mute ()) (&"fork:{n.id}")
+  icon_button out stop_x (y1 - 15.0 * z) z Icon::Stop (red ()) (&"stop:{n.id}")
+  -- Row 2: model and effort, branch, repository; tokens and cost.
+  y2 = s.1 + 63.0 * z
   used = ((content.iter ().rev ()).find (\m -> kind_name (&m.kind) == "Usage")).and_then (\u -> node_prop u "model")
-  chips = [model_chip ((node_prop n "model").or used) (node_prop n "effort"), (node_prop n "branch"), (node_prop n "repo"), mode_chip (node_prop n "permission_mode")].into_iter ().flatten ().collect () : Vec String
-  _next = chips.iter ().fold x (\acc t -> tag out acc (s.1 + 46.0 * z) z t)
-  meter_marks out n content (s.0 + s.2 - 14.0 * z) (s.1 + 46.0 * z) z
-  out.push (Line s.0 (s.1 + 62.0 * z) (s.0 + s.2) (s.1 + 62.0 * z) 1.0 0x1f2c37ff)
-  -- Thread: laid out from 0, then moved so its latest line sits at the
-  -- bottom (or its first at the top while it is short), cut to its room.
-  top0 = s.1 + 70.0 * z
-  bottom = s.1 + s.3 - 92.0 * z
+  model = (node_prop n "model").or used
+  tags = [((model_chip model (node_prop n "effort")), Icon::AgentIcon, false), (node_prop n "branch", Icon::Branch, true), (node_prop n "repo", Icon::Repo, false), (mode_chip (node_prop n "permission_mode"), Icon::Perm, false)].to_vec ()
+  _next = tags.iter ().fold x (\acc t -> tag_marks out acc y2 z t)
+  meter_marks out n content (s.0 + s.2 - 16.0 * z) y2 z
+  out.push (Line s.0 (s.1 + 86.0 * z) (s.0 + s.2) (s.1 + 86.0 * z) 1.0 (line ()))
+  -- Thread: laid out from 0, then placed from the top while it fits, else
+  -- with its latest line at the bottom; cut to its room.
+  top0 = s.1 + 98.0 * z
+  bottom = s.1 + s.3 - 88.0 * z
   results = results_in g content
   mut items = Vec::new ()
   dir = (node_prop n "dir").unwrap_or_default ()
@@ -555,56 +725,121 @@ open_marks out g l n content s c st now deep chat =
   placed = ((items.iter ()).filter_map (\m -> moved m dy top bottom)).collect () : Vec Mark
   links_marks out g l c (&placed) (s.0 + s.2)
   out.extend placed
-  arrow_when out (h > room && up < h - room - 1.0) (s.0 + s.2 / 2.0 - 40.0 * z) (top - 24.0 * z) z "▲ earlier" (&"up:{n.id}")
-  arrow_when out (up > 0.0) (s.0 + s.2 / 2.0 - 40.0 * z) (bottom - 26.0 * z) z "▼ latest" (&"down:{n.id}")
-  -- Composer.
-  out.push (Rect s.0 (s.1 + s.3 - 84.0 * z) s.2 (84.0 * z) (0.0) 0x0f171eff 0x00000000 0.0 false)
-  out.push (Line s.0 (s.1 + s.3 - 84.0 * z) (s.0 + s.2) (s.1 + s.3 - 84.0 * z) 1.0 0x1f2c37ff)
-  out.push (Rect x (s.1 + s.3 - 70.0 * z) (w - 46.0 * z) (40.0 * z) (8.0 * z) canvas_bg line_ink 1.0 false)
-  text_at out (x + 10.0 * z) (s.1 + s.3 - 50.0 * z) (13.0 * z) muted "Reply, / for commands, @ for anything in the graph" 400 (w - 66.0 * z)
-  out.push (Hot x (s.1 + s.3 - 70.0 * z) (w - 46.0 * z) (40.0 * z) "compose:{n.id}")
-  out.push (Rect (x + w - 38.0 * z) (s.1 + s.3 - 70.0 * z) (38.0 * z) (40.0 * z) (8.0 * z) 0x5ec4d8ff 0x00000000 0.0 false)
-  out.push (Text (x + w - 19.0 * z) (s.1 + s.3 - 50.0 * z) (16.0 * z) 0x08222aff ("→".to_string ()) 700 Align::Centre)
-  out.push (Hot (x + w - 38.0 * z) (s.1 + s.3 - 70.0 * z) (38.0 * z) (40.0 * z) "send:{n.id}")
-  hint =
-    | st == "running" = "Enter queues · Esc interrupts · drag a node here to mention it"
-    | _               = "Enter sends · Esc interrupts · drag a node here to mention it"
-  text_at out x (s.1 + s.3 - 16.0 * z) (11.0 * z) muted hint 400 w
+  arrow_when out (h > room && up < h - room - 1.0) (s.0 + s.2 / 2.0 - 40.0 * z) (top - 30.0 * z) z "▲ earlier" (&"up:{n.id}")
+  arrow_when out (up > 0.0) (s.0 + s.2 / 2.0 - 40.0 * z) (bottom - 30.0 * z) z "▼ latest" (&"down:{n.id}")
+  composer_marks out n s z st
   ()
 
--- The model chip: the session's model (vpilot 0.6, else its latest usage's)
+-- The wait pill's words: "waiting on you · 2m", or the state's.
+open_pill : &Node -> &str -> i64 -> String
+open_pill n st now =
+  | st == "waiting" && now > n.since = "waiting on you · {age (now - n.since)}"
+  | st == "waiting"                  = "waiting on you".to_string ()
+  | _                                = state_words n st now
+
+-- A state pill (icon and words on a tinted patch); returns its right edge.
+pill_marks : &mut Vec Mark -> f64 -> f64 -> f64 -> &str -> &str -> f64
+pill_marks out x y z text st =
+  size = 11.5 * z
+  w = 8.0 * z + 14.0 * z + 5.0 * z + tw text size 600 + 8.0 * z
+  col = state_colour st
+  bgc =
+    | st == "waiting" = amberbg ()
+    | _               = raised ()
+  icon =
+    | st == "waiting" = Icon::Wait
+    | _               = (state_icon st).0
+  out.push (Rect x (y - 11.0 * z) w (22.0 * z) (6.0 * z) bgc 0x00000000 0.0 false)
+  icon_at out icon (x + 8.0 * z) (y - 7.0 * z) (14.0 * z) col
+  text_at out (x + 27.0 * z) y size col text 600 (w)
+  x + w
+
+-- A 30 px square button with an icon, and its hotspot.
+icon_button : &mut Vec Mark -> f64 -> f64 -> f64 -> Icon -> Rgba -> &str -> ()
+icon_button out x y z icon col action =
+  out.push (Rect x y (30.0 * z) (30.0 * z) (7.0 * z) (raised ()) (line ()) 1.0 false)
+  icon_at out icon (x + 8.0 * z) (y + 8.0 * z) (14.0 * z) col
+  out.push (Hot x y (30.0 * z) (30.0 * z) action.to_string ())
+  ()
+
+-- A tag in the open card's header (an icon and words, a branch in mono);
+-- returns the next x.
+tag_marks : &mut Vec Mark -> f64 -> f64 -> f64 -> &(Option String, Icon, bool) -> f64
+tag_marks out x y z t =
+  | (t.0.as_ref ()) is Some text =
+    size = 11.5 * z
+    weight =
+      | t.2 = mono
+      | _   = 400
+    w = 8.0 * z + 14.0 * z + 5.0 * z + tw (text.as_str ()) size weight + 8.0 * z
+    out.push (Rect x (y - 11.0 * z) w (22.0 * z) (6.0 * z) (raised ()) (line ()) 1.0 false)
+    icon_at out t.1 (x + 8.0 * z) (y - 7.0 * z) (14.0 * z) (mute ())
+    out.push (Text (x + 27.0 * z) y size (mute ()) text.clone () weight Align::Start)
+    x + w + 8.0 * z
+  | _ = x
+
+-- The composer: the field (the shell's text box goes over it), Send, and
+-- the hint row.
+composer_marks : &mut Vec Mark -> &Node -> (f64, f64, f64, f64) -> f64 -> &str -> ()
+composer_marks out n s z st =
+  top = s.1 + s.3 - 80.0 * z
+  out.push (Line s.0 top (s.0 + s.2) top 1.0 (line ()))
+  bx = s.0 + 12.0 * z
+  bw = s.2 - 24.0 * z
+  by = top + 10.0 * z
+  bh = 38.0 * z
+  out.push (Rect bx by bw bh (9.0 * z) (bg ()) (line2 ()) 1.0 false)
+  icon_at out Icon::At (bx + 12.0 * z) (by + bh / 2.0 - 7.0 * z) (14.0 * z) (faint ())
+  text_at out (bx + 34.0 * z) (by + bh / 2.0) (13.0 * z) (faint ()) "Reply, / for commands, @ for anything in the graph" 400 (bw - 80.0 * z)
+  out.push (Hot bx by (bw - 40.0 * z) bh "compose:{n.id}")
+  sx = bx + bw - 6.0 * z - 28.0 * z
+  sy = by + 5.0 * z
+  out.push (Rect sx sy (28.0 * z) (28.0 * z) (7.0 * z) (accent ()) 0x00000000 0.0 false)
+  icon_at out Icon::Send (sx + 7.0 * z) (sy + 7.0 * z) (14.0 * z) (accentink ())
+  out.push (Hot sx sy (28.0 * z) (28.0 * z) "send:{n.id}")
+  hy = by + bh + 15.0 * z
+  first =
+    | st == "running" = "Enter queues"
+    | _               = "Enter sends"
+  text_at out bx hy (11.0 * z) (faint ()) first 400 (bw * 0.3)
+  text_at out (bx + tw first (11.0 * z) 400 + 12.0 * z) hy (11.0 * z) (faint ()) "Esc interrupts" 400 (bw * 0.3)
+  model = ((node_prop n "model").map (\m -> (((m.split " · ").next ()).unwrap_or "").to_string ())).unwrap_or_default ()
+  effort = (node_prop n "effort").map (\e -> "effort {e}")
+  ex = bx + bw - 6.0 * z
+  mx =
+    | effort is Some e =
+      text_end out ex hy (11.0 * z) (faint ()) (&e) 400
+      ex - tw (&e) (11.0 * z) 400 - 12.0 * z
+    | _ = ex
+  | !model.is_empty () =
+    text_end out mx hy (11.0 * z) (faint ()) (&model) 400
+    icon_at out Icon::AgentIcon (mx - tw (&model) (11.0 * z) 400 - 18.0 * z) (hy - 7.0 * z) (14.0 * z) (faint ())
+  ()
+
+-- The model tag: the session's model (vpilot 0.6, else its latest usage's)
 -- and its effort.
 pub model_chip : Option String -> Option String -> Option String
 model_chip model effort =
-  | model is Some m && effort is Some e && !e.is_empty () = Some "{m} · {e}"
+  | model is Some m && effort is Some e && !e.is_empty () && !m.contains (" · ") = Some "{m} · {e}"
   | _ = model
 
--- A permission mode other than the default, as a chip.
+-- A permission mode other than the default, as a tag.
 pub mode_chip : Option String -> Option String
 mode_chip mode = mode.filter (\m -> !m.is_empty () && m != "default")
 
--- The header's meter: the context the latest call held (a bar out of 200k)
--- and the cost so far; a session's own `context`/`cost` without Usage.
+-- The header's tokens and cost: "41k · $0.38" in mono, from the latest
+-- usage (or the session's own `context` and `cost`).
 meter_marks : &mut Vec Mark -> &Node -> &[Node] -> f64 -> f64 -> f64 -> ()
 meter_marks out n content right y z =
   m = meter content
   cost = (node_prop n "cost").unwrap_or_default ()
   own = (node_prop n "context").map (\ctx -> "{ctx} · {cost}")
-  | m.0 > 0 =
-    frac = ((m.0 as f64) / 200000.0).min 1.0
-    bw = 56.0 * z
-    out.push (Rect (right - bw) (y - 3.0 * z) bw (6.0 * z) (3.0 * z) 0x17222cff 0x00000000 0.0 false)
-    out.push (Rect (right - bw) (y - 3.0 * z) (bw * frac) (6.0 * z) (3.0 * z) (meter_colour frac) 0x00000000 0.0 false)
-    out.push (Text (right - bw - 8.0 * z) y (11.0 * z) muted (meter_text m) 400 Align::End)
-  | own is Some t =
-    out.push (Text right y (11.0 * z) muted t 400 Align::End)
+  text =
+    | m.0 > 0 = Some (meter_text m)
+    | _       = own
+  | text is Some t =
+    text_end out right y (11.5 * z) (faint ()) (&t) mono
   ()
-
-meter_colour : f64 -> Rgba
-meter_colour f =
-  | f > 0.85 = 0xf47067ff
-  | f > 0.6  = wait
-  | _        = 0x5ec4d8ff
 
 -- Each tool call's result (`result_of`), found once per open card.
 results_in : &Graph -> &[Node] -> BTreeMap String Node
@@ -613,7 +848,8 @@ results_in g content =
   ids = calls.collect () : BTreeSet String
   (((g.edges.values ()).filter (\e -> e.pred == "result_of" && ids.contains (&e.to))).filter_map (\e -> ((g.nodes.get (e.from.as_str ())).cloned ()).map (\r -> (e.to.clone (), r)))).collect ()
 
--- A line from each tool row on screen to what it touched (its file chip).
+-- A line from each tool row on screen to what it touched (its file chip),
+-- in violet: the open session's edges.
 links_marks : &mut Vec Mark -> &Graph -> &Layout -> &Camera -> &[Mark] -> f64 -> ()
 links_marks out g l c placed right =
   rows = ((placed.iter ()).filter_map (\m -> row_of m)).collect () : BTreeMap String f64
@@ -636,9 +872,8 @@ link out l c to pred x0 y0 =
     x1 = q.0
     y1 = q.1 + q.3 / 2.0
     bend = ((x1 - x0).abs () / 2.0).max 12.0
-    col = edge_colour (pred)
-    out.push (Curve x0 y0 (x0 + bend) y0 (x1 - bend) y1 x1 y1 1.2 col false)
-    out.push (Arrow x1 y1 1.0 0.0 col)
+    out.push (Curve x0 y0 (x0 + bend) y0 (x1 - bend) y1 x1 y1 1.3 (violet ()) false)
+    edge_label out pred ((x0 + x1) / 2.0) ((y0 + y1) / 2.0) c
   ()
 
 -- A thread mark moved down by `dy`, kept while it is inside [top, bottom]
@@ -646,9 +881,12 @@ link out l c to pred x0 y0 =
 moved : &Mark -> f64 -> f64 -> f64 -> Option Mark
 moved m dy top bottom =
   | m is Text x y size col t weight align = inside ((*y) + dy) top bottom (Text (*x) ((*y) + dy) (*size) (*col) (t.clone ()) (*weight) (*align))
+  | m is Spans x y size col runs = inside ((*y) + dy) top bottom (Spans (*x) ((*y) + dy) (*size) (*col) (runs.clone ()))
+  | m is Glyph i x y size col = inside ((*y) + dy + (*size) / 2.0) top bottom (Glyph (*i) (*x) ((*y) + dy) (*size) (*col))
   | m is Figure shape x y r f s sw = inside ((*y) + dy) top bottom (Figure (*shape) (*x) ((*y) + dy) (*r) (*f) (*s) (*sw))
   | m is Line x0 y0 x1 y1 sw col = inside ((*y0) + dy) top bottom (Line (*x0) ((*y0) + dy) (*x1) ((*y1) + dy) (*sw) (*col))
   | m is Rect x y w h r f s sw dashed = cut ((*y) + dy) ((*h)) top bottom (\ny nh -> Rect (*x) ny (*w) nh (*r) (*f) (*s) (*sw) (*dashed))
+  | m is Corners x y w h r f s sw = cut ((*y) + dy) ((*h)) top bottom (\ny nh -> Corners (*x) ny (*w) nh (*r) (*f) (*s) (*sw))
   | m is Hot x y w h action = cut ((*y) + dy) ((*h)) top bottom (\ny nh -> Hot (*x) ny (*w) nh (action.clone ()))
   | _ = None
 
@@ -664,16 +902,16 @@ cut y h top bottom make =
   | nh > 1.0 = Some (make ny nh)
   | _        = None
 
--- The thread from y = 0, in time order; returns its height. With vpilot
--- 0.5's messages a turn is drawn by them; without (the demo, older vpilot)
--- by its own prompt and reply.
+-- The thread from y = 0, in time order, 9 px apart; returns its height.
+-- With vpilot 0.5's messages a turn is drawn by them; without (the demo,
+-- older vpilot) by its own prompt and reply.
 thread : &mut Vec Mark -> &[Node] -> &BTreeMap String Node -> &Chat -> &String -> &str -> f64 -> f64 -> f64 -> bool -> f64
 thread out content results chat card dir x w z deep =
   messages = content.iter ().any (\m -> kind_name (&m.kind) == "Message" && node_prop m "role" == Some ("user".to_string ()))
   said = ((((content.iter ()).filter (\m -> kind_name (&m.kind) == "Message")).filter_map (\m -> crate::chat::text_of m "text" chat)).map (\t -> t.trim ().to_string ())).collect () : BTreeSet String
   mut items = content.to_vec ()
   items.sort_by_key (\m -> (rank_of m, at_of m results, m.id.clone ()))
-  end = (items.iter ()).fold (8.0 * z) (\y m -> item out m results chat dir x y w z deep messages (&said))
+  end = (items.iter ()).fold 0.0 (\y m -> item out m results chat dir x y w z deep messages (&said))
   | chat.partials.get (card) is Some p = streaming out p x end w z
   | _                                  = end
 
@@ -709,6 +947,10 @@ item out m results chat dir x y w z deep messages said =
   | kind == "Subagent"            = subagent out m chat x y w z
   | _                             = y
 
+-- The gap between thread items.
+step : f64 -> f64
+step z = 9.0 * z
+
 -- A turn's reply that no message of the thread holds (the transcript's
 -- last line can land after vpilot read it), after the turn.
 late_reply : &mut Vec Mark -> &Node -> &BTreeSet String -> f64 -> f64 -> f64 -> f64 -> f64
@@ -721,7 +963,7 @@ late_reply out m said x y w z =
 turn_item : &mut Vec Mark -> &Node -> f64 -> f64 -> f64 -> f64 -> f64
 turn_item out m x y w z =
   y1 = ((node_prop m "prompt").map (\p -> branched_prompt out (&p) (m.id.clone ()) x y w z)).unwrap_or y
-  y2 = ((node_prop m "thought").map (\t -> said out (&"✓ Thought for {t}") x y1 w z muted 11.0 400)).unwrap_or y1
+  y2 = ((node_prop m "thought").map (\t -> thought_line out (&"Thought for {t}") x y1 w z None)).unwrap_or y1
   r = (node_prop m "reply").or (node_prop m "error")
   (r.map (\t -> reply out (&t) x y2 w z)).unwrap_or y2
 
@@ -740,15 +982,15 @@ reply out text x y w z = ((blocks text).iter ()).fold y (\y b -> block out b x y
 
 block : &mut Vec Mark -> &Block -> f64 -> f64 -> f64 -> f64 -> f64
 block out b x y w z =
-  | b is Block::Para t      = said out t x y w z 0xdbe4ecff 13.0 400
-  | b is Block::Heading t   = said out t x y w z ink 14.0 700
+  | b is Block::Para t      = said out t x y w z (fg ()) 13.0 400
+  | b is Block::Heading t   = said out t x y w z (fg ()) 14.0 700
   | b is Block::Bullet t    = bullet out t x y w z
   | b is Block::Code lang c = code out lang c x y w z
 
 bullet : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> f64
 bullet out text x y w z =
-  out.push (Text (x + 4.0 * z) (y + 13.0 * z * 0.72) (13.0 * z) muted ("•".to_string ()) 700 Align::Start)
-  said out text (x + 16.0 * z) y (w - 16.0 * z) z 0xdbe4ecff 13.0 400
+  out.push (Text (x + 4.0 * z) (y + 13.0 * z * 0.75) (13.0 * z) (faint ()) ("•".to_string ()) 700 Align::Start)
+  said out text (x + 16.0 * z) y (w - 16.0 * z) z (fg ()) 13.0 400
 
 -- Fenced code in the monospace face, its language and Copy at the top.
 code : &mut Vec Mark -> &str -> &str -> f64 -> f64 -> f64 -> f64 -> f64
@@ -760,139 +1002,199 @@ code out lang body x y w z =
   name =
     | lang.is_empty () = "code"
     | _                = lang
-  out.push (Rect x y w h (8.0 * z) canvas_bg 0x1f2c37ff 1.0 false)
-  out.push (Text (x + 10.0 * z) (y + 12.0 * z) (10.0 * z) muted name.to_string () 400 Align::Start)
-  out.push (Text (x + w - 10.0 * z) (y + 12.0 * z) (10.0 * z) 0x5ec4d8ff ("Copy".to_string ()) 600 Align::End)
-  out.push (Hot (x + w - 48.0 * z) y (48.0 * z) (24.0 * z) "copy:{body}")
-  (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 10.0 * z) (y + 26.0 * z + lh * ((p.0 as f64) + 0.5)) size 0xc9d4dfff (fitted_mono (p.1) (w - 20.0 * z) size) mono Align::Start))
-  y + h + 8.0 * z
+  out.push (Rect x y w h (8.0 * z) (bg ()) (line ()) 1.0 false)
+  out.push (Text (x + 10.0 * z) (y + 12.0 * z) (10.5 * z) (faint ()) name.to_string () 400 Align::Start)
+  icon_at out Icon::Copy (x + w - 52.0 * z) (y + 5.0 * z) (14.0 * z) (accent ())
+  out.push (Text (x + w - 10.0 * z) (y + 12.0 * z) (10.5 * z) (accent ()) ("Copy".to_string ()) 600 Align::End)
+  out.push (Hot (x + w - 56.0 * z) y (56.0 * z) (24.0 * z) "copy:{body}")
+  (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 10.0 * z) (y + 26.0 * z + lh * ((p.0 as f64) + 0.5)) size (fg ()) (fitted_at (p.1) (w - 20.0 * z) size mono) mono Align::Start))
+  y + h + step z
 
--- Monospace text cut to a width (its glyphs are 0.6 em).
+-- Monospace text cut to a width.
 fitted_mono : &str -> f64 -> f64 -> String
-fitted_mono text width size = fitted_text text (width * 0.56 / 0.6) size
+fitted_mono text width size = fitted_at text width size mono
 
--- A thought: folded to "Thought for 4s", unfolded when its text is kept.
+-- A thought: "Thought for 4s" with the think icon; folded, a click shows
+-- its text when it is kept.
 thought : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
 thought out m chat x y w z =
   secs = (num_of m "duration_ms" + 500) / 1000
   open = chat.unfolded.contains (&m.id)
   text = crate::chat::text_of m "text" chat
-  h = 20.0 * z
   label =
-    | open && text.is_some () = "− Thought for {secs}s · hide"
-    | text.is_some ()         = "+ Thought for {secs}s · show"
-    | _                       = "✓ Thought for {secs}s"
-  out.push (Text x (y + h / 2.0) (11.0 * z) muted label 400 Align::Start)
-  hot_when out (text.is_some ()) x y (w * 0.5) h (&"think:{m.id}")
-  | open && text is Some t = said out (&t) (x + 10.0 * z) (y + h) (w - 10.0 * z) z muted 11.5 400
-  | _                      = y + h + 4.0 * z
+    | open && text.is_some () = "Thought for {secs}s · hide"
+    | text.is_some ()         = "Thought for {secs}s · show"
+    | _                       = "Thought for {secs}s"
+  hot = (text.as_ref ()).map (\_t -> "think:{m.id}")
+  end = thought_line out (&label) x y w z hot
+  | open && text is Some t = said out (&t) (x + 20.0 * z) end (w - 20.0 * z) z (mute ()) 12.0 400
+  | _                      = end
+
+-- The thought line itself; returns the y after it.
+thought_line : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> Option String -> f64
+thought_line out label x y w z hot =
+  h = 16.0 * z
+  icon_at out Icon::Think x (y + h / 2.0 - 7.0 * z) (14.0 * z) (faint ())
+  out.push (Text (x + 20.0 * z) (y + h / 2.0) (12.0 * z) (faint ()) label.to_string () 400 Align::Start)
+  | hot is Some action =
+    out.push (Hot x y (w * 0.5) h action.clone ())
+  y + h + step z
 
 -- A queued prompt: the person's bubble, dashed, until vpilot types it.
 queued : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
 queued out m chat x y w z =
   text = (crate::chat::text_of m "text" chat).unwrap_or_default ()
-  size = 13.0 * z
-  bw = ((text.chars ().count () as f64) * size * 0.52 + 22.0 * z).min (w * 0.78)
-  lines = wrapped (&text) (bw - 22.0 * z) size
-  bh = (lines.len () as f64) * size * 1.45 + 16.0 * z
-  bx = x + w - bw
-  out.push (Text (x + w) (y + 6.0 * z) (10.0 * z) muted ("queued · sent when the turn ends".to_string ()) 400 Align::End)
-  out.push (Rect bx (y + 14.0 * z) bw bh (12.0 * z) 0x00000000 user_bg 1.2 true)
-  (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (bx + 11.0 * z) (y + 22.0 * z + size * 0.72 + (p.0 as f64) * size * 1.45) size soft p.1.clone () 400 Align::Start))
-  y + 14.0 * z + bh + 8.0 * z
+  out.push (Text (x + w) (y + 6.0 * z) (10.5 * z) (faint ()) ("queued · sent when the turn ends".to_string ()) 400 Align::End)
+  bubble_at out (&text) x (y + 14.0 * z) w z true
 
 subagent : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
 subagent out m chat x y w z =
   kind = (node_prop m "agent_type").unwrap_or ("agent".to_string ())
   what = ((node_prop m "description").or (crate::chat::text_of m "text" chat)).unwrap_or_default ()
-  h = 24.0 * z
-  out.push (Rect x y w h (6.0 * z) panel 0x00000000 0.0 true)
-  out.push (Text (x + 10.0 * z) (y + h / 2.0) (12.0 * z) run_ink "⤷ {kind}" 600 Align::Start)
-  text_at out (x + 90.0 * z) (y + h / 2.0) (12.0 * z) soft (&what) 400 (w - 100.0 * z)
-  y + h + 4.0 * z
+  h = 30.0 * z
+  out.push (Rect x y w h (7.0 * z) (raised ()) (line2 ()) 1.0 true)
+  icon_at out Icon::Subagent (x + 10.0 * z) (y + h / 2.0 - 7.0 * z) (14.0 * z) (accent ())
+  out.push (Text (x + 33.0 * z) (y + h / 2.0) (12.0 * z) (fg ()) kind.clone () 600 Align::Start)
+  kx = x + 33.0 * z + tw (&kind) (12.0 * z) 600 + 9.0 * z
+  text_at out kx (y + h / 2.0) (12.0 * z) (mute ()) (&what) 400 (x + w - kx - 10.0 * z)
+  y + h + step z
 
 -- What the assistant is writing now (vpilot's partial text).
 streaming : &mut Vec Mark -> &String -> f64 -> f64 -> f64 -> f64 -> f64
 streaming out text x y w z =
-  out.push (Text x (y + 6.0 * z) (10.0 * z) run_ink ("writing…".to_string ()) 600 Align::Start)
-  said out (&"{text} ▍") x (y + 14.0 * z) w z 0xdbe4ecff 13.0 400
+  icon_at out Icon::Running x (y - 1.0 * z) (12.0 * z) (green ())
+  out.push (Text (x + 16.0 * z) (y + 5.0 * z) (10.5 * z) (green ()) ("writing…".to_string ()) 600 Align::Start)
+  said out (&"{text} ▍") x (y + 16.0 * z) w z (fg ()) 13.0 400
 
--- A chip in a header ("sonnet · high", a branch): returns the next x.
-tag : &mut Vec Mark -> f64 -> f64 -> f64 -> &String -> f64
-tag out x y z text =
-  size = 11.0 * z
-  w = (text.chars ().count () as f64) * size * 0.58 + 14.0 * z
-  out.push (Rect x (y - 9.0 * z) w (18.0 * z) (5.0 * z) 0x17222cff 0x00000000 0.0 false)
-  out.push (Text (x + 7.0 * z) y size soft text.clone () 400 Align::Start)
-  x + w + 6.0 * z
-
--- The person's message, right-aligned in a bubble.
+-- The person's message, right-aligned in a bubble (12 12 4 12).
 bubble : &mut Vec Mark -> &String -> f64 -> f64 -> f64 -> f64 -> f64
-bubble out text x y w z =
-  size = 13.0 * z
-  bw = ((text.chars ().count () as f64) * size * 0.52 + 22.0 * z).min (w * 0.78)
-  lines = wrapped text (bw - 22.0 * z) size
-  bh = (lines.len () as f64) * size * 1.45 + 16.0 * z
-  bx = x + w - bw
-  out.push (Rect bx y bw bh (12.0 * z) user_bg 0x00000000 0.0 false)
-  (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (bx + 11.0 * z) (y + 8.0 * z + size * 0.72 + (p.0 as f64) * size * 1.45) size ink p.1.clone () 400 Align::Start))
-  y + bh + 8.0 * z
+bubble out text x y w z = bubble_at out text x y w z false
 
--- A prompt's bubble with its branch row under it.
+bubble_at : &mut Vec Mark -> &String -> f64 -> f64 -> f64 -> f64 -> bool -> f64
+bubble_at out text x y w z dashed =
+  size = 13.0 * z
+  lh = size * 1.45
+  inner = (tw text size 400).min (w * 0.84)
+  lines = spans_wrapped text (inner + 1.0) size
+  widest = (lines.iter ().map (\l -> spans_width l size)).fold (0.0 as f64) (\a b -> a.max b)
+  bw = widest + 24.0 * z + 2.0
+  bh = (lines.len () as f64) * lh + 18.0 * z
+  bx = x + w - bw
+  | dashed =
+    out.push (Rect bx y bw bh (12.0 * z) 0x00000000 (accentline ()) 1.2 true)
+  | _ =
+    out.push (Corners bx y bw bh ((12.0 * z, 12.0 * z, 4.0 * z, 12.0 * z)) (accentbg ()) (accentline ()) 1.0)
+  (lines.iter ().enumerate ()).for_each (\p -> spans_at out (bx + 12.0 * z) (y + 9.0 * z + lh * ((p.0 as f64) + 0.5)) size (fg ()) p.1)
+  y + bh + step z
+
+-- A prompt's bubble, with fork, retry and edit beside it (left of the
+-- bubble, at its foot): each a new session hanging off this turn.
 branched_prompt : &mut Vec Mark -> &String -> String -> f64 -> f64 -> f64 -> f64 -> f64
 branched_prompt out text turn x y w z =
   below = bubble out text x y w z
-  branch_row out turn below x w z
+  foot = below - step z - 14.0 * z
+  branch_row out turn foot x w z text
+  below
 
--- Under a prompt: fork the session here, retry the turn, or edit the prompt
--- (the composer's text) and resend: each a new session hanging off this turn.
-branch_row : &mut Vec Mark -> String -> f64 -> f64 -> f64 -> f64 -> f64
-branch_row out turn y x w z =
-  size = 10.5 * z
-  right = x + w
-  x3 = hot_link out right y size "edit" (&"edit:{turn}")
-  x2 = hot_link out x3 y size "↻ retry" (&"retry:{turn}")
-  _x1 = hot_link out x2 y size "fork" (&"fork:{turn}")
-  y + size * 1.6
+-- Fork, retry and edit as small icons, right to left, ending left of the
+-- bubble.
+branch_row : &mut Vec Mark -> String -> f64 -> f64 -> f64 -> f64 -> &String -> ()
+branch_row out turn y x w z text =
+  size = 13.0 * z
+  inner = (tw text size 400).min (w * 0.84)
+  right = x + w - inner - 24.0 * z - 10.0 * z
+  x3 = hot_icon out right y z Icon::Edit (&"edit:{turn}")
+  x2 = hot_icon out x3 y z Icon::Retry (&"retry:{turn}")
+  _x1 = hot_icon out x2 y z Icon::Fork (&"fork:{turn}")
+  ()
 
--- A small text link ending at `right`; returns where the next one ends.
-hot_link : &mut Vec Mark -> f64 -> f64 -> f64 -> &str -> &str -> f64
-hot_link out right y size text action =
-  w = (text.chars ().count () as f64) * size * 0.6 + 6.0
-  out.push (Text right (y + size * 0.8) size muted text.to_string () 400 Align::End)
-  out.push (Hot (right - w) (y - 2.0) w (size * 1.4) action.to_string ())
-  right - w - 8.0
+-- A faint icon link ending at `right`; returns where the next one ends.
+hot_icon : &mut Vec Mark -> f64 -> f64 -> f64 -> Icon -> &str -> f64
+hot_icon out right y z icon action =
+  s = 14.0 * z
+  icon_at out icon (right - s) y s (faint ())
+  out.push (Hot (right - s - 3.0 * z) (y - 3.0 * z) (s + 6.0 * z) (s + 6.0 * z) action.to_string ())
+  right - s - 8.0 * z
 
--- Text (or a note), wrapped, at a weight.
+-- Text, wrapped, at a weight; `code` in it is drawn in the monospace face
+-- on a raised patch.
 said : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> Rgba -> f64 -> u16 -> f64
 said out text x y w z colour world weight =
   size = world * z
-  lines = wrapped text w size
-  (lines.iter ().enumerate ()).for_each (\p -> out.push (Text x (y + size * 0.72 + (p.0 as f64) * size * 1.5) size colour p.1.clone () weight Align::Start))
-  y + (lines.len () as f64) * size * 1.5 + 8.0 * z
+  lh = size * 1.5
+  | weight >= 600 =
+    lines = wrapped text w size
+    (lines.iter ().enumerate ()).for_each (\p -> out.push (Text x (y + lh * ((p.0 as f64) + 0.5)) size colour p.1.clone () weight Align::Start))
+    y + (lines.len () as f64) * lh + step z
+  | _ =
+    lines = spans_wrapped text w size
+    (lines.iter ().enumerate ()).for_each (\p -> spans_at out x (y + lh * ((p.0 as f64) + 0.5)) size colour p.1)
+    y + (lines.len () as f64) * lh + step z
 
--- Text broken into lines of `width` px (by an average glyph width).
+-- A line of runs: one Text when it has no code, else Spans.
+spans_at : &mut Vec Mark -> f64 -> f64 -> f64 -> Rgba -> &Vec (String, bool) -> ()
+spans_at out x y size colour runs =
+  code = runs.iter ().any (\r -> r.1)
+  plain = (runs.iter ().map (\r -> r.0.clone ())).collect () : Vec String
+  | size >= 9.0 && code =
+    out.push (Spans x y size colour runs.clone ())
+  | size >= 9.0 =
+    out.push (Text x y size colour (plain.join " ") 400 Align::Start)
+  ()
+
+-- Text broken into lines of `width` px.
 pub wrapped : &str -> f64 -> f64 -> Vec String
-wrapped text width size =
-  room = ((width / (size * 0.53)).floor () as usize).max 8
-  text.split_whitespace ().fold (Vec::new ()) (\acc word -> with_word acc word room)
+wrapped text width size = ((spans_wrapped text width size).iter ().map (\l -> ((l.iter ().map (\r -> r.0.clone ())).collect () : Vec String).join " ")).collect ()
 
-with_word : Vec String -> &str -> usize -> Vec String
-with_word acc word room =
+-- Text broken into lines of `width` px, each a list of runs; words in
+-- backticks are code (one run, drawn mono on a patch).
+pub spans_wrapped : &str -> f64 -> f64 -> Vec (Vec (String, bool))
+spans_wrapped text width size =
+  words = (text.split_whitespace ()).fold ((Vec::new (), false)) (\acc w -> with_token acc w)
+  words.0.iter ().fold (Vec::new ()) (\acc wd -> with_word acc wd width size)
+
+-- Words into runs: a word opening a backtick starts code, the one closing
+-- it ends it; the words between join one run.
+with_token : (Vec (String, bool), bool) -> &str -> (Vec (String, bool), bool)
+with_token acc w =
+  opens = !acc.1 && w.starts_with '`'
+  inner = w.trim_matches '`'
+  closes = (opens && (w.chars ().skip 1).any (\c -> c == '`')) || (acc.1 && w.contains ('`'))
+  mut out = acc.0
+  | acc.1 && !out.is_empty () =
+    last = out.len () - 1
+    out[last].0 := "{out[last].0} {inner}"
+  | opens =
+    out.push ((inner.to_string (), true))
+  | _ =
+    out.push ((w.to_string (), false))
+  (out, (opens || acc.1) && !closes)
+
+-- A run's width: code is mono at 0.92 of the size, with its patch's padding.
+run_width : &(String, bool) -> f64 -> f64
+run_width r size =
+  | r.1 = tw (&r.0) (size * 0.92) mono + 10.0
+  | _   = tw (&r.0) size 400
+
+pub spans_width : &Vec (String, bool) -> f64 -> f64
+spans_width runs size = (runs.iter ().map (\r -> run_width r size)).fold 0.0 (\a b -> a + b) + tw " " size 400 * (((runs.len ()).max 1) - 1) as f64
+
+with_word : Vec (Vec (String, bool)) -> &(String, bool) -> f64 -> f64 -> Vec (Vec (String, bool))
+with_word acc wd width size =
   mut out = acc
-  fits = out.last ().is_some_and (\l -> l.chars ().count () + 1 + word.chars ().count () <= room)
+  fits = out.last ().is_some_and (\l -> spans_width l size + tw " " size 400 + run_width wd size <= width)
   | fits =
     last = out.len () - 1
-    out[last] := "{out[last]} {word}"
+    out[last].push (wd.clone ())
   | _ =
-    out.push (word.to_string ())
+    out.push ([wd.clone ()].to_vec ())
   out
 
--- A tool call: a folded row "Edit  calc.py  exit 1", linked to what it
--- touched; close up its output (or its result) under it.
+-- A tool call: one 30 px row (its icon, the tool, the argument in mono, the
+-- result at the right), linked to what it touched; close up its output.
 tool_row : &mut Vec Mark -> &Node -> &BTreeMap String Node -> &Chat -> &str -> f64 -> f64 -> f64 -> f64 -> bool -> f64
 tool_row out m results chat dir x y w z deep =
-  h = 26.0 * z
+  h = 30.0 * z
   size = 12.0 * z
   tool = (node_prop m "tool").unwrap_or (m.label.clone ())
   input = crate::chat::text_of m "input" chat
@@ -900,17 +1202,38 @@ tool_row out m results chat dir x y w z deep =
   target = within_dir (&whole) dir
   result = results.get (&m.id)
   note = tool_note m result
-  out.push (Rect x y w h (6.0 * z) panel 0x00000000 0.0 false)
+  cy = y + h / 2.0
+  out.push (Rect x y w h (7.0 * z) (raised ()) 0x00000000 0.0 false)
   out.push (Hot x y w h "row:{m.id}")
-  out.push (Figure Shape::Square (x + 12.0 * z) (y + h / 2.0) (3.5 * z) 0x8a7fd0ff 0x8a7fd0ff 0.0)
-  out.push (Text (x + 22.0 * z) (y + h / 2.0) size ink tool.clone () 600 Align::Start)
-  tx = x + 22.0 * z + ((tool.chars ().count () as f64) * size * 0.6 + 8.0 * z)
-  text_at out tx (y + h / 2.0) size soft (&target) 400 (w - (tx - x) - (note.chars ().count () as f64) * size * 0.6 - 16.0 * z)
+  icon_at out (tool_icon (&tool)) (x + 10.0 * z) (cy - 7.0 * z) (14.0 * z) (accent ())
+  name_w = (tw (&tool) size 600).max (38.0 * z)
+  text_at out (x + 33.0 * z) cy size (fg ()) (&tool) 600 (name_w + 2.0)
+  ax = x + 33.0 * z + name_w + 9.0 * z
+  note_w = tw (&note) (11.5 * z) mono
+  text_at out ax cy size (fg ()) (&target) mono (x + w - ax - note_w - 20.0 * z)
   | !note.is_empty () =
-    out.push (Text (x + w - 8.0 * z) (y + h / 2.0) size (note_colour (&note)) note.clone () 400 Align::End)
+    diff_mono out (&note) (x + w - 10.0 * z) cy (11.5 * z)
   output = (((node_prop m "output").filter (\o -> !o.is_empty ())).or (crate::chat::text_of m "output" chat)).or (result.and_then (\r -> crate::chat::text_of r "text" chat))
   | deep && output is Some text = output_marks out (&text) x (y + h) w z
-  | _                           = y + h + 4.0 * z
+  | _                           = y + h + step z
+
+-- A tool row's result in mono: additions and passes green, removals red,
+-- the rest muted, ending at x.
+diff_mono : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> ()
+diff_mono out note x y size =
+  words = (note.split (' ')).collect () : Vec (&str)
+  _end = (words.iter ().rev ()).fold x (\right word -> mono_word out word right y size)
+  ()
+
+mono_word : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64
+mono_word out word right y size =
+  col =
+    | word.starts_with "+" || word == "passed" || word == "new" = green ()
+    | word.starts_with "−" || word.starts_with "-" || word == "failed" || word == "error" = red ()
+    | _ = mute ()
+  -- "33 passed": the count goes green with its word.
+  text_end out right y size col word mono
+  right - tw (&"{word} ") size mono
 
 -- A path under the session's directory, relative to it.
 within_dir : &str -> &str -> String
@@ -931,56 +1254,71 @@ tool_note m result =
 
 output_marks : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> f64
 output_marks out text x y w z =
-  osize = 11.0 * z
+  osize = 11.5 * z
   lines = (((text.lines ()).take 12).map (\l -> l.to_string ())).collect () : Vec String
   oh = (lines.len () as f64) * osize * 1.55 + 14.0 * z
-  out.push (Rect x (y + 4.0 * z) w oh (8.0 * z) canvas_bg 0x1f2c37ff 1.0 false)
+  out.push (Rect x (y + 4.0 * z) w oh (7.0 * z) (bg ()) (line ()) 1.0 false)
   (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 10.0 * z) (y + 11.0 * z + osize * 0.7 + (p.0 as f64) * osize * 1.55) osize (diff_colour (p.1)) (fitted_mono (p.1) (w - 20.0 * z) osize) mono Align::Start))
-  y + oh + 12.0 * z
+  y + 4.0 * z + oh + step z
 
 diff_colour : &str -> Rgba
 diff_colour l =
-  | l.starts_with "+" = run
-  | l.starts_with "-" = 0xf47067ff
-  | _                 = soft
+  | l.starts_with "+" = green ()
+  | l.starts_with "-" = red ()
+  | _                 = mute ()
 
--- A pending permission request in the thread, with its three answers.
+-- A pending permission request in the thread: what wants to run, the
+-- command, and its three answers (§3.5.3).
 permission : &mut Vec Mark -> &Node -> f64 -> f64 -> f64 -> f64 -> f64
 permission out m x y w z =
-  h = 92.0 * z
   tool = (node_prop m "tool").unwrap_or ("A tool".to_string ())
   what = ((node_prop m "command").or (node_prop m "what")).unwrap_or (m.label.clone ())
-  out.push (Rect x y w h (10.0 * z) wait_bg wait_line 1.0 false)
-  out.push (Figure Shape::Diamond (x + 15.0 * z) (y + 16.0 * z) (4.0 * z) wait wait 0.0)
-  out.push (Text (x + 26.0 * z) (y + 16.0 * z) (12.0 * z) ink "{tool} wants to run" 600 Align::Start)
-  text_at out (x + 10.0 * z) (y + 38.0 * z) (12.0 * z) wait_soft (&what) 400 (w - 20.0 * z)
-  x1 = hot_button out (x + 10.0 * z) (y + 56.0 * z) z "Allow once" true (&"allow:{m.id}")
-  x2 = hot_button out x1 (y + 56.0 * z) z "Always allow" false (&"always:{m.id}")
-  _x3 = hot_button out x2 (y + 56.0 * z) z "Deny" false (&"deny:{m.id}")
-  y + h + 8.0 * z
+  cmd_lines = ((wrapped_mono (&what) (w - 24.0 * z) (12.0 * z)).into_iter ().take 4).collect () : Vec String
+  ch = (cmd_lines.len ().max 1) as f64 * 17.0 * z
+  h = 10.0 * z + 18.0 * z + 8.0 * z + ch + 8.0 * z + 28.0 * z + 10.0 * z
+  out.push (Rect x y w h (10.0 * z) (amberbg ()) (amberline ()) 1.0 false)
+  qy = y + 10.0 * z + 9.0 * z
+  icon_at out Icon::Perm (x + 12.0 * z) (qy - 7.0 * z) (14.0 * z) (amber ())
+  out.push (Text (x + 33.0 * z) qy (13.0 * z) (amber ()) "{tool} wants to run" 600 Align::Start)
+  cy = qy + 9.0 * z + 8.0 * z
+  (cmd_lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 12.0 * z) (cy + (8.5 + 17.0 * (p.0 as f64)) * z) (12.0 * z) (fg ()) p.1.clone () mono Align::Start))
+  by = cy + ch + 8.0 * z
+  rule = always_rule (&what)
+  x1 = hot_button out (x + 12.0 * z) by z "Allow once" true (&"allow:{m.id}")
+  x2 = hot_button out x1 by z (&"Always for {rule}") false (&"always:{m.id}")
+  _x3 = hot_button out x2 by z "Deny with a reason" false (&"deny:{m.id}")
+  y + h + step z
 
--- A hotspot, when `on`.
-hot_when : &mut Vec Mark -> bool -> f64 -> f64 -> f64 -> f64 -> &str -> ()
-hot_when out on x y w h action =
-  | on =
-    out.push (Hot x y w h action.to_string ())
-  ()
+-- What "Always" allows, named: the command's first two words ("git push").
+pub always_rule : &str -> String
+always_rule what = (((what.split_whitespace ()).take 2).collect () : Vec (&str)).join " "
+
+-- Mono text broken into lines at spaces (0.6 em a glyph).
+wrapped_mono : &str -> f64 -> f64 -> Vec String
+wrapped_mono text width size =
+  room = ((width / (size * 0.6)).floor () as usize).max 8
+  text.split_whitespace ().fold (Vec::new ()) (\acc word -> with_mono acc word room)
+
+with_mono : Vec String -> &str -> usize -> Vec String
+with_mono acc word room =
+  mut out = acc
+  fits = out.last ().is_some_and (\l -> l.chars ().count () + 1 + word.chars ().count () <= room)
+  | fits =
+    last = out.len () - 1
+    out[last] := "{out[last]} {word}"
+  | _ =
+    out.push (word.to_string ())
+  out
 
 -- A scroll button, when `on`.
 arrow_when : &mut Vec Mark -> bool -> f64 -> f64 -> f64 -> &str -> &str -> ()
 arrow_when out on x y z text action =
   | on =
-    _x = hot_button out x y z text false action
+    w = tw text (12.0 * z) 400 + 24.0 * z
+    out.push (Rect x y w (24.0 * z) (7.0 * z) (raised ()) (line2 ()) 1.0 false)
+    out.push (Text (x + 12.0 * z) (y + 12.0 * z) (12.0 * z) (mute ()) text.to_string () 400 Align::Start)
+    out.push (Hot x y w (24.0 * z) action.to_string ())
   ()
-
--- A button with its hotspot; returns the x after it.
-hot_button : &mut Vec Mark -> f64 -> f64 -> f64 -> &str -> bool -> &str -> f64
-hot_button out x y z text primary action =
-  size = 11.0 * z
-  w = (text.chars ().count () as f64) * size * 0.6 + 16.0 * z
-  button out x y z text primary
-  out.push (Hot x y w (22.0 * z) action.to_string ())
-  x + w + 8.0 * z
 
 -- An edge between two boxes: a curve from the side of one to the side of the
 -- other, its predicate at the middle. Edges inside one box (a card's own
@@ -993,7 +1331,7 @@ edge_marks out g v l c seen opened now =
   -- A retry or an edit says more than the fork under it: one curve per pair.
   redone = ((drawn.iter ().filter (\d -> d.2 == "retries" || d.2 == "edits")).map (\d -> (d.0.clone (), d.1.clone ()))).collect () : BTreeSet (String, String)
   kept = (drawn.iter ().filter (\d -> !(d.2 == "forked_from" && redone.contains (&(d.0.clone (), d.1.clone ()))))).cloned ().collect () : Vec (String, String, String, i64)
-  kept.iter ().for_each (\d -> curve_marks out l c (&d.0) (&d.1) (&d.2) d.3 now)
+  kept.iter ().for_each (\d -> curve_marks out l c (&d.0) (&d.1) (&d.2) d.3 now (opened.contains (&d.0) || opened.contains (&d.1)))
   ()
 
 nesting : &str -> bool
@@ -1015,25 +1353,30 @@ box_id l id =
   | l.bodies.contains_key (id.as_str ()) = Some id.clone ()
   | _ = ((l.owner.get (id.as_str ())).filter (\o -> l.bodies.contains_key (o.as_str ()))).cloned ()
 
-edge_colour : &str -> Rgba
-edge_colour p =
-  | p == "waits_for"                                          = wait
-  | p == "spawned"                                            = run
-  | p == "forked_from" || p == "resumed_from" || p == "retries" || p == "edits" = 0x5ec4d8ff
-  | p == "edited" || p == "wrote" || p == "read" || p == "touched" = 0x8a7fd0ff
-  | p == "opened" || p == "fixes" || p == "in" || p == "for"  = 0xb392f0ff
-  | _                                                         = 0x5a7385ff
+-- An edge's colour: the open session's are violet, a request's amber, the
+-- rest the edge token.
+edge_colour : &str -> bool -> Rgba
+edge_colour p hot =
+  | p == "waits_for" = amber ()
+  | hot              = violet ()
+  | _                = crate::theme::edge ()
 
-curve_marks : &mut Vec Mark -> &Layout -> &Camera -> &String -> &String -> &String -> i64 -> i64 -> ()
-curve_marks out l c from to pred since now =
+curve_marks : &mut Vec Mark -> &Layout -> &Camera -> &String -> &String -> &String -> i64 -> i64 -> bool -> ()
+curve_marks out l c from to pred since now hot =
   | (l.bodies.get (from.as_str ()), l.bodies.get (to.as_str ())) is (Some a, Some b) =
     p = screen_box a c
     q = screen_box b c
     rightward = q.0 >= p.0 + p.2 - 1.0
     leftward = q.0 + q.2 <= p.0 + 1.0
+    -- From an open card, an edge leaves at the height it arrives (clamped
+    -- to the card), so it runs flat.
+    py = ((q.1 + q.3 / 2.0).min (p.1 + p.3 - 40.0 * c.zoom)).max (p.1 + 40.0 * c.zoom)
+    pmid =
+      | hot && p.3 > 300.0 * c.zoom = py
+      | _                           = p.1 + p.3 / 2.0
     ends =
-      | rightward = (p.0 + p.2, p.1 + p.3 / 2.0, q.0, q.1 + q.3 / 2.0)
-      | leftward  = (p.0, p.1 + p.3 / 2.0, q.0 + q.2, q.1 + q.3 / 2.0)
+      | rightward = (p.0 + p.2, pmid, q.0, q.1 + q.3 / 2.0)
+      | leftward  = (p.0, pmid, q.0 + q.2, q.1 + q.3 / 2.0)
       | q.1 > p.1 = (p.0 + p.2 / 2.0, p.1 + p.3, q.0 + q.2 / 2.0, q.1)
       | _         = (p.0 + p.2 / 2.0, p.1, q.0 + q.2 / 2.0, q.1 + q.3)
     x0 = ends.0
@@ -1046,38 +1389,29 @@ curve_marks out l c from to pred since now =
       | horizontal && rightward = (x0 + bend, y0, x1 - bend, y1)
       | horizontal              = (x0 - bend, y0, x1 + bend, y1)
       | _                       = (x0, (y0 + y1) / 2.0, x1, (y0 + y1) / 2.0)
-    col = edge_colour (pred)
-    out.push (Curve x0 y0 ctrl.0 ctrl.1 ctrl.2 ctrl.3 x1 y1 1.4 col (pred == "spawned" || branchy (pred)))
-    ux =
-      | horizontal && rightward = 1.0
-      | horizontal              = -1.0
-      | _                       = 0.0
-    uy =
-      | horizontal = 0.0
-      | y1 > y0    = 1.0
-      | _          = -1.0
-    out.push (Arrow x1 y1 ux uy col)
+    col = edge_colour (pred) hot
+    out.push (Curve x0 y0 ctrl.0 ctrl.1 ctrl.2 ctrl.3 x1 y1 1.3 col (pred == "spawned" || branchy (pred)))
     text =
-      | pred == "waits_for" && now > since = "{pred} · {age (now - since)}"
-      | _                                  = pred.clone ()
-    | sized 10.0 c 11.0 is Some size =
-      mx = (x0 + x1) / 2.0
-      my = (y0 + y1) / 2.0
-      tw = (text.chars ().count () as f64) * size * 0.58 + 6.0
-      out.push (Rect (mx - tw / 2.0) (my - size * 0.7) tw (size * 1.4) 2.0 canvas_bg 0x00000000 0.0 false)
-      out.push (Text mx my size (label_colour (pred)) text 400 Align::Centre)
+      | pred == "waits_for" && now > since = "{edge_words pred} · {age (now - since)}"
+      | _                                  = edge_words pred
+    edge_label out (&text) ((x0 + x1) / 2.0) ((y0 + y1) / 2.0) c
   ()
+
+-- An edge's label at its middle: 10.5 px, faint.
+edge_label : &mut Vec Mark -> &str -> f64 -> f64 -> &Camera -> ()
+edge_label out text x y c =
+  size = (10.5 * c.zoom).min 11.0
+  | size >= 9.0 =
+    out.push (Text x (y - 2.0) size (faint ()) (edge_words text) 400 Align::Centre)
+  ()
+
+-- What an edge says, in words ("on branch", not `on_branch`).
+pub edge_words : &str -> String
+edge_words p = p.replace '_' " "
 
 -- A branch of a conversation: a fork, a resume, a retry, an edit.
 branchy : &str -> bool
 branchy p = p == "forked_from" || p == "resumed_from" || p == "retries" || p == "edits"
-
-label_colour : &str -> Rgba
-label_colour p =
-  | p == "spawned"                    = run_ink
-  | p == "edited" || p == "wrote"     = 0xa99ee6ff
-  | p == "opened" || p == "fixes"     = 0xc7b3f5ff
-  | _                                 = muted
 
 @cfg test
 import crate::layout::laid_out
@@ -1125,9 +1459,9 @@ test "the zoom picks the level of detail"
   assert_eq! \-> card_detail Glance true \-> Open
   assert_eq! \-> card_detail Deep false \-> Glance
 
-test "far out a session is a dot, what needs you glows"
+test "far out a session is a state icon, what needs you glows"
   ms = at_zoom 0.12
-  dots = (ms.iter ().filter (\m -> matches!(m, Figure(Shape::Disc, ..)))).count ()
+  dots = (ms.iter ().filter (\m -> matches!(m, Glyph(..)))).count ()
   glows = (ms.iter ().filter (\m -> matches!(m, Glow(..)))).count ()
   sessions = ((design ()).0.nodes.values ().filter (\n -> n.kind == Kind::Agent)).count ()
   assert! \-> dots >= sessions
@@ -1147,7 +1481,6 @@ test "close up a card shows its state, title and what it waits for"
   ts = texts (&ms)
   assert! \-> ts.iter ().any (\t -> t.starts_with "waiting · ")
   assert! \-> ts.iter ().any (\t -> t.starts_with "Bash wants: git push")
-  assert! \-> ts.contains (&"Allow".to_string ())
 
 test "text is cut to its box with an ellipsis"
   assert_eq! \-> fitted_text "abcdefghij" 1000.0 10.0 \-> "abcdefghij"
@@ -1196,7 +1529,7 @@ test "an open chat draws its thread; its thought, answers and composer are hotsp
   assert! \-> hs.contains (&"think:think:s2/2".to_string ())
   ts = texts (&ms)
   assert! \-> ts.iter ().any (\t -> t.starts_with "Tests pass")
-  assert! \-> ts.iter ().any (\t -> t.starts_with "+ Thought for 4s")
+  assert! \-> ts.iter ().any (\t -> t.starts_with "Thought for 4s")
 
 test "fenced code is drawn in the monospace face with a Copy hotspot"
   mut out = Vec::new ()

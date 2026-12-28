@@ -168,7 +168,7 @@ test "the history is numbered from 1 and ordered in time"
 
 test "at the end of the history s2 waits to push, and the earlier request is gone"
   g = apply_all empty (&history ())
-  assert_eq! \-> waiting_count (&g) \-> 2
+  assert_eq! \-> waiting_count (&g) \-> 1
   assert! \-> g.nodes.contains_key ("perm:s2/2")
   assert! \-> !g.nodes.contains_key ("perm:s2/1")
 
@@ -183,3 +183,116 @@ test "the fleet lens shows the three hosts and all four slots"
   assert! \-> v.nodes.contains ("host:mimir")
   assert! \-> v.nodes.contains ("slot:muninn/agent-2")
   assert_eq! \-> (v.nodes.iter ().filter (\id -> id.starts_with "slot:")).count () \-> 4
+
+-- The target picture's morning (docs/mockups/target/Target.png): 28 Dec
+-- 2026, 07:00 to 13:06 UTC. s2 has been waiting on you to `git push` for
+-- two minutes, s1 is running turn 6, the host session is idle, the review
+-- subagent is done; muninn runs a STIG check with a free slot; mimir is
+-- offline; PR #2 and issue #402 are on github.
+
+-- 2026-12-28 07:00:00 UTC.
+pub target_t0 : i64
+target_t0 = 1798441200000
+
+-- Minutes and seconds after 07:00.
+pub tat : i64 -> i64 -> i64
+tat m s = target_t0 + m * minute + s * 1000
+
+-- 13:06.
+pub target_now : i64
+target_now = tat 366 0
+
+s2_props : &str -> Vec (&'static str, &'static str)
+s2_props st =
+  state =
+    | st == "waiting" = "waiting"
+    | _               = "running"
+  [("state", state), ("title", "vgateway: refuse expired logins"), ("turns", "6"), ("model", "sonnet"), ("effort", "high"), ("branch", "agent/s2-gw-expiry"), ("repo", "id_vgateway"), ("context", "41k"), ("cost", "$0.38"), ("dir", "/work/id_vgateway"), ("session", "v1-3")].to_vec ()
+
+s1_props : &str -> &str -> Vec (&'static str, String)
+s1_props turns done = [("state", "running".to_string ()), ("title", "vpilot: transcript facts".to_string ()), ("turns", turns.to_string ()), ("model", "haiku".to_string ()), ("last", "Mapping `tool_result` lines to ToolCall outputs, writing the fixture…".to_string ()), ("todo", done.to_string ()), ("session", "v1-2".to_string ())].to_vec ()
+
+-- A node from owned props.
+ns : &str -> Kind -> &str -> &[(&str, String)] -> i64 -> Change
+ns id kind label props since = n id kind label (&((props.iter ().map (\p -> (p.0, p.1.as_str ()))).collect () : Vec (&str, &str))) since
+
+target_changes : Vec (i64, Change)
+target_changes =
+  [ (tat 0 0, n "host:drakkar" Host "drakkar" (&[("role", "desktop · 2 slots · gateway on your login"), ("state", "online")]) (tat 0 0))
+  , (tat 0 0, n "host:muninn" Host "muninn" (&[("role", "laptop")]) (tat 0 0))
+  , (tat 0 0, n "host:mimir" Host "mimir" (&[("role", "server"), ("state", "offline"), ("why", "No agent slots yet. Joins over the mesh with the fleet work.")]) (tat 0 0))
+  , (tat 0 1, n "slot:drakkar/agent-2" Slot "agent-2" (&[("state", "busy"), ("slot", "2"), ("vm", "10.233.2.2"), ("vcpu", "4")]) (tat 0 1))
+  , (tat 0 1, n "slot:drakkar/agent-1" Slot "agent-1" (&[("state", "busy"), ("slot", "1"), ("vm", "")]) (tat 0 1))
+  , (tat 0 1, n "slot:muninn/agent-1" Slot "agent-1" (&[("state", "busy"), ("slot", "1")]) (tat 0 1))
+  , (tat 0 1, n "slot:muninn/agent-2" Slot "agent-2" (&[("state", "idle"), ("slot", "2")]) (tat 0 1))
+  , (tat 0 2, r "slot:drakkar/agent-2" "on" "host:drakkar" (tat 0 2))
+  , (tat 0 2, r "slot:drakkar/agent-1" "on" "host:drakkar" (tat 0 2))
+  , (tat 0 2, r "slot:muninn/agent-1" "on" "host:muninn" (tat 0 2))
+  , (tat 0 2, r "slot:muninn/agent-2" "on" "host:muninn" (tat 0 2))
+  , (tat 0 3, n "issue:402" Issue "#402  agent VMs: the LLM gateway" (&[("state", "open"), ("note", "needs-human"), ("owner", "Industrial"), ("forge", "github")]) (tat 0 3))
+  , (tat 5 0, n "agent:dotfiles" Agent ".dotfiles · host" (&[("state", "idle"), ("title", ".dotfiles · you, on the host"), ("turns", "41"), ("model", "opus"), ("last", "Last: “drakkar first” · 3m ago"), ("session", "v1-1")]) (tat 5 0))
+  , (tat 5 0, r "agent:dotfiles" "runs_on" "host:drakkar" (tat 5 0))
+  , (tat 20 0, ns "agent:s1" Agent "s1 · transcript facts" (&s1_props "1" "0/5") (tat 20 0))
+  , (tat 20 0, r "agent:s1" "runs_in" "slot:drakkar/agent-1" (tat 20 0))
+  , (tat 95 0, n "perm:s1/1" PermissionRequest "Bash · cargo test" (&[("state", "waiting"), ("tool", "Bash"), ("command", "cargo test"), ("session", "agent:s1")]) (tat 95 0))
+  , (tat 97 0, Gone $ "perm:s1/1".to_string ())
+  , (tat 180 0, ns "agent:s1" Agent "s1 · transcript facts" (&s1_props "4" "2/5") (tat 20 0))
+  , (tat 330 0, n "agent:stig" Agent "STIG check" (&[("state", "running"), ("title", "STIG check: agent-vm hardening"), ("turns", "2"), ("model", "sonnet"), ("session", "v1-4")]) (tat 330 0))
+  , (tat 330 0, r "agent:stig" "runs_in" "slot:muninn/agent-1" (tat 330 0))
+  , (tat 335 0, n "agent:s2" Agent "s2 · vgateway" (&(s2_props "running")) (tat 335 0))
+  , (tat 335 0, r "agent:s2" "runs_in" "slot:drakkar/agent-2" (tat 335 0))
+  , (tat 335 1, n "branch:agent/s2-gw-expiry" (kind_of "Branch") "agent/s2-gw-expiry" (&[("note", "3 ahead")]) (tat 335 1))
+  , (tat 335 1, r "agent:s2" "on_branch" "branch:agent/s2-gw-expiry" (tat 335 1))
+  , (tat 335 2, n "turn:s2/1" (kind_of "Turn") "turn 1" (&[("prompt", "Make vgateway refuse an expired Claude login with a clear 502, and add a test. Don’t refresh the token."), ("thought", "14s"), ("reply", "I’ll add a `credential` module that reads the login per request and checks `expiresAt` before forwarding.")]) (tat 335 2))
+  , (tat 335 2, r "turn:s2/1" "part_of" "agent:s2" (tat 335 2))
+  , (tat 338 0, n "tool:s2/1" (kind_of "ToolCall") "Read" (&[("tool", "Read"), ("target", "src/proxy.vlt"), ("note", "394 lines")]) (tat 338 0))
+  , (tat 338 0, r "tool:s2/1" "part_of" "turn:s2/1" (tat 338 0))
+  , (tat 341 0, n "file:src/credential.vlt" (kind_of "File") "src/credential.vlt" (&[("note", "new")]) (tat 341 0))
+  , (tat 341 0, n "tool:s2/2" (kind_of "ToolCall") "Write" (&[("tool", "Write"), ("target", "src/credential.vlt"), ("note", "+58"), ("output", s2_diff)]) (tat 341 0))
+  , (tat 341 0, r "tool:s2/2" "part_of" "turn:s2/1" (tat 341 0))
+  , (tat 341 0, r "tool:s2/2" "edited" "file:src/credential.vlt" (tat 341 0))
+  , (tat 345 0, n "file:src/proxy.vlt" (kind_of "File") "src/proxy.vlt" (&[("note", "+5 −4")]) (tat 345 0))
+  , (tat 345 0, n "tool:s2/3" (kind_of "ToolCall") "Edit" (&[("tool", "Edit"), ("target", "src/proxy.vlt"), ("note", "+5 −4")]) (tat 345 0))
+  , (tat 345 0, r "tool:s2/3" "part_of" "turn:s2/1" (tat 345 0))
+  , (tat 345 0, r "tool:s2/3" "edited" "file:src/proxy.vlt" (tat 345 0))
+  , (tat 350 0, n "agent:review" Agent "review" (&[("state", "stopped"), ("title", "review: credential.vlt"), ("subagent", "done"), ("last", "No token in any error path. One nit: say the expiry in minutes."), ("turns", "1")]) (tat 364 0))
+  , (tat 350 0, r "agent:s2" "spawned" "agent:review" (tat 350 0))
+  , (tat 356 0, n "tool:s2/4" (kind_of "ToolCall") "Bash" (&[("tool", "Bash"), ("target", "devenv shell -- check"), ("note", "33 passed · 1m 12s"), ("output", "credential: 6 passed\nproxy: 27 passed\ntest result: ok. 33 passed; 0 failed")]) (tat 356 0))
+  , (tat 356 0, r "tool:s2/4" "part_of" "turn:s2/1" (tat 356 0))
+  , (tat 360 0, n "pr:2" PullRequest "PR #2  credential may be Claude Code’s login" (&[("state", "green"), ("checks", "checks ✓"), ("owner", "Industrial"), ("forge", "github")]) (tat 360 0))
+  , (tat 360 0, r "agent:s2" "opened" "pr:2" (tat 360 0))
+  , (tat 362 0, n "msg:s2/2" (kind_of "Message") "reply" (&[("role", "assistant"), ("text", "Tests pass, including the expired-login case. Ready to push the branch.")]) (tat 362 0))
+  , (tat 362 0, r "msg:s2/2" "part_of" "agent:s2" (tat 362 0))
+  , (tat 364 0, n "perm:s2/2" PermissionRequest "Bash · git push" (&[("state", "waiting"), ("tool", "Bash"), ("command", "git push -u origin agent/s2-gw-expiry"), ("session", "agent:s2")]) (tat 364 0))
+  , (tat 364 0, r "agent:s2" "waits_for" "perm:s2/2" (tat 364 0))
+  , (tat 364 0, n "agent:s2" Agent "s2 · vgateway" (&(s2_props "waiting")) (tat 364 0))
+  , (tat 365 0, ns "agent:s1" Agent "s1 · transcript facts" (&s1_props "6" "3/5") (tat 20 0))
+  ].to_vec ()
+
+-- The target picture's history, with cursors 1, 2, ….
+pub target : Vec Delta
+target = numbered (target_changes ()) 1
+
+test "the target morning: one thing needs you, s2 waits on git push"
+  g = apply_all empty (&target ())
+  assert_eq! \-> waiting_count (&g) \-> 1
+  assert! \-> g.nodes.contains_key ("perm:s2/2")
+  assert! \-> !g.nodes.contains_key ("perm:s1/1")
+  h = target ()
+  assert! \-> (h.windows 2).all (\w -> w[0].at <= w[1].at)
+
+-- A demo scene by name: its history, its start and its "now".
+pub scene_history : &str -> Vec Delta
+scene_history name =
+  | name == "target" = target ()
+  | _                = history ()
+
+pub scene_t0 : &str -> i64
+scene_t0 name =
+  | name == "target" = target_t0 ()
+  | _                = t0 ()
+
+pub scene_now : &str -> i64
+scene_now name =
+  | name == "target" = target_now ()
+  | _                = now ()

@@ -10,7 +10,7 @@ import dioxus_native::{Config, LogicalSize, WindowAttributes}
 
 import crate::cli::{Command, Options, parse_args, usage}
 import crate::commands::{CommandsTool, ScriptedCommands}
-import crate::source::{DriverTool, SourceTool, demo_source}
+import crate::source::{DriverTool, SourceTool}
 import crate::state::{Atlas, atlas, chose_lens, received, select, with_status}
 import crate::vpilot::{VpilotCommands, default_socket, now_ms, polled, vpilot_source}
 import crate::source::log_of
@@ -47,19 +47,22 @@ wiring_for o =
   | graph is Ok (Some (endpoint, token)) = Ok $ graph_wiring o endpoint token
   | vpilot_socket o is Some socket = Ok $ vpilot_wiring o socket
   | _                  =
-    src = demo_source ()
-    initial = begun o (crate::demo::t0 ()) (crate::demo::now ()) 860.0 700.0
+    src = crate::source::scene_source (&o.scene)
+    initial = targeted o (begun o (crate::demo::scene_t0 (&o.scene)) (crate::demo::scene_now (&o.scene)) 860.0 700.0)
+    -- The fleet plays its live script; the target picture stays still.
+    driver =
+      | o.scene == "target" = None
+      | _                   = Some $ DriverTool $ Arc::new (src.clone ())
     Ok $ Wiring {
       source = SourceTool $ Arc::new $ src.clone (),
       commands = CommandsTool $ Arc::new $ ScriptedCommands {
         source = src.clone (),
       },
-      driver = Some $ DriverTool $ Arc::new src,
+      driver,
       initial,
       shared = Arc::new $ Mutex::new $ Shared::default (),
       live = true,
     }
-
 -- The graph source, vpilot's commands (through the graph's sessions).
 graph_wiring : &Options -> String -> String -> Wiring
 graph_wiring o endpoint token =
@@ -273,8 +276,23 @@ resolved a id =
 
 -- The sessions `--open` names opened, and the camera at `--zoom`, centred on
 -- the first opened (else the selected) node.
+
+-- The target scene opens framed as its picture: s2 open and selected, at
+-- 100%, the layout's corner 20 px right of and 18 px below the canvas's
+-- (unless `--open` or `--zoom` say otherwise).
+targeted : &Options -> Atlas -> Atlas
+targeted o a =
+  | o.demo && o.scene == "target" && o.open.is_empty () && o.zoom.is_none () = crate::state::opened_at a ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0
+  | _ = a
 framed : &Options -> Atlas -> Atlas
-framed o a = extras o (camera_for o (lensed o a))
+framed o a = drawn o (extras o (targeted o (camera_for o (lensed o a))))
+
+-- The drawer `--drawer` asks for.
+drawn : &Options -> Atlas -> Atlas
+drawn o a =
+  | o.drawer.as_deref () == Some "lenses"  = crate::state::toggled_drawer a crate::state::Drawer::Lenses
+  | o.drawer.as_deref () == Some "history" = crate::state::toggled_drawer a crate::state::Drawer::History
+  | _ = a
 
 -- The saved lenses (a screenshot's state starts without them) and the one
 -- `--lens NAME` chose.
@@ -331,13 +349,13 @@ blob_into c eff h =
 -- Write a screenshot: the demo, or vpilot as it is now.
 screenshot : &Options -> String -> Result () String
 screenshot o path =
-  cw = f64::from (o.width) - 530.0
-  ch = f64::from (o.height) - 134.0
+  cw = f64::from (o.width) - crate::theme::rail_w ()
+  ch = f64::from (o.height) - crate::theme::top_h () - crate::theme::status_h ()
   graph = graph_endpoint o
   w =
     | graph.clone ()? is Some (endpoint, token) = (graph_snapshot o endpoint token cw ch)?
     | vpilot_socket o is Some socket = vpilot_snapshot o socket cw ch
-    | _                              = crate::shot::demo_wiring o.lens (o.select.clone ()) cw ch
+    | _                              = crate::shot::scene_wiring (&o.scene) o.lens (o.select.clone ()) cw ch
   framed_w = Wiring {
     initial = fetched_now (&w) (framed o (w.initial.clone ())),
     ...w

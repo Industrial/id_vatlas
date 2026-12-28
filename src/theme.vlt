@@ -1,0 +1,165 @@
+-- The look, in one place: the colour tokens of the target UI
+-- (docs/design/target-ui.md §2.1) and the shell's fixed sizes. The canvas
+-- (`scene.vlt`) reads these constants; the shell's CSS reads them too, as
+-- custom properties (`--name`) that `css_vars` writes into the document at
+-- start, so there is one source.
+
+-- A colour, 0xRRGGBBAA.
+pub type Rgba = u32
+
+-- Window, canvas ground, composer field.
+pub bg : Rgba
+bg = 0x0e0f12ff
+
+-- Top bar, rail, drawers, status bar, open card.
+pub panel : Rgba
+panel = 0x15171bff
+
+-- Cards, buttons, tool rows, tags.
+pub raised : Rgba
+raised = 0x1c1e23ff
+
+-- Borders, separators, region outlines.
+pub line : Rgba
+line = 0x2a2d33ff
+
+-- Card borders, dashed slot outlines, stronger dividers.
+pub line2 : Rgba
+line2 = 0x363a42ff
+
+-- Primary text.
+pub fg : Rgba
+fg = 0xedeef0ff
+
+-- Secondary text, idle icons.
+pub mute : Rgba
+mute = 0xa3a7afff
+
+-- Labels, hints, counts.
+pub faint : Rgba
+faint = 0x757a84ff
+
+-- Selection, the active lens, Send, the minimap's view.
+pub accent : Rgba
+accent = 0x86aeffff
+
+-- The active lens, your message bubble, a pressed toggle.
+pub accentbg : Rgba
+accentbg = 0x18233aff
+
+-- Your message bubble's border.
+pub accentline : Rgba
+accentline = 0x2a3c60ff
+
+-- Waiting on you, permission, the open card's ring.
+pub amber : Rgba
+amber = 0xffa24dff
+
+-- The permission block, the needs-you pill.
+pub amberbg : Rgba
+amberbg = 0x2d1f12ff
+
+-- The permission block's border.
+pub amberline : Rgba
+amberline = 0x5e3f1dff
+
+-- Outlined buttons in the permission block.
+pub ambersoft : Rgba
+ambersoft = 0x67461fff
+
+-- Text on amber and on the accent.
+pub amberink : Rgba
+amberink = 0x211406ff
+
+pub accentink : Rgba
+accentink = 0x0b1a2bff
+
+-- Running, passed, online, `+` lines.
+pub green : Rgba
+green = 0x6bd69bff
+
+-- Code things: branch, file, PR; the open session's edges.
+pub violet : Rgba
+violet = 0xbba6ffff
+
+-- Stop, failed, denied, `−` lines, issues.
+pub red : Rgba
+red = 0xff7f82ff
+
+-- The canvas's dot grid, its edges, its regions' fill.
+pub grid : Rgba
+grid = 0x1f2126ff
+
+pub edge : Rgba
+edge = 0x3a3e47ff
+
+pub region : Rgba
+region = 0x15171bb8
+
+-- The minimap's ghost boxes.
+pub ghost : Rgba
+ghost = 0x24272eff
+
+-- The shell's fixed sizes (px): the top bar, the rail, the status bar, the
+-- lens drawer, the History drawer. The canvas's origin in the window is
+-- (rail_w, top_h).
+pub top_h : f64
+top_h = 52.0
+
+pub rail_w : f64
+rail_w = 56.0
+
+pub status_h : f64
+status_h = 30.0
+
+pub drawer_w : f64
+drawer_w = 256.0
+
+pub history_h : f64
+history_h = 196.0
+
+-- The colour at an alpha (0–255).
+pub alpha : Rgba -> u32 -> Rgba
+alpha c a = (c & 0xffffff00) + (a & 0xff)
+
+-- A token as CSS: `#RRGGBB`, or `rgba(…)` when it is not opaque.
+pub css_colour : Rgba -> String
+css_colour c =
+  r = c >> 24
+  g = (c >> 16) & 0xff
+  b = (c >> 8) & 0xff
+  a = c & 0xff
+  al = (a as f64) / 255.0
+  | a == 0xff = "#{r:02X}{g:02X}{b:02X}"
+  | _         = "rgba({r},{g},{b},{al:.2})"
+
+
+-- Every token by its CSS name, for the shell.
+pub tokens : Vec (&'static str, Rgba)
+tokens = [("bg", bg ()), ("panel", panel ()), ("raised", raised ()), ("line", line ()), ("line2", line2 ()), ("fg", fg ()), ("mute", mute ()), ("faint", faint ()), ("accent", accent ()), ("accentbg", accentbg ()), ("accentline", accentline ()), ("amber", amber ()), ("amberbg", amberbg ()), ("amberline", amberline ()), ("ambersoft", ambersoft ()), ("amberink", amberink ()), ("accentink", accentink ()), ("green", green ()), ("violet", violet ()), ("red", red ()), ("grid", grid ()), ("edge", edge ()), ("region", region ()), ("ghost", ghost ())].to_vec ()
+
+-- The sizes by their CSS name.
+pub sizes : Vec (&'static str, f64)
+sizes = [("top-h", top_h ()), ("rail-w", rail_w ()), ("status-h", status_h ()), ("drawer-w", drawer_w ()), ("history-h", history_h ())].to_vec ()
+
+-- The tokens and sizes as CSS custom properties on `:root`; the shell's
+-- stylesheet (assets/atlas.css) uses only these.
+pub css_vars : String
+css_vars =
+  cs = ((tokens ()).iter ().map (\t -> "  --{t.0}: {css_colour t.1};\n")).collect () : String
+  ss = ((sizes ()).iter ().map (\s -> "  --{s.0}: {s.1}px;\n")).collect () : String
+  ":root {{\n{cs}{ss}}}\n"
+
+test "the tokens are the spec's"
+  assert_eq! \-> css_colour (bg ()) \-> "#0E0F12"
+  assert_eq! \-> css_colour (accent ()) \-> "#86AEFF"
+  assert_eq! \-> css_colour (amber ()) \-> "#FFA24D"
+  assert_eq! \-> css_colour (region ()) \-> "rgba(21,23,27,0.72)"
+  assert_eq! \-> alpha (amber ()) 0x1f \-> 0xffa24d1f
+
+test "the shell's CSS is generated from these tokens"
+  css = css_vars ()
+  assert! \-> css.contains ("--bg: #0E0F12;")
+  assert! \-> css.contains ("--accentbg: #18233A;")
+  assert! \-> css.contains ("--rail-w: 56px;")
+  assert! \-> css.contains ("--top-h: 52px;")
