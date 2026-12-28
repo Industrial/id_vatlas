@@ -24,7 +24,7 @@ import crate::commands::{CommandsTool, perform}
 import crate::lens::{Lens, lens_count, lens_name, lens_query, lenses}
 import crate::model::{Delta, Node, clock}
 import crate::source::{DriverTool, SourceTool}
-import crate::chat::{asked_for, suggestions, to_watch, watched, with_blob, with_partial}
+import crate::chat::{asked_for, suggestions, to_watch, watched, with_blob, with_partial_at}
 import crate::state::{Atlas, Drawer, blobs_wanted, composer_box, dragged, esc_interrupts, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pressed, reason_box, reason_closed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, prompt_for, reply_of, with_reply, with_reason_text, with_span, with_status, zoomed}
 
 -- The canvas's origin in the window: the rail's width, the top bar's height
@@ -244,7 +244,7 @@ follow_partials w atlas card id = rust
               Exit::Success(Some((chunk, rest))) => {
                   if let Some(text) = chunk.into_vec().pop() {
                       let a = atlas.read().clone();
-                      let chat = with_partial(a.chat.clone(), card.clone(), text);
+                      let chat = with_partial_at(a.chat.clone(), &a.graph, card.clone(), text);
                       atlas.set(with_chat(a, chat));
                   }
                   stream = rest;

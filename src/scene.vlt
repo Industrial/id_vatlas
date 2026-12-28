@@ -970,11 +970,54 @@ thread out content results chat card dir x w z deep =
   texts = ((((content.iter ()).filter (\m -> kind_name (&m.kind) == "Message")).filter_map (\m -> crate::chat::text_of m "text" chat)).map (\t -> t.trim ().to_string ())).collect () : BTreeSet String
   turns = (((content.iter ()).filter (\m -> kind_name (&m.kind) == "Message" && node_prop m "role" == Some ("user".to_string ()))).filter_map (\m -> (node_prop m "turn").map (\t -> turn_key (&t)))).collect () : BTreeSet String
   said = ((texts.into_iter ()).chain turns).collect () : BTreeSet String
-  mut items = content.to_vec ()
-  items.sort_by_key (\m -> (rank_of m, at_of m results, m.id.clone ()))
+  mut sorted = content.to_vec ()
+  sorted.sort_by_key (\m -> (rank_of m, at_of m results, m.id.clone ()))
+  items = with_cuts (&sorted) chat
   end = (items.iter ()).fold 0.0 (\y m -> item out m results chat dir x y w z deep messages (&said))
   | chat.partials.get (card) is Some p = streaming out p x end w z
   | _                                  = end
+
+-- An interrupted turn's mark and what it was writing when Esc came (the
+-- partial the stream had, kept as the turn's reply), as an item of its own
+-- after the turn's other items: before the next turn, a request or a queued
+-- prompt, else at the end.
+with_cuts : &[Node] -> &Chat -> Vec Node
+with_cuts items chat =
+  done = (items.iter ()).fold ((Vec::new (), None)) (\acc m -> cut_step acc m chat)
+  mut out = done.0
+  out.extend done.1
+  out
+
+cut_step : (Vec Node, Option Node) -> &Node -> &Chat -> (Vec Node, Option Node)
+cut_step acc m chat =
+  turn = kind_name (&m.kind) == "Turn"
+  boundary = turn || rank_of m > 0
+  mut out = acc.0
+  | boundary =
+    out.extend (acc.1.clone ())
+  out.push (m.clone ())
+  held =
+    | turn     = cut_of m chat
+    | boundary = None
+    | _        = acc.1
+  (out, held)
+
+-- The cut item of an interrupted turn: its kept partial (none when the
+-- turn has a reply of its own).
+cut_of : &Node -> &Chat -> Option Node
+cut_of m chat =
+  kept = ((chat.cut.get (&m.id)).cloned ()).unwrap_or_default ()
+  text =
+    | (node_prop m "reply").is_some_and (\r -> !r.trim ().is_empty ()) = String::new ()
+    | _ = kept
+  | node_prop m "outcome" == Some ("interrupted".to_string ()) = Some (Node {
+      id = "cut:{m.id}",
+      kind = crate::model::kind_of "Interrupted",
+      label = "interrupted".to_string (),
+      props = [("text".to_string (), text)].to_vec (),
+      since = m.since,
+    })
+  | _ = None
 
 -- A request comes after what led to it, a queued prompt after everything.
 rank_of : &Node -> u8
@@ -1006,6 +1049,7 @@ item out m results chat dir x y w z deep messages said =
   | kind == "PermissionRequest"   = permission out m chat x y w z
   | kind == "Pending"             = queued out m chat x y w z
   | kind == "Subagent"            = subagent out m chat x y w z
+  | kind == "Interrupted"         = interrupted out m said x y w z
   | _                             = y
 
 -- The gap between thread items.
@@ -1129,12 +1173,24 @@ subagent out m chat x y w z =
   text_at out kx (y + h / 2.0) (12.0 * z) (mute ()) (&what) 400 (x + w - kx - 10.0 * z)
   y + h + step z
 
--- What the assistant is writing now (vpilot's partial text).
+-- An interrupted turn: "interrupted" and what it had written when Esc came,
+-- as markdown (unless a message of the thread already holds it).
+interrupted : &mut Vec Mark -> &Node -> &BTreeSet String -> f64 -> f64 -> f64 -> f64 -> f64
+interrupted out m said x y w z =
+  icon_at out Icon::Stop x (y - 1.0 * z) (12.0 * z) (amber ())
+  out.push (Text (x + 16.0 * z) (y + 5.0 * z) (10.5 * z) (amber ()) ("interrupted".to_string ()) 600 Align::Start)
+  below = y + 16.0 * z
+  text = ((node_prop m "text").map (\t -> t.trim ().to_string ())).unwrap_or_default ()
+  | text.is_empty () || said.contains (&text) = below + step z
+  | _                                         = reply out (&text) x below w z
+
+-- What the assistant is writing now (vpilot's partial text), as markdown
+-- with the cursor at its end.
 streaming : &mut Vec Mark -> &String -> f64 -> f64 -> f64 -> f64 -> f64
 streaming out text x y w z =
   icon_at out Icon::Running x (y - 1.0 * z) (12.0 * z) (green ())
   out.push (Text (x + 16.0 * z) (y + 5.0 * z) (10.5 * z) (green ()) ("writing…".to_string ()) 600 Align::Start)
-  said out (&"{text} ▍") x (y + 16.0 * z) w z (fg ()) 13.0 400
+  reply out (&"{text.trim_end ()} ▍") x (y + 16.0 * z) w z
 
 -- The person's message, right-aligned in a bubble (12 12 4 12).
 bubble : &mut Vec Mark -> &String -> f64 -> f64 -> f64 -> f64 -> f64
@@ -2194,3 +2250,42 @@ test "Always is labelled with the rule vpilot 0.8.1 says the prompt offers, else
   mut out2 = Vec::new ()
   _y2 = permission (&mut out2) (&guessed) (&Chat::default ()) 0.0 0.0 600.0 1.0
   assert! \-> (texts (&out2)).contains (&"Always for cargo test".to_string ())
+
+test "what is being written is drawn as markdown, not raw"
+  chat = crate::chat::with_partial (Chat::default ()) ("agent:x".to_string ()) ("# Plan\n\n- read the **proxy**\n- add a test".to_string ())
+  mut out = Vec::new ()
+  _h = thread (&mut out) (&[].to_vec ()) (&BTreeMap::new ()) (&chat) (&"agent:x".to_string ()) "" 0.0 600.0 1.0 false
+  ts = ((out.iter ()).filter_map (\m -> spans_text m)).collect () : Vec String
+  assert! \-> ts.iter ().any (\t -> t == "Plan")
+  assert! \-> ts.iter ().any (\t -> t == "•")
+  assert! \-> !(ts.iter ().any (\t -> t.contains "# Plan" || t.contains "**" || t.starts_with "- "))
+
+test "an interrupted turn keeps what it was writing as its reply, marked interrupted, as markdown, after the turn's own items"
+  content = [
+    thread_node "t1" "Turn" 1 (&[("prompt", "write about a lighthouse"), ("outcome", "interrupted")]),
+    thread_node "m1" "Message" 2 (&[("role", "user"), ("turn", "t1"), ("text", "write about a lighthouse"), ("at", "2")]),
+    thread_node "c1" "ToolCall" 3 (&[("tool", "Read"), ("at", "3")]),
+    thread_node "t2" "Turn" 9 (&[("prompt", "again")]),
+    thread_node "m2" "Message" 10 (&[("role", "user"), ("turn", "t2"), ("text", "again"), ("at", "10")]),
+  ].to_vec ()
+  mut chat = Chat::default ()
+  chat.cut.insert ("t1".to_string ()) ("## The keeper\nHe climbed".to_string ())
+  mut out = Vec::new ()
+  _h = thread (&mut out) (&content) (&BTreeMap::new ()) (&chat) (&"agent:x".to_string ()) "" 0.0 600.0 1.0 false
+  first = y_of (&out) "write about a lighthouse"
+  mark = y_of (&out) "interrupted"
+  head = y_of (&out) "The keeper"
+  second = y_of (&out) "again"
+  assert! \-> first < mark && mark < head && head < second
+  -- Not interrupted (or nothing kept): no mark.
+  mut out2 = Vec::new ()
+  rest = ((content.iter ().skip 3).cloned ()).collect () : Vec Node
+  _h2 = thread (&mut out2) (&rest) (&BTreeMap::new ()) (&chat) (&"agent:x".to_string ()) "" 0.0 600.0 1.0 false
+  assert! \-> (out2.iter ().find_map (\m -> spans_y m "interrupted")).is_none ()
+
+@cfg test
+spans_text : &Mark -> Option String
+spans_text m =
+  | m is Text _ _ _ _ t _ _ = Some t.clone ()
+  | m is Spans _ _ _ _ runs _ = Some (joined runs)
+  | _ = None
