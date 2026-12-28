@@ -152,15 +152,23 @@ marks g v l c selected opened now chat =
   d = detail_at c.zoom
   seen = visible l c
   bodies = ((l.bodies.iter ().filter (\kv -> seen.contains (kv.0)))).collect () : Vec (&String, &Body)
+  -- The cards first, each on its own: a branch's curve ends at the row of
+  -- the turn it redoes, where that card drew it.
+  cards = ((bodies.iter ().filter (\kv -> kv.1.role == Role::Card)).map (\kv -> card_list g l kv.0 kv.1 c (card_detail d (opened.contains (kv.0))) now chat)).collect () : Vec (String, Vec Mark)
+  rows = cards.iter ().fold (BTreeMap::new ()) (\acc cm -> rows_in acc cm)
   mut out = Vec::new ()
+  -- Branch curves over the regions and containers, under the chips and
+  -- cards: they are few, and say where a session came from.
+  mut over = Vec::new ()
   grid_marks (&mut out) c
   -- Edges under the regions: their fill dims them, as the target's.
   | d != Fleet =
-    edge_marks (&mut out) g v l c (&seen) opened now
+    edge_marks (&mut out) (&mut over) g v l c (&seen) opened now (&rows)
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Region)).for_each (\kv -> region_marks (&mut out) g l kv.0 kv.1 c d)
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Container)).for_each (\kv -> container_marks (&mut out) g l kv.0 kv.1 c d)
+  out.extend (over)
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Chip)).for_each (\kv -> chip_marks (&mut out) g kv.0 kv.1 c d)
-  (bodies.iter ().filter (\kv -> kv.1.role == Role::Card)).for_each (\kv -> card_marks (&mut out) g l kv.0 kv.1 c (card_detail d (opened.contains (kv.0))) now chat)
+  cards.into_iter ().for_each (\cm -> out.extend (cm.1))
   shown = (selected.as_ref ().filter (\id -> !opened.contains (id.as_str ()))).and_then (\id -> l.bodies.get (id.as_str ()))
   | shown is Some b =
     p = to_screen c b.x b.y
@@ -564,6 +572,29 @@ note_colour s =
   | _                                                                              = faint ()
 
 -- A session, at its level of detail.
+-- One card's marks, by its id.
+card_list : &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> i64 -> &Chat -> (String, Vec Mark)
+card_list g l id b c d now chat =
+  mut out = Vec::new ()
+  card_marks (&mut out) g l id b c d now chat
+  (id.clone (), out)
+
+-- Where each card drew each prompt's row (`hover:TURN`): the middle of
+-- the row, by (card, turn). A row scrolled out of the thread is not there.
+rows_in : BTreeMap (String, String) f64 -> &(String, Vec Mark) -> BTreeMap (String, String) f64
+rows_in acc cm = (cm.1.iter ().filter_map (\m -> row_of m)).fold acc (\m r -> with_row m (&cm.0) r)
+
+with_row : BTreeMap (String, String) f64 -> &String -> (String, f64) -> BTreeMap (String, String) f64
+with_row acc card r =
+  mut m = acc
+  m.insert ((card.clone (), r.0)) r.1
+  m
+
+row_of : &Mark -> Option (String, f64)
+row_of m =
+  | m is Hot _x y _w h a = (a.strip_prefix "hover:").map (\t -> (t.to_string (), *y + *h / 2.0))
+  | _ = None
+
 card_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> i64 -> &Chat -> ()
 card_marks out g l id b c d now chat =
   | g.nodes.get (id.as_str ()) is Some n =
@@ -1663,8 +1694,14 @@ arrow_when out on x y z text action =
 -- the order of what they reach (what its tool calls touched among them, in
 -- violet), its subagents' where they were spawned, and what it reached
 -- outside its region (a PR it opened) leaves from its branch's chip.
-edge_marks : &mut Vec Mark -> &Graph -> &View -> &Layout -> &Camera -> &BTreeSet String -> &BTreeSet String -> i64 -> ()
-edge_marks out g v l c seen opened now =
+--
+-- A branch (a fork, a retry, an edit) leaves the left side of its card,
+-- its label just above that card (the gap between the columns is too narrow
+-- for words). It ends at the session it came from: in an open chat at the
+-- row of the turn it forked at or redoes, with an arrow; else on the card's
+-- side, the branches' ends spread apart, one per branch.
+edge_marks : &mut Vec Mark -> &mut Vec Mark -> &Graph -> &View -> &Layout -> &Camera -> &BTreeSet String -> &BTreeSet String -> i64 -> &BTreeMap (String, String) f64 -> ()
+edge_marks out over g v l c seen opened now rows =
   -- Culled: an edge is drawn when one of its boxes is on screen.
   drawn = (((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && !nesting (&e.pred))).filter_map (\e -> ends_of l (&e.from) (&e.to) (&e.pred) e.since)).filter (\d -> seen.contains (&d.0) || seen.contains (&d.1))).collect () : BTreeSet (String, String, String, i64)
   -- A retry or an edit says more than the fork under it: one curve per pair.
@@ -1672,8 +1709,19 @@ edge_marks out g v l c seen opened now =
   -- One curve per pair and predicate (two tool calls that edited one file).
   firsts = ((drawn.iter ().filter (\d -> !(d.2 == "forked_from" && redone.contains (&(d.0.clone (), d.1.clone ()))))).fold (BTreeMap::new ()) (\acc d -> first_since acc d)) : BTreeMap (String, String, String) i64
   kept = ((firsts.iter ()).map (\kv -> (kv.0.0.clone (), kv.0.1.clone (), kv.0.2.clone (), *kv.1))).collect () : Vec (String, String, String, i64)
-  kept.iter ().for_each (\d -> curve_marks out l c d (&kept) opened now)
+  -- What each branch edge points at (the turn, not its card).
+  aims = ((g.edges.values ().filter (\e -> branchy (&e.pred) && v.edges.contains (&e.id))).filter_map (\e -> aim_of l e)).collect () : BTreeMap (String, String, String) String
+  (kept.iter ().filter (\d -> !branchy (&d.2))).for_each (\d -> curve_marks out l c d (&kept) opened now rows (&aims))
+  (kept.iter ().filter (\d -> branchy (&d.2))).for_each (\d -> curve_marks over l c d (&kept) opened now rows (&aims))
   ()
+
+-- A branch edge's boxes and predicate, and the turn it points at.
+aim_of : &Layout -> &crate::model::Edge -> Option ((String, String, String), String)
+aim_of l e =
+  a = box_id l (&e.from)
+  b = box_id l (&e.to)
+  | a is Some x && b is Some y = Some (((x, y, e.pred.clone ()), e.to.clone ()))
+  | _ = None
 
 first_since : BTreeMap (String, String, String) i64 -> &(String, String, String, i64) -> BTreeMap (String, String, String) i64
 first_since acc d =
@@ -1718,8 +1766,8 @@ edge_step = 30.0
 region_of : &Layout -> &String -> Option String
 region_of l id = ((crate::layout::ancestors l (id.as_str ())).last ()).cloned ()
 
-curve_marks : &mut Vec Mark -> &Layout -> &Camera -> &(String, String, String, i64) -> &[(String, String, String, i64)] -> &BTreeSet String -> i64 -> ()
-curve_marks out l c d kept opened now =
+curve_marks : &mut Vec Mark -> &Layout -> &Camera -> &(String, String, String, i64) -> &[(String, String, String, i64)] -> &BTreeSet String -> i64 -> &BTreeMap (String, String) f64 -> &BTreeMap (String, String, String) String -> ()
+curve_marks out l c d kept opened now rows aims =
   from = &d.0
   to = &d.1
   pred = &d.2
@@ -1735,7 +1783,13 @@ curve_marks out l c d kept opened now =
     rightward = q.0 >= p.0 + p.2 - 1.0
     leftward = q.0 + q.2 <= p.0 + 1.0
     mid_q = q.1 + q.3 / 2.0
+    -- A branch beside the session it came from.
+    branch = branchy (pred) && leftward
+    row = ((aims.get (&(from.clone (), to.clone (), pred.clone ()))).and_then (\t -> rows.get (&(to.clone (), t.clone ())))).copied ()
+    at_row = row.filter (\y -> *y > q.1 + 8.0 * z && *y < q.1 + q.3 - 8.0 * z)
+    end_y = at_row.unwrap_or (fanned_y l kept d q z)
     ends =
+      | branch                          = (p.0, p.1 + p.3 / 2.0, q.0 + q.2, end_y)
       | open && away && chip is Some cb = (cb.0 + cb.2 - 36.0 * z, cb.1 + cb.3 / 2.0, q.0, mid_q)
       | open && *pred == "spawned"      = (p.0 + p.2 - 4.0 * z, p.1 + crate::layout::subs_dy () * z, q.0, mid_q)
       | open && rightward               = (p.0 + p.2 - 4.0 * z, p.1 + (edge_dy + edge_step * rank) * z, q.0, mid_q)
@@ -1756,6 +1810,8 @@ curve_marks out l c d kept opened now =
     hot = open && touch (pred)
     col = edge_colour (pred) hot
     out.push (Curve x0 y0 ctrl.0 ctrl.1 ctrl.2 ctrl.3 x1 y1 1.3 col (*pred == "spawned" || branchy (pred)))
+    | branch && at_row.is_some () =
+      out.push (Arrow x1 y1 (-1.0) 0.0 col)
     text =
       | *pred == "waits_for" && now > d.3 = "{edge_words pred} · {age (now - d.3)}"
       | _                                 = edge_words pred
@@ -1772,9 +1828,24 @@ curve_marks out l c d kept opened now =
     -- a gap too narrow for it (a chip right beside the card) says nothing
     -- rather than drawing it under the chip.
     room = open || !horizontal || label_fits ((x1 - x0).abs ()) lw z
+    -- A branch's label sits just above its card, from its left edge.
+    | branch =
+      edge_label out (&text) (p.0 + 2.0 * z) (p.1 - 7.0 * z) c
     | !said && room =
       edge_label out (&text) lx ly c
   ()
+
+-- Where a branch's curve ends on a card that shows no row for its turn:
+-- the branches that end on that card spread down its side, in the order of
+-- their cards, 18 apart around its middle (inside its top and bottom).
+fanned_y : &Layout -> &[(String, String, String, i64)] -> &(String, String, String, i64) -> (f64, f64, f64, f64) -> f64 -> f64
+fanned_y l kept d q z =
+  mut sibs = ((kept.iter ().filter (\k -> k.1 == d.1 && branchy (&k.2))).filter_map (\k -> (l.bodies.get (k.0.as_str ())).map (\b -> (b.y, k.0.clone ())))).collect () : Vec (f64, String)
+  sibs.sort_by (\a b -> (a.partial_cmp b).unwrap_or (std::cmp::Ordering::Equal))
+  n = sibs.len () as f64
+  rank = ((sibs.iter ().position (\s -> s.1 == d.0)).unwrap_or 0) as f64
+  y = q.1 + q.3 / 2.0 + (rank - (n - 1.0) / 2.0) * 18.0 * z
+  y.clamp (q.1 + 10.0 * z) ((q.1 + q.3 - 10.0 * z).max (q.1 + 10.0 * z))
 
 -- Whether a label `w` wide fits in a gap, 8 clear of each end.
 label_fits : f64 -> f64 -> f64 -> bool
@@ -2453,6 +2524,97 @@ test "an opened fork draws the inherited turns first, under their mark, then whe
   fork = y_of (&ms) "forked here"
   own = y_of (&ms) "a darker one"
   assert! \-> head < parent && parent < fork && fork < own
+
+-- The forked pair, and a second branch: `g` retries the parent's second
+-- turn (vpilot 0.7: `forked_from` it, its first turn `retries` it).
+@cfg test
+two_branches : BTreeSet String -> (Graph, View, Layout)
+two_branches op =
+  gvl = forked ()
+  more = [
+    (21, crate::demo::n "g" Kind::Agent "work · 3" (&[("state", "waiting"), ("title", "the retry")]) 40),
+    (22, crate::demo::e "g|runs_on|h" "g" "h" "runs_on" (&[]) 40),
+    (23, crate::demo::e "g|forked_from|pt2" "g" "pt2" "forked_from" (&[]) 40),
+    (24, crate::demo::n "gt1" (crate::model::kind_of "Turn") "turn 1" (&[("prompt", "another one"), ("outcome", "ended")]) 41),
+    (25, crate::demo::e "gt1|part_of|g" "gt1" "g" "part_of" (&[]) 41),
+    (26, crate::demo::e "gt1|retries|pt2" "gt1" "pt2" "retries" (&[]) 41),
+  ].to_vec ()
+  g = apply_all gvl.0 (&crate::demo::numbered more 21)
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&op)
+  (g, v, l)
+
+-- Where each curve ends (its last point).
+@cfg test
+curve_ends : &[Mark] -> Vec (f64, f64)
+curve_ends ms = (ms.iter ().filter_map (\m -> curve_end m)).collect ()
+
+@cfg test
+curve_end : &Mark -> Option (f64, f64)
+curve_end m =
+  | m is Curve _ _ _ _ _ _ x y _ _ _ = Some ((*x, *y))
+  | _ = None
+
+@cfg test
+is_region_fill : &Mark -> bool
+is_region_fill m =
+  | m is Rect _x _y _w _h _r f _s _sw _d && *f == crate::theme::region () = true
+  | _ = false
+
+@cfg test
+is_arrow : &Mark -> bool
+is_arrow m =
+  | m is Arrow _ _ _ _ _ = true
+  | _ = false
+
+@cfg test
+hot_row : &[Mark] -> &str -> Option (f64, f64)
+hot_row ms want = ms.iter ().find_map (\m -> hot_y m want)
+
+@cfg test
+hot_y : &Mark -> &str -> Option (f64, f64)
+hot_y m want =
+  | m is Hot _ y _ h a && a.as_str () == want = Some ((*y, *y + *h))
+  | _ = None
+
+test "in an open chat, a fork's and a retry's curve ends at the turn they redo, with an arrow"
+  op = (["p".to_string ()].into_iter ()).collect () : BTreeSet String
+  gvl = two_branches (op.clone ())
+  c = crate::view::centred_on (camera 1600.0 1000.0) (&gvl.2) "p" 1.0
+  ms = marks (&gvl.0) (&gvl.1) (&gvl.2) (&c) None (&op) 50 (&Chat::default ())
+  p = screen_box (&gvl.2.bodies["p"]) (&c)
+  r1 = (hot_row (&ms) "hover:pt1").expect "the first prompt's row"
+  r2 = (hot_row (&ms) "hover:pt2").expect "the second prompt's row"
+  ends = curve_ends (&ms)
+  at_edge = ((ends.iter ().filter (\e -> (e.0 - (p.0 + p.2)).abs () < 1.0)).copied ()).collect () : Vec (f64, f64)
+  assert_eq! \-> at_edge.len () \-> 2
+  assert! \-> at_edge.iter ().any (\e -> e.1 >= r1.0 && e.1 <= r1.1)
+  assert! \-> at_edge.iter ().any (\e -> e.1 >= r2.0 && e.1 <= r2.1)
+  arrows = (ms.iter ().filter (\m -> is_arrow m)).count ()
+  assert_eq! \-> arrows \-> 2
+
+test "branches beside a closed card: their curves end apart, their labels beside the branch cards"
+  gvl = two_branches (BTreeSet::new ())
+  c = crate::view::centred_on (camera 1600.0 1000.0) (&gvl.2) "p" 1.0
+  ms = marks (&gvl.0) (&gvl.1) (&gvl.2) (&c) None (&BTreeSet::new ()) 50 (&Chat::default ())
+  p = screen_box (&gvl.2.bodies["p"]) (&c)
+  ends = ((curve_ends (&ms)).iter ().filter (\e -> (e.0 - (p.0 + p.2)).abs () < 1.0)).copied ().collect () : Vec (f64, f64)
+  assert_eq! \-> ends.len () \-> 2
+  assert! \-> (ends[0].1 - ends[1].1).abs () >= 12.0
+  -- The branches' column stands clear of the session, room for the curves.
+  assert! \-> gvl.2.bodies["f"].x - (gvl.2.bodies["p"].x + gvl.2.bodies["p"].w) >= crate::layout::branch_gap () - 0.01
+  -- The curves are drawn over the region's fill (after it), under the cards.
+  region_at = (ms.iter ().position (\m -> is_region_fill m)).expect "the region"
+  curve_at = (ms.iter ().position (\m -> (curve_end m).is_some_and (\e -> (e.0 - (p.0 + p.2)).abs () < 1.0))).expect "a branch curve"
+  assert! \-> curve_at > region_at
+  assert! \-> ends.iter ().all (\e -> e.1 > p.1 && e.1 < p.1 + p.3)
+  -- Each label starts at its branch card and sits just above it, whole.
+  f = screen_box (&gvl.2.bodies["f"]) (&c)
+  g = screen_box (&gvl.2.bodies["g"]) (&c)
+  fl = (ms.iter ().find_map (\m -> label_at m "forked from")).expect "the fork's label"
+  gl = (ms.iter ().find_map (\m -> label_at m "retries")).expect "the retry's label"
+  assert! \-> (fl.0 - f.0).abs () < 6.0 && fl.1 < f.1 && fl.1 > f.1 - 14.0
+  assert! \-> (gl.0 - g.0).abs () < 6.0 && gl.1 < g.1 && gl.1 > g.1 - 14.0
 
 @cfg test
 fmsg : &str -> &str -> &str -> &str -> crate::model::Change

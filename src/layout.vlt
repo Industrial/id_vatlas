@@ -94,6 +94,11 @@ chip_h = 32.0
 chip_gap : f64
 chip_gap = 16.0
 
+-- The room left of a column of branches (forks, retries, edits): their
+-- curves to the turns they came from run there.
+pub branch_gap : f64
+branch_gap = 56.0
+
 -- A container's padding, the space above its first card, the gap between
 -- its cards.
 pad : f64
@@ -673,7 +678,7 @@ with_column cs g ix grp card_group chip_place opened left y r lone =
   column = sized.iter ().fold (Vec::new ()) (\acc s -> with_card acc s (either plain (x - pad) x) (either plain (y - plain_lift) (y + head)) grp)
   -- Heights first; the branches' x once the chips' column is known.
   placed = branches.iter ().fold (Vec::new ()) (\acc c -> with_branch acc g ix (&column) c (size_of g ix c opened false) 0.0 (y + head) grp)
-  side_w = (placed.iter ().map (\b -> b.1.w + 16.0)).fold zero (\a b -> a.max b)
+  side_w = (placed.iter ().map (\b -> b.1.w + branch_gap)).fold zero (\a b -> a.max b)
   laid = (column.iter ().chain (placed.iter ())).cloned ().collect () : Vec (String, Body)
   -- The chips of these sessions, in a column right of the cards, each at its
   -- session's height: their edges never cross another card.
@@ -681,7 +686,7 @@ with_column cs g ix grp card_group chip_place opened left y r lone =
   chip_x = x + pad + inner + 16.0
   chips = mine.iter ().fold (Vec::new ()) (\cs p -> with_chip cs g (&laid) p chip_x chip_w chip_h (y + head) grp)
   -- Branches right of the chips: no chip's edge crosses a branch.
-  bx = chip_x + either (chips.is_empty ()) 0.0 (chip_w + 16.0)
+  bx = chip_x + either (chips.is_empty ()) 0.0 (chip_w + 16.0) + branch_gap - 16.0
   side = (placed.iter ().map (\b -> (b.0.clone (), Body {
     x = bx,
     ...b.1.clone ()
