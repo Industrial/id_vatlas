@@ -1,0 +1,12 @@
+-- The model says the subscription's end shows in the status bar
+-- (spec/model.vlt, source.subscribe), and the feed did set a status, "the
+-- source closed the subscription". But the status bar shows only errors
+-- (src/ui.vlt, is_error) in place of its hints, so the end of the facts was
+-- never shown: the window went on looking live with nothing more to come.
+-- The status is now an error ("no more facts: …"), shown in red for 6 s
+-- and kept in History's errors lane, as a failure is.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0004-closed-subscription-shown" "The subscription's end is shown" "When the source closed the subscription the feed set a status the status bar never showed (it shows only errors), so the window looked live with nothing more to come.") (&["canvas/facts/closed"])
