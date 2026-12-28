@@ -128,7 +128,7 @@ stopped_at m c =
 
 -- The motion carried through a resize of the canvas, from target `was` to
 -- target `to`: a flight keeps flying and a camera at rest stays where it
--- is on screen, each resized the same way (centre and zoom kept); what was
+-- is on screen, each resized the same way (top-left corner and zoom kept); what was
 -- at the old target is at the new one (a following camera's refit is
 -- direct). The window's painter resizes its copy of the state on every
 -- paint, so a resize must never stop what is moving.
@@ -496,7 +496,10 @@ test "a resize before the tick keeps the camera where it is on screen"
   o = crate::state::toggled_open a ("agent:s2".to_string ())
   p = crate::state::sized o 1384.0 818.0
   c = crate::state::camera_now (&p)
-  assert! \-> c.x == before.x && c.y == before.y && c.zoom == before.zoom && c.width == 1384.0
+  corner = crate::view::to_world (&c) 0.0 0.0
+  was = crate::view::to_world (&before) 0.0 0.0
+  assert! \-> (corner.0 - was.0).abs () < 1e-9 && (corner.1 - was.1).abs () < 1e-9
+  assert! \-> c.zoom == before.zoom && c.width == 1384.0
   -- The next tick starts the flight from there.
   m = crate::state::camera_now (&(crate::state::framed (crate::state::framed (p.clone ()) 10.0) 120.0))
   assert! \-> m != c && m != p.camera
