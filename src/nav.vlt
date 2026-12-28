@@ -393,13 +393,14 @@ pub oldest_need : &Atlas -> Option String
 oldest_need a =
   mut need = (((shown a).nodes.values ()).filter (\n -> needs_me n)).cloned ().collect () : Vec Node
   need.sort_by_key (\n -> (n.kind == crate::model::Kind::Agent, n.since, n.id.clone ()))
-  (need.first ()).map (\n -> owner_of n)
+  (need.first ()).map (\n -> owner_of (shown a) n)
 
--- A request's session (its `session` names the agent); a session is its own.
-owner_of : &Node -> String
-owner_of n =
+-- A request's session (its `session` property or edge, or the session that
+-- waits for it); a session is its own.
+owner_of : &Graph -> &Node -> String
+owner_of g n =
   | n.kind == crate::model::Kind::Agent = n.id.clone ()
-  | _ = (crate::model::node_prop n "session").unwrap_or (n.id.clone ())
+  | _ = (crate::lens::session_of g n).unwrap_or (n.id.clone ())
 
 -- The hosts for the status bar: name, icon, and how it is reached
 -- ("offline", "reconnecting", "connecting"; "" when it is up). Offline
@@ -543,3 +544,15 @@ test "the needs-you pill flies to the oldest request and opens its session, what
   -- Nothing needs you: the pill's click changes nothing.
   e = crate::state::received (crate::state::atlas 0 1 900.0 600.0) ([crate::model::delta 1 1 (crate::model::Change::NodeUp $ crate::model::node "agent:idle" crate::model::Kind::Agent 1)].to_vec ())
   assert_eq! \-> oldest_need (&e) \-> None
+
+test "the needs-you pill opens a request's session when the request names it only by an edge (the graph source)"
+  mut s = crate::model::node "s1" crate::model::Kind::Agent 5
+  s.props := [("state".to_string (), "waiting".to_string ()), ("waits for".to_string (), "your answer".to_string ())].to_vec ()
+  mut p = crate::model::node "p1" crate::model::Kind::PermissionRequest 5
+  p.props := [("state".to_string (), "waiting".to_string ())].to_vec ()
+  log = [crate::model::delta 1 5 (crate::model::Change::NodeUp s), crate::model::delta 2 5 (crate::model::Change::NodeUp p), crate::model::delta 3 5 (crate::model::Change::EdgeUp $ crate::model::edge "p1|session|s1" "p1" "s1" "session" 5)].to_vec ()
+  a = received (atlas 0 10 900.0 600.0) log
+  assert_eq! \-> oldest_need (&a) \-> Some ("s1".to_string ())
+  b = to_oldest_need a
+  assert! \-> b.opened.contains ("s1")
+  assert! \-> !b.opened.contains ("p1")

@@ -62,8 +62,8 @@ pub data View
 
 -- A node that needs the person: a pending permission request or question,
 -- or a session waiting on an answer (a dialog, a request it has no node
--- for). A session that is only waiting for its next prompt is idle: it
--- needs nobody.
+-- for). A session only waiting for its next prompt (`waits for` "a
+-- prompt") needs nobody.
 pub needs_me : &Node -> bool
 needs_me n =
   | n.kind == PermissionRequest = true
@@ -80,8 +80,21 @@ waits_for_prompt n = n.kind == Agent && node_prop n "waits for" == Some ("a prom
 -- session waiting on a request is that one thing).
 pub waiting_count : &Graph -> usize
 waiting_count g =
-  asked = ((g.nodes.values ().filter (\n -> needs_me n && n.kind != Agent)).filter_map (\n -> node_prop n "session")).collect () : BTreeSet String
+  asked = ((g.nodes.values ().filter (\n -> needs_me n && n.kind != Agent)).filter_map (\n -> session_of g n)).collect () : BTreeSet String
   (g.nodes.values ().filter (\n -> needs_me n && !(n.kind == Agent && asked.contains (&n.id)))).count ()
+
+-- The session a request or question belongs to: its `session` property
+-- (the demo and vpilot sources), else its `session` edge to an Agent, else
+-- the Agent that `waits_for` it (the graph source keeps that link as an
+-- edge, never a property).
+pub session_of : &Graph -> &Node -> Option String
+session_of g n =
+  by_edge = (g.edges.values ().find (\e -> e.from == n.id && e.pred == "session" && is_agent g (&e.to))).map (\e -> e.to.clone ())
+  by_wait = (g.edges.values ().find (\e -> e.to == n.id && e.pred == "waits_for" && is_agent g (&e.from))).map (\e -> e.from.clone ())
+  ((node_prop n "session").or by_edge).or by_wait
+
+is_agent : &Graph -> &str -> bool
+is_agent g id = (g.nodes.get (id)).is_some_and (\a -> a.kind == Agent)
 
 -- The nodes within `hops` edges of `seeds`.
 pub reach : &Graph -> BTreeSet String -> u32 -> BTreeSet String
@@ -288,3 +301,19 @@ test "the drawer's kinds: grouped as people say them, in a fixed order, empty gr
   t = kind_rows (&apply_all empty (&crate::demo::target ()))
   firsts = ((t.iter ().take 3).map (\r -> r.0.clone ())).collect () : Vec String
   assert_eq! \-> firsts \-> ["Host".to_string (), "Slot".to_string (), "Session".to_string ()].to_vec ()
+
+test "needs you when a request's session is an edge, not a property: one pending permission is one thing"
+  mut s = node "s1" Agent 1
+  s.props := [("state".to_string (), "waiting".to_string ()), ("waits for".to_string (), "your answer".to_string ())].to_vec ()
+  mut p = node "p1" PermissionRequest 1
+  p.props := [("state".to_string (), "waiting".to_string ())].to_vec ()
+  log = [delta 1 1 (Change::NodeUp s), delta 2 1 (Change::NodeUp p), delta 3 1 (Change::EdgeUp $ crate::model::edge "p1|session|s1" "p1" "s1" "session" 1)].to_vec ()
+  g = apply_all empty (&log)
+  assert_eq! \-> session_of (&g) (&g.nodes["p1"]) \-> Some ("s1".to_string ())
+  assert_eq! \-> waiting_count (&g) \-> 1
+  assert_eq! \-> lens_count (&g) WaitingOnMe \-> 1
+  -- Only the session's waits_for edge joins them: still one thing.
+  log2 = [delta 1 1 (Change::NodeUp (g.nodes["s1"].clone ())), delta 2 1 (Change::NodeUp (g.nodes["p1"].clone ())), delta 3 1 (Change::EdgeUp $ crate::model::edge "s1|waits_for|p1" "s1" "p1" "waits_for" 1)].to_vec ()
+  g2 = apply_all empty (&log2)
+  assert_eq! \-> session_of (&g2) (&g2.nodes["p1"]) \-> Some ("s1".to_string ())
+  assert_eq! \-> waiting_count (&g2) \-> 1

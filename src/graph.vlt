@@ -59,7 +59,7 @@ token_in path = ((((std::fs::read_to_string path).ok ()).map (\t -> t.trim ().to
 -- permission request while a session `waits_for` it, a turn while a session
 -- is `working_on` it (and that turn's tool calls); hosts, slots, repositories
 -- and branches always. A session's state is read from its open edges: waiting
--- for an answer (`waits_for`), running (`working_on`), else idle, waiting for a
+-- for an answer (`waits_for`), running (`working_on`), else waiting for a
 -- prompt; a slot is busy while a session `runs_in` it.
 
 -- Atlas's kind for a graph kind: a vpilot Session is an Agent session.
@@ -161,7 +161,7 @@ session_state : &[Stmt] -> (&'static str, &'static str)
 session_state stmts =
   | (out stmts "waits_for").is_some ()  = ("waiting", "your answer")
   | (out stmts "working_on").is_some () = ("running", "")
-  | _                                   = ("idle", "a prompt")
+  | _                                   = ("waiting", "a prompt")
 
 -- The label an entity is drawn with.
 label_for : &str -> &str -> &[Stmt] -> String
@@ -1231,5 +1231,14 @@ test "a host shows its link and where it lives; a stand-in holds its place until
   assert! \-> cs.0.iter ().any (\c -> matches!(c, Change::Gone(id) if *id == standin_id("muninn")))
   assert! \-> cs.0.iter ().any (\c -> matches!(c, Change::NodeUp(n) if crate::model::state_of(n) == "online"))
 
-test "a session with no open waits_for or working_on edge is idle, waiting for a prompt"
-  assert_eq! \-> session_state (&[]) \-> ("idle", "a prompt")
+test "a session with no open waits_for or working_on edge waits for a prompt, and that needs nobody"
+  assert_eq! \-> session_state (&[]) \-> ("waiting", "a prompt")
+  mut s = crate::model::node "s1" Kind::Agent 1
+  s.props := [("state".to_string (), "waiting".to_string ()), ("waits for".to_string (), "a prompt".to_string ())].to_vec ()
+  assert! \-> !(crate::lens::needs_me (&s))
+
+test "on the graph source one pending permission needs you once, and its session is found through the edge"
+  g = graph_of_rows (&fleet ()) 5
+  assert_eq! \-> crate::model::node_prop (&g.nodes["p1"]) "session" \-> None
+  assert_eq! \-> crate::lens::session_of (&g) (&g.nodes["p1"]) \-> Some ("s1".to_string ())
+  assert_eq! \-> crate::lens::waiting_count (&g) \-> 1

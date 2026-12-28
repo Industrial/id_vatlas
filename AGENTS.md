@@ -133,7 +133,7 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
   writes a new one at each start). The mapping follows vpilot's graph
   contract (its README, "The graph"): a Session is an Agent, its state read
   from its open edges (`waits_for`: waiting on you, `working_on`: running,
-  else idle, waiting for a prompt: it needs nobody); Atlas shows the live part (no ended sessions,
+  else waiting for a prompt); Atlas shows the live part (no ended sessions,
   answered requests; a live session keeps its whole chat: turns, messages,
   thoughts, tool calls and results, usage). Long texts come from vpilot's
   `/blobs/HEX` beside the graph (`AtlasSource::blob`), what is being written
