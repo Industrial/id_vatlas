@@ -3396,7 +3396,7 @@ dependencies = [
 
 [[package]]
 name = "id_vatlas"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyrender",
  "anyrender_vello",
