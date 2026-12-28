@@ -149,7 +149,7 @@ now = at 68 0
 pub live : Vec (u64, i64, Change)
 live =
   [ (2500, at 68 5, n "agent:s1" Agent "s1 · transcript facts" (&[("state", "running"), ("title", "vpilot: transcript facts"), ("turns", "7"), ("model", "haiku"), ("last", "Fixture written; running the tests…"), ("todo", "4/5"), ("session", "v1-2")]) (at 2 0))
-  , (3000, at 68 20, n "agent:stig" Agent "STIG check" (&[("state", "waiting"), ("title", "STIG check: agent-vm hardening"), ("turns", "3"), ("model", "sonnet"), ("last", "Done: 2 findings, both fixed. Anything else?"), ("session", "v1-4")]) (at 4 0))
+  , (3000, at 68 20, n "agent:stig" Agent "STIG check" (&[("state", "idle"), ("title", "STIG check: agent-vm hardening"), ("turns", "3"), ("model", "sonnet"), ("last", "Done: 2 findings, both fixed. Anything else?"), ("session", "v1-4")]) (at 4 0))
   , (4000, at 68 40, n "repo:id_vgateway" Repository "id_vgateway" (&[("url", "github.com/Industrial/id_vgateway")]) (at 68 40))
   , (100, at 68 40, r "branch:agent/s2-gw-expiry" "in" "repo:id_vgateway" (at 68 40))
   ].to_vec ()

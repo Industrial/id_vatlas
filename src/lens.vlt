@@ -45,7 +45,7 @@ lens_name l =
 -- The lens's query, as the store would be asked it (the status line shows it).
 pub lens_query : Lens -> &'static str
 lens_query l =
-  | l is WaitingOnMe = "waiting-on-me: PermissionRequest | Agent(state=waiting), 2 hops"
+  | l is WaitingOnMe = "waiting-on-me: PermissionRequest | Question | Agent(waits for an answer), 2 hops"
   | l is Fleet       = "fleet: Host, Slot, Agent"
   | l is ByTicket    = "by-ticket: Task, Issue, PullRequest, Agent"
   | l is RunningNow  = "running-now: Agent(state=running), 1 hop"
@@ -60,17 +60,27 @@ pub data View
   pub nodes (BTreeSet String)
   pub edges (BTreeSet String)
 
--- A node that needs the person: a permission prompt, or an agent waiting
--- for a prompt.
+-- A node that needs the person: a pending permission request or question,
+-- or a session waiting on an answer (a dialog, a request it has no node
+-- for). A session that is only waiting for its next prompt is idle: it
+-- needs nobody.
 pub needs_me : &Node -> bool
-needs_me n = n.kind == PermissionRequest || (n.kind == Agent && state_of n == "waiting")
+needs_me n =
+  | n.kind == PermissionRequest = true
+  | n.kind == Agent             = state_of n == "waiting" && !(waits_for_prompt n)
+  | _                           = kind_name (&n.kind) == "Question"
 
--- How many things need the person (the lens's badge, "1 needs you"): each
--- waiting request, and each session waiting for a prompt with no request of
--- its own (a session waiting on a request is that one thing).
+-- A session whose turn is over, waiting for the person's next prompt.
+pub waits_for_prompt : &Node -> bool
+waits_for_prompt n = n.kind == Agent && node_prop n "waits for" == Some ("a prompt".to_string ())
+
+-- How many things need the person (the pill's "1 needs you", the rail's
+-- badge, the Waiting lens's count): each pending request or question, and
+-- each session waiting on an answer that has no request of its own (a
+-- session waiting on a request is that one thing).
 pub waiting_count : &Graph -> usize
 waiting_count g =
-  asked = ((g.nodes.values ().filter (\n -> n.kind == PermissionRequest)).filter_map (\n -> node_prop n "session")).collect () : BTreeSet String
+  asked = ((g.nodes.values ().filter (\n -> needs_me n && n.kind != Agent)).filter_map (\n -> node_prop n "session")).collect () : BTreeSet String
   (g.nodes.values ().filter (\n -> needs_me n && !(n.kind == Agent && asked.contains (&n.id)))).count ()
 
 -- The nodes within `hops` edges of `seeds`.
@@ -218,3 +228,25 @@ test "a saved lens shows what its rules show, in their hosts and slots"
   assert! \-> v.nodes.contains ("host:muninn")
   assert! \-> !(v.nodes.contains ("agent:7c5d"))
   assert! \-> (view_with (&g) (Custom 3) (&BTreeSet::new ()) (&saved)).nodes.is_empty ()
+
+test "needs you: pending permissions and questions, never a session waiting for its next prompt"
+  mut idle = node "agent:done" Agent 1
+  idle.props := [("state".to_string (), "idle".to_string ()), ("waits for".to_string (), "a prompt".to_string ())].to_vec ()
+  mut old = node "agent:old" Agent 1
+  old.props := [("state".to_string (), "waiting".to_string ()), ("waits for".to_string (), "a prompt".to_string ())].to_vec ()
+  mut asked = node "agent:asked" Agent 1
+  asked.props := [("state".to_string (), "waiting".to_string ()), ("waits for".to_string (), "your answer".to_string ())].to_vec ()
+  mut q = node "q:1" (Kind::Other ("Question".to_string ())) 1
+  q.props := [("session".to_string (), "agent:asked".to_string ())].to_vec ()
+  assert! \-> !(needs_me (&idle))
+  assert! \-> !(needs_me (&old))
+  assert! \-> needs_me (&asked)
+  assert! \-> needs_me (&q)
+  log = [delta 1 1 (Change::NodeUp idle), delta 2 1 (Change::NodeUp old), delta 3 1 (Change::NodeUp asked), delta 4 1 (Change::NodeUp q)].to_vec ()
+  g = apply_all empty (&log)
+  -- The question and the session asking it are one thing; the idle ones none.
+  assert_eq! \-> waiting_count (&g) \-> 1
+  assert_eq! \-> lens_count (&g) WaitingOnMe \-> 1
+  v = view_of (&g) WaitingOnMe (&BTreeSet::new ())
+  assert! \-> !(v.nodes.contains ("agent:done"))
+  assert! \-> !(v.nodes.contains ("agent:old"))

@@ -127,7 +127,7 @@ pub prompted : &Graph -> &str -> &str -> Result (Vec Change) String
 prompted g session text =
   | g.nodes.get (session) is Some s && s.kind == Kind::Agent =
     turns = ((node_prop s "turns").and_then (\t -> t.parse ().ok ())).unwrap_or 0 : u64
-    running = with_prop (&with_prop (&with_prop s "state" "running") "turns" (&format! \-> "{}" \-> turns + 1)) "last prompt" text
+    running = with_prop (&with_prop (&with_prop (&with_prop s "waits for" "") "state" "running") "turns" (&format! \-> "{}" \-> turns + 1)) "last prompt" text
     Ok $ [Change::NodeUp running].to_vec ()
   | _                                                        = Err "{session}: no such session"
 
@@ -135,7 +135,7 @@ prompted g session text =
 pub interrupted : &Graph -> &str -> Result (Vec Change) String
 interrupted g session =
   | g.nodes.get (session) is Some s && s.kind == Kind::Agent && node_prop s "state" == Some ("running".to_string ()) =
-    Ok $ [Change::NodeUp (with_prop s "state" "waiting")].to_vec ()
+    Ok $ [Change::NodeUp (with_prop (&with_prop s "state" "idle") "waits for" "a prompt")].to_vec ()
   | _ = Err "{session}: no running turn to interrupt"
 
 -- The facts a stop produces: the session is stopped, its slot idle again.
@@ -161,7 +161,7 @@ forked g session turn again at =
     running = again.is_some ()
     st =
       | running = "running"
-      | _       = "waiting"
+      | _       = "idle"
     mut fork = node (&id) Kind::Agent at
     fork.label := "{s.label} · fork {n}"
     fork.props := [("state".to_string (), st.to_string ()), ("forked from".to_string (), from.clone ())].to_vec ()
@@ -326,12 +326,13 @@ test "an empty prompt is refused before it reaches vpilot"
   a = demo_graph ().nodes["agent:s1"].clone ()
   assert! \-> (run_test $ perform c (&a) Action::SendPrompt ("  ".to_string ())).into_result ().is_err ()
 
-test "an interrupt sends a running session back to waiting; an idle one refuses it"
+test "an interrupt sends a running session back to idle; an idle one refuses it"
   g = demo_graph ()
   running = ((g.nodes.values ().find (\n -> n.kind == Kind::Agent && state_of n == "running")).map (\n -> n.id.clone ())).expect "a running agent"
   cs = (interrupted (&g) (&running)).expect "interruptible"
   after = apply_all g (&((cs.iter ().map (\c -> Delta { cursor = 1, at = 1, change = c.clone () })).collect () : Vec Delta))
-  assert_eq! \-> state_of (&after.nodes[&running]) \-> "waiting"
+  assert_eq! \-> state_of (&after.nodes[&running]) \-> "idle"
+  assert! \-> !(crate::lens::needs_me (&after.nodes[&running]))
   assert! \-> (interrupted (&after) (&running)).is_err ()
 
 test "a fork is a new session beside the old one, forked from the turn; a retry and an edit start its first turn"
@@ -339,7 +340,7 @@ test "a fork is a new session beside the old one, forked from the turn; a retry 
   cs = (forked (&g) "agent:s2" (Some ("turn:s2/1".to_string ())) None 9).expect "forks"
   after = with_changes (&g) (&cs)
   f = (after.nodes.get ("agent:s2~f1")).expect "the fork"
-  assert_eq! \-> state_of f \-> "waiting"
+  assert_eq! \-> state_of f \-> "idle"
   assert! \-> after.edges.values ().any (\e -> e.from == "agent:s2~f1" && e.pred == "forked_from" && e.to == "turn:s2/1")
   assert! \-> after.edges.values ().any (\e -> e.from == "agent:s2~f1" && e.pred == "runs_in")
   again = (forked (&after) "agent:s2" None (Some (("turn:s2/1".to_string (), None))) 10).expect "retries"

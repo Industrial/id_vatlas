@@ -39,14 +39,15 @@ pub is_primary : Action -> bool
 is_primary a = a == Allow || a == SendPrompt || a == Start
 
 -- The actions a node offers now. A permission request offers Allow and Deny
--- while it waits; a live session offers Send prompt and Stop; an idle slot
--- offers Start. Anything else offers nothing.
+-- while it waits; a live session (running, waiting on you, or idle until
+-- its next prompt) offers Send prompt and Stop; an idle slot offers Start.
+-- Anything else offers nothing.
 pub actions_for : &Node -> Vec Action
 actions_for n =
   st = state_of n
   | n.kind == PermissionRequest && (st == "waiting" || st.is_empty ()) = [Allow, AllowAlways, Deny].to_vec ()
   | n.kind == Agent && st == "running"                                 = [SendPrompt, Interrupt, Stop, Fork].to_vec ()
-  | n.kind == Agent && st == "waiting"                                 = [SendPrompt, Stop, Fork].to_vec ()
+  | n.kind == Agent && (st == "waiting" || st == "idle")               = [SendPrompt, Stop, Fork].to_vec ()
   | kind_name (&n.kind) == "Turn" && (node_prop n "session").is_some () = [Fork, Retry, Edit].to_vec ()
   | n.kind == Slot && st == "idle"                                     = [Start].to_vec ()
   | _                                                                  = Vec::new ()
@@ -79,6 +80,7 @@ test "an answered permission request offers nothing"
 test "a live session offers Send prompt and Stop, a running one Interrupt too, a stopped one nothing"
   assert_eq! \-> actions_for (&with_state Kind::Agent "running") \-> [SendPrompt, Interrupt, Stop, Fork].to_vec ()
   assert_eq! \-> actions_for (&with_state Kind::Agent "waiting") \-> [SendPrompt, Stop, Fork].to_vec ()
+  assert_eq! \-> actions_for (&with_state Kind::Agent "idle") \-> [SendPrompt, Stop, Fork].to_vec ()
   assert! \-> (actions_for (&with_state Kind::Agent "stopped")).is_empty ()
 
 test "an idle slot offers Start, a busy one nothing"
