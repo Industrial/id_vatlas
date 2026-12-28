@@ -60,8 +60,9 @@ pub data Mark
   -- x, y (vertical centre), size, colour, text, weight, alignment.
   | Text f64 f64 f64 Rgba String u16 Align
   -- A line of text with inline code: x, y (vertical centre), size, colour,
-  -- and its runs (text, is code).
-  | Spans f64 f64 f64 Rgba (Vec (String, bool))
+  -- and its runs (text, is code), and whether code sits on a patch (or is
+  -- plain mono, as a glance card's latest line).
+  | Spans f64 f64 f64 Rgba (Vec (String, bool)) bool
   -- An icon: which, x, y (top left), size, colour.
   | Glyph Icon f64 f64 f64 Rgba
   -- A soft shadow under a box: x, y, w, h, corner radius, blur, colour.
@@ -512,17 +513,28 @@ note_right out note x y size z =
 diff_right : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> Rgba -> ()
 diff_right out note x y size rest =
   words = (note.split (' ')).collect () : Vec (&str)
-  _end = (words.iter ().rev ()).fold x (\right word -> diff_word out word right y size rest)
+  cols = word_colours (&words) rest
+  _end = ((words.iter ().zip (cols.iter ())).rev ()).fold x (\right p -> diff_word out p.0 right y size (*p.1) 400)
   ()
 
-diff_word : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> Rgba -> f64
-diff_word out word right y size rest =
-  col =
-    | word.starts_with "+" || word == "new" || word == "passed" = green ()
-    | word.starts_with "−" || word.starts_with "-" || word == "failed" = red ()
-    | _ = rest
-  text_end out right y size col word 400
-  right - tw (&"{word} ") size 400
+-- A change note's words, coloured: additions and passes green, removals and
+-- failures red (a count with its word), the rest `rest`. A note of one word
+-- stays `rest` (the target's `.res`/`.meta` colour wins over `.plus`).
+word_colours : &[&str] -> Rgba -> Vec Rgba
+word_colours words rest = ((words.iter ().enumerate ()).map (\p -> word_colour p.1 ((words.get (p.0 + 1)).copied ()) (words.len () == 1) rest)).collect ()
+
+word_colour : &str -> Option (&str) -> bool -> Rgba -> Rgba
+word_colour word next lone rest =
+  counted = word.chars ().all (\ch -> ch.is_ascii_digit ()) && !word.is_empty ()
+  | lone && (word.starts_with "+" || word == "new") = rest
+  | word.starts_with "+" || word == "new" || word == "passed" || (counted && next == Some "passed") = green ()
+  | word.starts_with "−" || word.starts_with "-" || word == "failed" || word == "error" || (counted && next == Some "failed") = red ()
+  | _ = rest
+
+diff_word : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> Rgba -> u16 -> f64
+diff_word out word right y size col weight =
+  text_end out right y size col word weight
+  right - tw (&"{word} ") size weight
 
 diff_width : &str -> f64 -> f64
 diff_width note size = tw note size 400
@@ -640,7 +652,7 @@ glance_marks out n content s c st now =
   text_at out x (s.1 + 42.0 * z) (14.0 * z) (fg ()) (&title) 600 w
   latest = latest_of n content
   lines = (((spans_wrapped (&latest) w (12.0 * z)).into_iter ()).take 2).collect () : Vec (Vec (String, bool))
-  (lines.iter ().enumerate ()).for_each (\p -> spans_at out x (s.1 + (63.0 + 17.5 * (p.0 as f64)) * z) (12.0 * z) (mute ()) p.1)
+  (lines.iter ().enumerate ()).for_each (\p -> spans_at out x (s.1 + (63.0 + 17.5 * (p.0 as f64)) * z) (12.0 * z) (mute ()) p.1 false)
   | (node_prop n "todo") is Some t =
     todo_marks out (&t) x (s.1 + s.3 - 41.0 * z) w z
   | (pending_of content) is Some p && s.3 > 130.0 * z =
@@ -678,14 +690,16 @@ button out x y z text primary =
   weight =
     | primary = 700
     | _       = 400
-  w = tw text size weight + 24.0 * z
+  -- An outlined one has its 1 px border besides its 12 px padding.
+  -- Bold is about 4.5 % wider than the semibold advances `metrics` knows.
+  w = tw text size weight * crate::layout::either primary 1.045 1.0 + 24.0 * z + crate::layout::either primary 0.0 2.0
   h = 28.0 * z
   | primary =
     out.push (Rect x y w h (7.0 * z) (amber ()) 0x00000000 0.0 false)
     out.push (Text (x + 12.0 * z) (y + h / 2.0) size (amberink ()) text.to_string () 700 Align::Start)
   | _ =
     out.push (Rect x y w h (7.0 * z) 0x00000000 (ambersoft ()) 1.0 false)
-    out.push (Text (x + 12.0 * z) (y + h / 2.0) size (fg ()) text.to_string () 400 Align::Start)
+    out.push (Text (x + 13.0 * z) (y + h / 2.0) size (fg ()) text.to_string () 400 Align::Start)
   w
 
 -- An opened session: its whole chat, in place (§3.5). The header (the wait
@@ -877,7 +891,7 @@ touch p = ["read", "edited", "wrote", "ran", "fetched", "touched"].contains (&p)
 moved : &Mark -> f64 -> f64 -> f64 -> Option Mark
 moved m dy top bottom =
   | m is Text x y size col t weight align = inside ((*y) + dy) top bottom (Text (*x) ((*y) + dy) (*size) (*col) (t.clone ()) (*weight) (*align))
-  | m is Spans x y size col runs = inside ((*y) + dy) top bottom (Spans (*x) ((*y) + dy) (*size) (*col) (runs.clone ()))
+  | m is Spans x y size col runs boxed = inside ((*y) + dy) top bottom (Spans (*x) ((*y) + dy) (*size) (*col) (runs.clone ()) (*boxed))
   | m is Glyph i x y size col = inside ((*y) + dy + (*size) / 2.0) top bottom (Glyph (*i) (*x) ((*y) + dy) (*size) (*col))
   | m is Figure shape x y r f s sw = inside ((*y) + dy) top bottom (Figure (*shape) (*x) ((*y) + dy) (*r) (*f) (*s) (*sw))
   | m is Line x0 y0 x1 y1 sw col = inside ((*y0) + dy) top bottom (Line (*x0) ((*y0) + dy) (*x1) ((*y1) + dy) (*sw) (*col))
@@ -1083,7 +1097,7 @@ bubble_at out text x y w z dashed =
     out.push (Rect bx y bw bh (12.0 * z) 0x00000000 (accentline ()) 1.2 true)
   | _ =
     out.push (Corners bx y bw bh ((12.0 * z, 12.0 * z, 4.0 * z, 12.0 * z)) (accentbg ()) (accentline ()) 1.0)
-  (lines.iter ().enumerate ()).for_each (\p -> spans_at out (bx + 13.0 * z) (y + 10.0 * z + lh * ((p.0 as f64) + 0.5)) size (fg ()) p.1)
+  (lines.iter ().enumerate ()).for_each (\p -> spans_at out (bx + 13.0 * z) (y + 10.0 * z + lh * ((p.0 as f64) + 0.5)) size (fg ()) p.1 true)
   y + bh + step z
 
 -- A prompt's bubble, with fork, retry and edit beside it (left of the
@@ -1127,16 +1141,16 @@ said out text x y w z colour world weight =
     y + (lines.len () as f64) * lh + step z
   | _ =
     lines = spans_wrapped text w size
-    (lines.iter ().enumerate ()).for_each (\p -> spans_at out x (y + lh * ((p.0 as f64) + 0.5)) size colour p.1)
+    (lines.iter ().enumerate ()).for_each (\p -> spans_at out x (y + lh * ((p.0 as f64) + 0.5)) size colour p.1 true)
     y + (lines.len () as f64) * lh + step z
 
 -- A line of runs: one Text when it has no code, else Spans.
-spans_at : &mut Vec Mark -> f64 -> f64 -> f64 -> Rgba -> &Vec (String, bool) -> ()
-spans_at out x y size colour runs =
+spans_at : &mut Vec Mark -> f64 -> f64 -> f64 -> Rgba -> &Vec (String, bool) -> bool -> ()
+spans_at out x y size colour runs boxed =
   code = runs.iter ().any (\r -> r.1)
   plain = (runs.iter ().map (\r -> r.0.clone ())).collect () : Vec String
   | size >= 9.0 && code =
-    out.push (Spans x y size colour runs.clone ())
+    out.push (Spans x y size colour runs.clone () boxed)
   | size >= 9.0 =
     out.push (Text x y size colour (plain.join " ") 400 Align::Start)
   ()
@@ -1221,18 +1235,9 @@ tool_row out m results chat dir x y w z deep =
 diff_mono : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> ()
 diff_mono out note x y size =
   words = (note.split (' ')).collect () : Vec (&str)
-  _end = (words.iter ().rev ()).fold x (\right word -> mono_word out word right y size)
+  cols = word_colours (&words) (mute ())
+  _end = ((words.iter ().zip (cols.iter ())).rev ()).fold x (\right p -> diff_word out p.0 right y size (*p.1) mono)
   ()
-
-mono_word : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64
-mono_word out word right y size =
-  col =
-    | word.starts_with "+" || word == "passed" || word == "new" = green ()
-    | word.starts_with "−" || word.starts_with "-" || word == "failed" || word == "error" = red ()
-    | _ = mute ()
-  -- "33 passed": the count goes green with its word.
-  text_end out right y size col word mono
-  right - tw (&"{word} ") size mono
 
 -- A path under the session's directory, relative to it.
 within_dir : &str -> &str -> String

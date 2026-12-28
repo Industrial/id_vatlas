@@ -129,8 +129,8 @@ painted scene f m at =
     ring = RoundedRect::from_rect (kurbo::Rect::new (*x + k) (*y + k) (*x + *w - k) (*y + *h - k)) (RoundedRectRadii::new ((r.0 - k).max 0.0) ((r.1 - k).max 0.0) ((r.2 - k).max 0.0) ((r.3 - k).max 0.0))
     filled scene (&shape) (*fill) at
     outlined scene (&ring) (*stroke) (*sw) false at
-  | m is Spans x y size c runs =
-    spans scene f (*x) (*y) (*size) (*c) runs at
+  | m is Spans x y size c runs boxed =
+    spans scene f (*x) (*y) (*size) (*c) runs (*boxed) at
   | m is IconMark i x y size c =
     icon scene (*i) (*x) (*y) (*size) (*c) at
   | m is Shadow x y w h r blur c =
@@ -170,26 +170,50 @@ dots scene x0 y0 step r c w h at =
   scene.fill Fill::NonZero at (colour c) None (&p)
   ()
 
--- A line of runs: plain text, and code in the mono face on a raised patch.
-spans : PaintScene s => &mut s -> &mut Fonts -> f64 -> f64 -> f64 -> u32 -> &Vec (String, bool) -> Affine -> ()
-spans scene f x y size c runs at =
-  space = crate::metrics::text_width " " size 400
-  _end = runs.iter ().fold x (\cx r -> span scene f r cx y size c at + space)
+-- A line of runs: plain text, and code in the mono face (on a raised patch
+-- when `boxed`). Neighbouring plain words are shaped as one text and every
+-- advance is the shaped width, so the spaces around code are even.
+spans : PaintScene s => &mut s -> &mut Fonts -> f64 -> f64 -> f64 -> u32 -> &Vec (String, bool) -> bool -> Affine -> ()
+spans scene f x y size c runs boxed at =
+  -- A space as it is shaped between two words (alone it may measure nothing).
+  space = measured f "x x" size 400 - measured f "xx" size 400
+  groups = runs.iter ().fold (Vec::new ()) (\acc r -> with_run acc r)
+  _end = groups.iter ().fold x (\cx r -> span scene f r cx y size c boxed at + space)
   ()
 
-span : PaintScene s => &mut s -> &mut Fonts -> &(String, bool) -> f64 -> f64 -> f64 -> u32 -> Affine -> f64
-span scene f r x y size c at =
-  | r.1 =
+-- Runs with neighbouring plain words joined.
+with_run : Vec (String, bool) -> &(String, bool) -> Vec (String, bool)
+with_run acc r =
+  mut out = acc
+  joins = !r.1 && out.last ().is_some_and (\l -> !l.1)
+  | joins =
+    last = out.len () - 1
+    out[last].0 := "{out[last].0} {r.0}"
+  | _ =
+    out.push (r.clone ())
+  out
+
+-- How wide text is shaped.
+measured : &mut Fonts -> &str -> f64 -> u16 -> f64
+measured f text size weight = f64::from ((weighted f text (size as f32) weight).width ())
+
+span : PaintScene s => &mut s -> &mut Fonts -> &(String, bool) -> f64 -> f64 -> f64 -> u32 -> bool -> Affine -> f64
+span scene f r x y size c boxed at =
+  | r.1 && boxed =
     cs = size * 0.92
-    w = crate::metrics::text_width (r.0.as_str ()) cs (crate::scene::mono ()) + 10.0
+    w = measured f (r.0.as_str ()) cs (crate::scene::mono ()) + 10.0
     patch = RoundedRect::new x (y - size * 0.72) (x + w) (y + size * 0.72) 4.0
+    ring = RoundedRect::new (x + 0.5) (y - size * 0.72 + 0.5) (x + w - 0.5) (y + size * 0.72 - 0.5) 3.5
     filled scene (&patch) (crate::theme::raised ()) at
-    outlined scene (&patch) (crate::theme::line ()) 1.0 false at
+    outlined scene (&ring) (crate::theme::line ()) 1.0 false at
     text_mark scene f (r.0.as_str ()) (x + 5.0) y cs (crate::theme::fg ()) (crate::scene::mono ()) Align::Start at
     x + w
+  | r.1 =
+    text_mark scene f (r.0.as_str ()) x y size c (crate::scene::mono ()) Align::Start at
+    x + measured f (r.0.as_str ()) size (crate::scene::mono ())
   | _ =
     text_mark scene f (r.0.as_str ()) x y size c 400 Align::Start at
-    x + crate::metrics::text_width (r.0.as_str ()) size 400
+    x + measured f (r.0.as_str ()) size 400
 
 filled : PaintScene s => &mut s -> &RoundedRect -> u32 -> Affine -> ()
 filled scene shape fill at =
@@ -229,7 +253,10 @@ text_mark scene f text x y size c weight align at =
     | align == Align::Centre = x - w / 2.0
     | align == Align::End    = x - w
     | _                      = x
-  origin = at * (Affine::translate ((ox, y - h / 2.0)))
+  -- The mono face's line box is not the browser's: its glyphs sit 0.14 em
+  -- lower in the target (a code run beside Inter, a tool row's argument).
+  drop = either_f (weight == crate::scene::mono ()) (0.14 * size) 0.0
+  origin = at * (Affine::translate ((ox, y - h / 2.0 + drop)))
   brush = colour c
   (l.lines ()).for_each (\line -> (line.items ()).for_each (\item -> glyphs_of scene (&item) origin brush))
   ()
