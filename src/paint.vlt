@@ -91,7 +91,13 @@ paint scene f ms width height at bg =
 painted : PaintScene s => &mut s -> &mut Fonts -> &Mark -> Affine -> ()
 painted scene f m at =
   | m is Line x0 y0 x1 y1 w c =
-    scene.stroke (&Stroke::new (*w)) at (colour (*c)) None (&kurbo::Line::new (Point::new (*x0) (*y0)) (Point::new (*x1) (*y1)))
+    -- A thin rule across or down sits on a pixel's middle: crisp, not
+    -- smeared over two rows.
+    sy0 = either_f ((*y0 - *y1).abs () < 0.01 && *w <= 1.0) (crisp (*y0)) (*y0)
+    sy1 = either_f ((*y0 - *y1).abs () < 0.01 && *w <= 1.0) (crisp (*y1)) (*y1)
+    sx0 = either_f ((*x0 - *x1).abs () < 0.01 && *w <= 1.0) (crisp (*x0)) (*x0)
+    sx1 = either_f ((*x0 - *x1).abs () < 0.01 && *w <= 1.0) (crisp (*x1)) (*x1)
+    scene.stroke (&Stroke::new (*w)) at (colour (*c)) None (&kurbo::Line::new (Point::new sx0 sy0) (Point::new sx1 sy1))
   | m is Arrow x y ux uy c =
     scene.fill Fill::NonZero at (colour (*c)) None (&arrow_head (*x) (*y) (*ux) (*uy))
   | m is Glow x y r c =
@@ -104,9 +110,12 @@ painted scene f m at =
     label scene f (text.as_str ()) (*x) (*y) (*size) (*c) (*centred) at
   | m is Rect x y w h radius fill stroke sw dashed =
     shape = RoundedRect::new (*x) (*y) (*x + *w) (*y + *h) (*radius)
-    -- A box can have both a fill and an outline.
+    -- A box can have both a fill and an outline. The outline is inside the
+    -- box, as a CSS border: a 1 px one on whole pixels is crisp.
+    k = *sw / 2.0
+    ring = RoundedRect::new (*x + k) (*y + k) (*x + *w - k) (*y + *h - k) ((*radius - k).max 0.0)
     filled scene (&shape) (*fill) at
-    outlined scene (&shape) (*stroke) (*sw) (*dashed) at
+    outlined scene (&ring) (*stroke) (*sw) (*dashed) at
   | m is Curve x0 y0 c1x c1y c2x c2y x1 y1 w c dashed =
     mut p = BezPath::new ()
     p.move_to (Point::new (*x0) (*y0))
@@ -116,8 +125,10 @@ painted scene f m at =
     text_mark scene f (text.as_str ()) (*x) (*y) (*size) (*c) (*weight) (*align) at
   | m is Corners x y w h r fill stroke sw =
     shape = RoundedRect::from_rect (kurbo::Rect::new (*x) (*y) (*x + *w) (*y + *h)) (RoundedRectRadii::new r.0 r.1 r.2 r.3)
+    k = *sw / 2.0
+    ring = RoundedRect::from_rect (kurbo::Rect::new (*x + k) (*y + k) (*x + *w - k) (*y + *h - k)) (RoundedRectRadii::new ((r.0 - k).max 0.0) ((r.1 - k).max 0.0) ((r.2 - k).max 0.0) ((r.3 - k).max 0.0))
     filled scene (&shape) (*fill) at
-    outlined scene (&shape) (*stroke) (*sw) false at
+    outlined scene (&ring) (*stroke) (*sw) false at
   | m is Spans x y size c runs =
     spans scene f (*x) (*y) (*size) (*c) runs at
   | m is IconMark i x y size c =
@@ -191,6 +202,15 @@ outlined scene shape stroke sw dashed at =
   | (stroke & 0xff) != 0 && sw > 0.0 =
     scene.stroke (&stroke_of sw dashed) at (colour stroke) None shape
   ()
+
+-- The middle of the pixel a coordinate falls in.
+crisp : f64 -> f64
+crisp v = v.floor () + 0.5
+
+either_f : bool -> f64 -> f64 -> f64
+either_f yes a b =
+  | yes = a
+  | _   = b
 
 -- A stroke, solid or dashed (4 on, 3 off).
 stroke_of : f64 -> bool -> Stroke

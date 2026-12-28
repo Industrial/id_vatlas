@@ -285,7 +285,8 @@ tw text size weight = text_width text size weight
 
 -- A host's region: its box and header (icon, name, what it is, online);
 -- an offline host is a dashed outline with why. Far out its name sits above
--- it, with a count per state.
+-- it, with a count per state. Like the target's CSS (no border-box), a region
+-- and a slot draw their 1 px border outside their size.
 region_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> ()
 region_marks out g l id b c d =
   s = screen_box b c
@@ -294,9 +295,9 @@ region_marks out g l id b c d =
   off = n.is_some_and (\n -> crate::layout::offline n)
   outside = *id == crate::layout::elsewhere ()
   | off =
-    out.push (Rect s.0 s.1 s.2 s.3 ((14.0 * z).max 3.0) 0x00000000 (line2 ()) 1.0 true)
+    out.push (Rect s.0 s.1 (s.2 + 2.0) (s.3 + 2.0) ((14.0 * z).max 3.0) 0x00000000 (line2 ()) 1.0 true)
   | _ =
-    out.push (Rect s.0 s.1 s.2 s.3 ((14.0 * z).max 3.0) (crate::theme::region ()) (line ()) 1.0 false)
+    out.push (Rect s.0 s.1 (s.2 + 2.0) (s.3 + 2.0) ((14.0 * z).max 3.0) (crate::theme::region ()) (line ()) 1.0 false)
   icon =
     | outside   = Icon::Globe
     | n is Some h = host_icon h
@@ -412,7 +413,7 @@ container_marks out g l id b c d =
   z = c.zoom
   | d >= Hosts && !id.starts_with "group:" && !b.label.is_empty () =
     s = screen_box b c
-    out.push (Rect s.0 s.1 s.2 s.3 (11.0 * z) 0x00000000 (line2 ()) 1.0 true)
+    out.push (Rect s.0 s.1 (s.2 + 2.0) (s.3 + 2.0) (11.0 * z) 0x00000000 (line2 ()) 1.0 true)
     | bare && d >= Glance =
       num = ((g.nodes.get (id.as_str ())).and_then (\n -> node_prop n "slot")).unwrap_or ((id.trim_start_matches "slot:").to_string ())
       text = "Start a session in slot {num}"
@@ -699,16 +700,19 @@ open_marks out g l n content s c st now deep chat =
   ring =
     | st == "waiting" = amber ()
     | _               = accent ()
-  out.push (Shadow s.0 (s.1 + 24.0 * z) s.2 s.3 (14.0 * z) (24.0 * z) 0x00000059)
-  out.push (Rect (s.0 - 2.75 * z) (s.1 - 2.75 * z) (s.2 + 5.5 * z) (s.3 + 5.5 * z) (16.75 * z) 0x00000000 (alpha ring 0x1f) (4.0 * z) false)
-  out.push (Rect s.0 s.1 s.2 s.3 (14.0 * z) (panel ()) ring (1.5 * z) false)
-  x = s.0 + 16.0 * z
+  -- The drawn box: as the target's CSS, the 1.5 px ring is outside the size.
+  o = (s.0, s.1, s.2 + 3.0 * z, s.3 + 3.0 * z)
+  out.push (Shadow o.0 (o.1 + 24.0 * z) o.2 o.3 (14.0 * z) (24.0 * z) 0x00000059)
+  out.push (Rect (o.0 - 4.0 * z) (o.1 - 4.0 * z) (o.2 + 8.0 * z) (o.3 + 8.0 * z) (18.0 * z) 0x00000000 (alpha ring 0x1f) (4.0 * z) false)
+  out.push (Rect o.0 o.1 o.2 o.3 (14.0 * z) (panel ()) ring (1.5 * z) false)
+  x = s.0 + 17.5 * z
   w = s.2 - 32.0 * z
+  right = x + w
   -- Header, row 1: the state pill, the title, Fork and Stop.
-  y1 = s.1 + 27.0 * z
+  y1 = s.1 + 29.0 * z
   pill = open_pill n st now
   px = pill_marks out x y1 z (&pill) st
-  stop_x = s.0 + s.2 - 16.0 * z - 30.0 * z
+  stop_x = right - 30.0 * z
   fork_x = stop_x - 6.0 * z - 30.0 * z
   title = (node_prop n "title").unwrap_or (n.label.clone ())
   text_at out (px + 8.0 * z) y1 (14.5 * z) (fg ()) (&title) 600 (fork_x - px - 16.0 * z)
@@ -720,12 +724,12 @@ open_marks out g l n content s c st now deep chat =
   model = (node_prop n "model").or used
   tags = [((model_chip model (node_prop n "effort")), Icon::AgentIcon, false), (node_prop n "branch", Icon::Branch, true), (node_prop n "repo", Icon::Repo, false), (mode_chip (node_prop n "permission_mode"), Icon::Perm, false)].to_vec ()
   _next = tags.iter ().fold x (\acc t -> tag_marks out acc y2 z t)
-  meter_marks out n content (s.0 + s.2 - 16.0 * z) y2 z
-  out.push (Line s.0 (s.1 + 86.0 * z) (s.0 + s.2) (s.1 + 86.0 * z) 1.0 (line ()))
+  meter_marks out n content right y2 z
+  out.push (Line o.0 (s.1 + 87.0 * z) (o.0 + o.2) (s.1 + 87.0 * z) 1.0 (line ()))
   -- Thread: laid out from 0, then placed from the top while it fits, else
   -- with its latest line at the bottom; cut to its room.
-  top0 = s.1 + 98.0 * z
-  bottom = s.1 + s.3 - 88.0 * z
+  top0 = s.1 + 100.0 * z
+  bottom = o.1 + o.3 - 97.0 * z
   results = results_in g content
   mut items = Vec::new ()
   dir = (node_prop n "dir").unwrap_or_default ()
@@ -737,11 +741,11 @@ open_marks out g l n content s c st now deep chat =
   up = ((((chat.scroll.get (&n.id)).copied ()).unwrap_or 0.0) * z).min ((h - room).max 0.0)
   dy = (bottom - h + up).min top
   placed = ((items.iter ()).filter_map (\m -> moved m dy top bottom)).collect () : Vec Mark
-  links_marks out g l c (&placed) (s.0 + s.2)
+  links_marks out g l c (&placed) (o.0 + o.2)
   out.extend placed
-  arrow_when out (h > room && up < h - room - 1.0) (s.0 + s.2 / 2.0 - 40.0 * z) (top - 30.0 * z) z "▲ earlier" (&"up:{n.id}")
-  arrow_when out (up > 0.0) (s.0 + s.2 / 2.0 - 40.0 * z) (bottom - 30.0 * z) z "▼ latest" (&"down:{n.id}")
-  composer_marks out n s z st
+  arrow_when out (h > room && up < h - room - 1.0) (o.0 + o.2 / 2.0 - 40.0 * z) (top - 30.0 * z) z "▲ earlier" (&"up:{n.id}")
+  arrow_when out (up > 0.0) (o.0 + o.2 / 2.0 - 40.0 * z) (bottom - 30.0 * z) z "▼ latest" (&"down:{n.id}")
+  composer_marks out n o z st
   ()
 
 -- The wait pill's words: "waiting on you · 2m", or the state's.
@@ -785,10 +789,11 @@ tag_marks out x y z t =
     weight =
       | t.2 = mono
       | _   = 400
-    w = 8.0 * z + 14.0 * z + 5.0 * z + tw (text.as_str ()) size weight + 8.0 * z
-    out.push (Rect x (y - 11.0 * z) w (22.0 * z) (6.0 * z) (raised ()) (line ()) 1.0 false)
-    icon_at out t.1 (x + 8.0 * z) (y - 7.0 * z) (14.0 * z) (mute ())
-    out.push (Text (x + 27.0 * z) y size (mute ()) text.clone () weight Align::Start)
+    -- Its 1 px border outside its padding (a CSS span: 24 high).
+    w = 8.0 * z + 14.0 * z + 5.0 * z + tw (text.as_str ()) size weight + 8.0 * z + 2.0
+    out.push (Rect x (y - 12.0 * z) w (24.0 * z) (6.0 * z) (raised ()) (line ()) 1.0 false)
+    icon_at out t.1 (x + 9.0 * z) (y - 7.0 * z) (14.0 * z) (mute ())
+    out.push (Text (x + 28.0 * z) y size (mute ()) text.clone () weight Align::Start)
     x + w + 8.0 * z
   | _ = x
 
@@ -796,18 +801,19 @@ tag_marks out x y z t =
 -- the hint row.
 composer_marks : &mut Vec Mark -> &Node -> (f64, f64, f64, f64) -> f64 -> &str -> ()
 composer_marks out n s z st =
-  top = s.1 + s.3 - 80.0 * z
+  -- s is the drawn box: the composer is 83.5 high over its 1.5 px ring.
+  top = s.1 + s.3 - 85.0 * z
   out.push (Line s.0 top (s.0 + s.2) top 1.0 (line ()))
-  bx = s.0 + 12.0 * z
-  bw = s.2 - 24.0 * z
-  by = top + 10.0 * z
-  bh = 38.0 * z
+  bx = s.0 + 13.5 * z
+  bw = s.2 - 27.0 * z
+  by = top + 11.0 * z
+  bh = 40.0 * z
   out.push (Rect bx by bw bh (9.0 * z) (bg ()) (line2 ()) 1.0 false)
-  icon_at out Icon::At (bx + 12.0 * z) (by + bh / 2.0 - 7.0 * z) (14.0 * z) (faint ())
-  text_at out (bx + 34.0 * z) (by + bh / 2.0) (13.0 * z) (faint ()) "Reply, / for commands, @ for anything in the graph" 400 (bw - 80.0 * z)
+  icon_at out Icon::At (bx + 13.0 * z) (by + bh / 2.0 - 7.0 * z) (14.0 * z) (faint ())
+  text_at out (bx + 35.0 * z) (by + bh / 2.0) (13.0 * z) (faint ()) "Reply, / for commands, @ for anything in the graph" 400 (bw - 80.0 * z)
   out.push (Hot bx by (bw - 40.0 * z) bh "compose:{n.id}")
-  sx = bx + bw - 6.0 * z - 28.0 * z
-  sy = by + 5.0 * z
+  sx = bx + bw - 7.0 * z - 28.0 * z
+  sy = by + 6.0 * z
   out.push (Rect sx sy (28.0 * z) (28.0 * z) (7.0 * z) (accent ()) 0x00000000 0.0 false)
   icon_at out Icon::Send (sx + 7.0 * z) (sy + 7.0 * z) (14.0 * z) (accentink ())
   out.push (Hot sx sy (28.0 * z) (28.0 * z) "send:{n.id}")
@@ -819,7 +825,7 @@ composer_marks out n s z st =
   text_at out (bx + tw first (11.0 * z) 400 + 12.0 * z) hy (11.0 * z) (faint ()) "Esc interrupts" 400 (bw * 0.3)
   model = ((node_prop n "model").map (\m -> (((m.split " · ").next ()).unwrap_or "").to_string ())).unwrap_or_default ()
   effort = (node_prop n "effort").map (\e -> "effort {e}")
-  ex = bx + bw - 6.0 * z
+  ex = bx + bw
   mx =
     | effort is Some e =
       text_end out ex hy (11.0 * z) (faint ()) (&e) 400
@@ -1047,7 +1053,8 @@ thought out m chat x y w z =
 -- The thought line itself; returns the y after it.
 thought_line : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> Option String -> f64
 thought_line out label x y w z hot =
-  h = 16.0 * z
+  -- A 12 px line next to a 14 px icon: 14.5 high, as the target's.
+  h = 14.5 * z
   icon_at out Icon::Think x (y + h / 2.0 - 7.0 * z) (14.0 * z) (faint ())
   out.push (Text (x + 20.0 * z) (y + h / 2.0) (12.0 * z) (faint ()) label.to_string () 400 Align::Start)
   | hot is Some action =
@@ -1091,14 +1098,16 @@ bubble_at out text x y w z dashed =
   inner = (tw text size 400).min (w * 0.84)
   lines = spans_wrapped text (inner + 1.0) size
   widest = (lines.iter ().map (\l -> spans_width l size)).fold (0.0 as f64) (\a b -> a.max b)
-  bw = widest + 24.0 * z + 2.0
-  bh = (lines.len () as f64) * lh + 18.0 * z
+  -- A CSS box: content (max 84 % of the thread, as wide as that once it
+  -- wraps), 12/9 padding, a 1 px border.
+  bw = crate::layout::either (lines.len () > 1) inner widest + 24.0 * z + 2.0
+  bh = (lines.len () as f64) * lh + 18.0 * z + 2.0
   bx = x + w - bw
   | dashed =
     out.push (Rect bx y bw bh (12.0 * z) 0x00000000 (accentline ()) 1.2 true)
   | _ =
     out.push (Corners bx y bw bh ((12.0 * z, 12.0 * z, 4.0 * z, 12.0 * z)) (accentbg ()) (accentline ()) 1.0)
-  (lines.iter ().enumerate ()).for_each (\p -> spans_at out (bx + 12.0 * z) (y + 9.0 * z + lh * ((p.0 as f64) + 0.5)) size (fg ()) p.1)
+  (lines.iter ().enumerate ()).for_each (\p -> spans_at out (bx + 13.0 * z) (y + 10.0 * z + lh * ((p.0 as f64) + 0.5)) size (fg ()) p.1)
   y + bh + step z
 
 -- A prompt's bubble, with fork, retry and edit beside it (left of the
