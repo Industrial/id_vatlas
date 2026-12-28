@@ -112,9 +112,9 @@ anti-aliasing.
 | ![The lens drawer over the graph: lenses with counts, saved lenses, kinds](docs/screenshots/target-lenses.png) | ![The History drawer: a lane per host and github, rewound to the request for you](docs/screenshots/target-history.png) |
 | `[`: the lens drawer, over the graph (0.9) | `H`: History, a lane per host, rewound to the push request (0.9) |
 | ![Waiting on me: the session that needs you and its PR](docs/screenshots/target-waiting.png) | ![Deep distance: the session's diffs and test output](docs/screenshots/target-deep.png) |
-| *Waiting on me* (0.7) | *deep* (200%): diffs and tool output (0.7) |
+| *Waiting on me* (0.9.1) | *deep* (200%): diffs and tool output (0.9.1) |
 | ![Hosts distance: session pills in their slots](docs/screenshots/target-hosts.png) | ![Fleet distance: a session is its state icon](docs/screenshots/target-fleet.png) |
-| *hosts* (40%) (0.7) | *fleet* (15%) (0.7) |
+| *hosts* (40%) (0.9.1) | *fleet* (15%) (0.9.1) |
 
 Earlier releases:
 

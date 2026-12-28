@@ -1,4 +1,4 @@
-# What still differs from the target (0.9.0)
+# What still differs from the target (0.9.1)
 
 The three boards of `atlas --screenshot --demo target --size 1440x900
 [--drawer lenses|history]`, compared with `docs/mockups/target/` by a
@@ -70,10 +70,25 @@ the end of every run:
   place, took prompts, showed a permission, was denied with a typed reason,
   was interrupted by Esc and stopped by Stop, and showed in History.
 
+
+0.9.1 (#39), against throwaway vpilot 0.8.1 daemons (their own sockets,
+state, ports and mesh directory; haiku sessions):
+
+- A fork opens with its parent's turns up to the fork point, under
+  "Inherited from …", then "forked here" and its own turns.
+- What is being written is drawn as markdown. Interrupted with Esc, the
+  turn keeps what it had written as its reply, marked "interrupted".
+- A long draft scrolls in the composer; its end and a caret stay in view.
+- "Always for cargo test *": the rule vpilot 0.8.1 says the prompt offers.
+- Over the mesh: a prompt sent, Stop on the card, and Stop on two marked
+  sessions (one here, one over the mesh) all reached their daemons.
+- "As of" in the status bar is in the local zone, as History's axis.
+
 ## Still open
 
-- The four other README screenshots (*Waiting on me*, deep, hosts, fleet)
-  are from 0.7. They are not part of the target's three boards.
 - The live test in headless Weston (pixman) that the spec's step 4 names was
   done on X11 (Xvfb) instead, because Weston could not inject input.
-- Pinning 0.9.0 in dotfiles is equilibrium's job after the release.
+- The composer keeps the draft's end in view, not wherever the cursor is
+  moved with the arrow keys (Blitz 0.2 tells the page neither the caret
+  nor the input's scroll).
+- Pinning a release in dotfiles is equilibrium's job after it.
