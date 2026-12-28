@@ -26,9 +26,19 @@ time: poll with `dump` until they show.
 | `{"key":{"key":"Escape","mods":[]}}` | `{"ok":true}` |
 | `{"type":{"text":"…"}}` | `{"ok":true}` (into the focused input) |
 | `{"wheel":{"sel":"#canvas","dy":-1,"ctrl":false}}` | `{"ok":true}` (notches; `ctrl` zooms) |
+| `{"move":{"sel":"#id"}}` | `{"ok":true,"id":ID,"at":[x,y]}` (the pointer moved there, no button: a hover) |
+| `{"touchpad":{"sel":"#canvas","dy":-80,"ctrl":false}}` | `{"ok":true}` (a touchpad's scroll in pixels, 40 a notch) |
+| `{"pinch":{"sel":"#canvas","delta":0.25}}` | `{"ok":true}` (fingers spread > 0: zooms in; closed < 0: out) |
 | `{"drag":{"from":"#a","to":"#b"}}` | `{"ok":true}` |
 | `{"advance":{"ms":16}}` | `{"ok":true,"now":MS}` (in 16 ms frames) |
 | `{"snapshot":{"path":"/x.png"}}` | `{"ok":true,"path":…,"size":[w,h]}` |
+| `{"cut":{}}`, `{"cut":{"fail":"why"}}` | `{"ok":true}` (the source's subscription ends, or fails with that reason) |
+
+The wheel, the touchpad and the pinch over the canvas go to the app as the CPU
+window gives it winit's (`src/app.vlt`, `on_canvas`); elsewhere they scroll
+what is under the pointer. Under the driver the source is held (`Cut`,
+`src/driver.vlt`): `cut` ends or fails its subscription as a source would.
+The BDD Driver (`spec/driver.vlt`) sends these as id_vbdd's `Inject LINE`.
 
 A failure is `{"ok":false,"error":"…"}` (a bad line, an unknown key, a
 selector that matches nothing); the driver goes on.

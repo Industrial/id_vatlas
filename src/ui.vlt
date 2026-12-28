@@ -48,6 +48,8 @@ pub data Shared
   -- Where the wheels come from: the test driver's own queue, else the
   -- window's (`wheel_queue`).
   pub wheels (Option (Queue Wheel))
+  -- The test driver's hold on the source's subscription (`{"cut":…}`).
+  pub cuts   (Option (Queue crate::driver::Cutting))
 
 -- Everything the shell is given, once, at the edge (`app.vlt`).
 @derive Clone
