@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.1
+
+### Fixes and other changes
+
+- chore(deps): bump id_vpilot to v0.8.1 (#41) (5324148)
+
 ## 0.9.0
 
 1:1 with the target design (#34, docs/design/target-ui.md). The three boards
