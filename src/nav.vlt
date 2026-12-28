@@ -442,13 +442,22 @@ test "the status bar says which hosts are offline or being reached"
   assert_eq! \-> reach_of (&gone) \-> "offline"
 
 -- Where a selected node that is not a session sits on screen: the
--- popover's place under it (x, y in canvas pixels), when it is in view.
+-- popover's place under it (x, y in canvas pixels), when it is in view. A
+-- request is drawn inside its session's card and has no box of its own: its
+-- popover sits under that card, or low in the view when the (open) card
+-- runs past the view's bottom. Other content (a message, a tool call) offers
+-- nothing and gets none.
 pub popover_at : &Atlas -> Option (f64, f64, Node)
 popover_at a =
   sel = (a.selected.as_ref ()).and_then (\id -> ((shown a).nodes.get (id.as_str ())).cloned ())
-  | sel is Some n && n.kind != crate::model::Kind::Agent && a.layout.bodies.get (n.id.as_str ()) is Some b =
-    p = crate::view::to_screen (&a.camera) b.x (b.y + b.h)
-    | p.0 > -200.0 && p.1 > 0.0 && p.0 < a.camera.width && p.1 < a.camera.height - 40.0 = Some ((p.0.max 8.0, p.1 + 8.0, n))
+  holder = (sel.as_ref ()).and_then (\n -> (box_of (&a.layout) (&n.id)).filter (\h -> h == &n.id || !(actions_for n).is_empty ()))
+  | sel is Some n && n.kind != crate::model::Kind::Agent && holder is Some h && a.layout.bodies.get (h.as_str ()) is Some b =
+    top = crate::view::to_screen (&a.camera) b.x b.y
+    under = crate::view::to_screen (&a.camera) b.x (b.y + b.h)
+    y =
+      | h == n.id = under.1
+      | _         = (under.1.min (a.camera.height - 240.0)).max top.1
+    | under.0 > -200.0 && y > 0.0 && under.0 < a.camera.width && y < a.camera.height - 40.0 = Some ((under.0.max 8.0, y + 8.0, n))
     | _ = None
   | _ = None
 pub lens_title : &Atlas -> Lens -> String
@@ -486,6 +495,13 @@ test "breadcrumbs run from the host down to the selection"
   assert_eq! \-> cs.first () \-> Some (&"host:drakkar".to_string ())
   assert_eq! \-> cs.last () \-> Some (&"perm:s2/2".to_string ())
   assert_eq! \-> cs.get (cs.len () - 2) \-> Some (&"agent:s2".to_string ())
+
+test "a request jumped to gets its popover under its session's card; a message gets none"
+  there = flown_to (demo ()) ("perm:s2/2".to_string ())
+  p = popover_at (&there)
+  assert_eq! \-> (p.as_ref ()).map (\p -> p.2.id.clone ()) \-> Some ("perm:s2/2".to_string ())
+  assert! \-> (p.as_ref ()).is_some_and (\p -> p.1 > 0.0 && p.1 < there.camera.height)
+  assert! \-> (popover_at (&(flown_to (demo ()) ("msg:s2/2".to_string ())))).is_none ()
 
 test "the palette finds messages by their words and flies to their session, opened"
   a = demo ()
