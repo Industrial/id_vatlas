@@ -6,39 +6,45 @@ issues, repositories and worktrees are nodes; what connects them are edges;
 every fact has a time. Atlas shows the part you ask for (a lens), lets you
 rewind it, and lets you answer what is waiting for you.
 
-![Atlas: everything on three hosts, a session waiting on you](docs/atlas.png)
+![Atlas: drakkar, muninn, mimir offline and github; one session opened in place, waiting on you to allow a git push](docs/atlas.png)
 
-- **Lenses** (left): *Everything* (no filter, the default), *Waiting on me*
-  (permission requests and agents waiting for you, two hops around them),
-  *Fleet* (hosts, slots, agents), *By ticket* (issues and pull requests with
-  what works on them).
-- **Canvas** (centre): containment, not forces. A host is a region, its slots
-  dashed containers, a session a card in its slot (what it spawned under it),
-  the branches and files it touched chips beside it; PRs and issues go in
-  *elsewhere*. Drag to pan, `−` `+` to zoom, *Fit*. The zoom changes the
-  detail, never which nodes are there: *fleet* (dots), *hosts* (pills),
-  *glance* (cards), *open* (click a selected session again: its chat in
-  place) and *deep* (tool output and diffs).
-- **Inspector** (right): the selected node's properties and edges, and its
-  actions: *Allow once* / *Deny* a permission request, *Send prompt* / *Stop*
-  a session, *Start session* in an idle slot, *Expand neighbours*.
-- **Getting around**: ◀ ▶ (Alt+← →) walk back and forward through where you
-  were; the breadcrumbs (host › slot › session) fly up; ⌘K / Ctrl+K jumps to
-  any node or message by its words, its session opened; shift-click marks
-  nodes and the right pane sends, answers or stops them together; the minimap
-  (bottom right) moves the camera; a desktop notification for anything that
-  newly needs you flies there when clicked.
+- **Top bar**: ◀ ▶ (Alt+← →) walk back and forward through where you were;
+  the breadcrumbs (lens › host › slot › session) fly up; the search box (⌘K /
+  Ctrl+K) jumps to any node or message by its words; *N needs you* flies to
+  the oldest thing waiting on you; zoom `−` `+` and *Fit*; *History* (`H`).
+- **Rail** (left, 56 px): one outline icon per lens, the *Waiting on me*
+  count on its icon. `[` (or the top icon) opens the lens drawer over the
+  graph, never moving it: *Everything* (no filter, the default), *Waiting on
+  me*, *Running now*, *Changed today*, *By repository*, *By ticket* (`1`–`6`),
+  saved lenses, and the kinds with their counts. Pin it to keep it open; Esc
+  or a click on the graph closes it.
+- **Canvas**: containment, not forces. A host is a region (what it is, its
+  slots, online or why not), its slots dashed containers (*slot 2 · microVM
+  10.233.2.2 · 4 vCPU*; an empty one offers *Start a session*), a session a
+  card in its slot with its state as icon and words, the branches and files
+  it touched chips beside it; PRs and issues sit under their forge. Space+drag
+  pans, scroll zooms, double-click opens in place. The zoom changes the
+  detail, never which nodes are there: *fleet* (state icons), *hosts*
+  (pills), *glance* (cards), *open* (the chat in place) and *deep* (tool
+  output and diffs). An open session answers right there: Fork and Stop in
+  its header, *Allow once* / *Always for …* / *Deny with a reason* on a
+  request, the composer under its thread. There is no inspector column: a
+  selected thing's details are a popover by it.
 - **Saved lenses**: Datalog over the graph's facts (`kind(N, K)`,
   `prop(N, P, V)`, `edge(A, P, B)`); a lens shows its `show(X)`. One per line
   of `$XDG_CONFIG_HOME/atlas/lenses` (or `~/.config/atlas/lenses`), or typed
-  into the box under the lenses as `Name = rules` and saved there; `--lens
-  NAME` opens with one:
+  into the drawer as `Name = rules` and saved there; `--lens NAME` opens with
+  one:
 
   ```
   Sessions and their files = show(S) :- kind(S, "Agent"). show(F) :- kind(F, "File").
   ```
-- **Timeline** (bottom): click anywhere on it to see the graph as it was then;
-  live facts keep arriving underneath, *Live* returns.
+- **History** (`H`, a drawer from the bottom): a lane per host and one for
+  github over 1 h, 6 h, today or 7 d: when sessions ran, and what happened
+  (a session, a branch, a PR, checks, a request for you). Click to see the
+  graph as it was then; nothing moves, *Back to live* returns.
+- **Status bar**: live or *as of*, the hosts and which are offline, the
+  hints; an error shows there in red.
 
 No webview and no JavaScript: the shell is [Dioxus
 Native](https://github.com/DioxusLabs/blitz) (Blitz), and the canvas is our
@@ -49,7 +55,20 @@ paint hook puts the canvas. Written in
 
 ## Screenshots
 
-Rendered headlessly by `atlas --screenshot`, from the real program.
+Rendered headlessly by `atlas --screenshot`, from the real program. The 0.7
+shell, on the demo morning (`--demo target`), against the target pictures in
+[`docs/mockups/target/`](docs/mockups/target/):
+
+| | |
+|---|---|
+| ![The lens drawer over the graph: lenses with counts, saved lenses, kinds](docs/screenshots/target-lenses.png) | ![The History drawer: a lane per host and github, the request for you at 13:04](docs/screenshots/target-history.png) |
+| `[`: the lens drawer, over the graph (0.7) | `H`: History, a lane per host (0.7) |
+| ![Waiting on me: the session that needs you and its PR](docs/screenshots/target-waiting.png) | ![Deep distance: the session's diffs and test output](docs/screenshots/target-deep.png) |
+| *Waiting on me* (0.7) | *deep* (200%): diffs and tool output (0.7) |
+| ![Hosts distance: session pills in their slots](docs/screenshots/target-hosts.png) | ![Fleet distance: a session is its state icon](docs/screenshots/target-fleet.png) |
+| *hosts* (40%) (0.7) | *fleet* (15%) (0.7) |
+
+Earlier releases:
 
 | | |
 |---|---|
@@ -99,6 +118,7 @@ screenshots: the sources are in [`docs/mockups/`](docs/mockups/) (`.dc.html`).
 | M4 | Getting around: back and forward, breadcrumbs, ⌘K, saved lenses, selection sets, minimap, notifications (done, see Screenshots) | id_vatlas 0.5 |
 | M5 | Branching conversations: fork, edit and retry as graph branches (done, see Screenshots) | id_vatlas 0.6, id_vpilot 0.7 |
 | M6 | The whole fleet over the mesh: one Atlas sees and steers every host | fleet epic |
+| M7 | The target UI ([spec](docs/design/target-ui.md), [pictures](docs/mockups/target/)): a 56 px icon rail with the lens drawer, History as a drawer, no inspector, an outline icon for every kind, state and action, Inter and JetBrains Mono (done, see Screenshots) | id_vatlas 0.7 |
 
 ## Backends
 
@@ -117,6 +137,7 @@ nix run github:Industrial/id_vatlas -- --demo  # the demo fleet
 atlas --screenshot now.png --vpilot $XDG_RUNTIME_DIR/vpilot/api.sock
 atlas --screenshot atlas.png --lens fleet      # a PNG, no window, no GPU
 atlas --demo --screenshot s2.png --open agent:s2 --zoom 1   # a session's chat
+atlas --demo target --screenshot t.png --size 1440x900 --drawer history  # the target morning, History open
 atlas --help
 ```
 
