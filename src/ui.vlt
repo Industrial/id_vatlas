@@ -50,6 +50,18 @@ pub data Shared
   pub wheels (Option (Queue Wheel))
   -- The test driver's hold on the source's subscription (`{"cut":…}`).
   pub cuts   (Option (Queue crate::driver::Cutting))
+  -- Under the test driver: the desktop notifications shown and not yet
+  -- answered (`notified`); the driver lists them and clicks their Show.
+  pub notices (Vec Notice)
+
+-- A desktop notification as the test driver sees it: what it says, and the
+-- choice its Show makes (the driver's click on `#notice:ID`).
+@derive Clone
+pub data Notice
+  pub id      String
+  pub summary String
+  pub body    String
+  pub chosen  (id_effect::Deferred bool String)
 
 -- Everything the shell is given, once, at the edge (`app.vlt`).
 @derive Clone
@@ -64,7 +76,7 @@ pub data Wiring
   -- Where motion and timers get their time (src/clock.vlt).
   pub clock    crate::clock::ClockTool
   -- Driven by the test driver (src/driver.vlt): motion on, wheels from its
-  -- queue, no desktop notifications, History in UTC.
+  -- queue, notifications to the driver (`Shared.notices`), History in UTC.
   pub driven   bool
 
 -- Write the state the canvas draws, and count a frame.
@@ -102,7 +114,7 @@ feed w atlas = rust
   }
   let query = lens_query(Lens::Everything).to_string();
   let stream = w.source.0.subscribe(query);
-  let quiet = w.driven;
+  let w_notify = w.clone();
   spawn(async move {
       let mut stream: Stream<Vec<Delta>, crate::common::SourceError, HNil> = stream;
       loop {
@@ -113,10 +125,8 @@ feed w atlas = rust
                   let next = received(before.clone(), batch);
                   let fresh = crate::nav::newly_needing(&before.graph, &next.graph);
                   atlas.set(next);
-                  if !quiet {
-                      for n in fresh {
-                          notified(atlas, n);
-                      }
+                  for n in fresh {
+                      notified(w_notify.clone(), atlas, n);
                   }
                   stream = rest;
               }
@@ -814,13 +824,21 @@ saved_lens atlas = rust
 
 -- A desktop notification for what newly needs the person; its "Show" flies
 -- the camera there. Shown and waited for on the graph runtime's blocking
--- pool (an id_effect effect run at this edge).
-notified : Signal Atlas -> Node -> ()
-notified atlas n = rust
+-- pool (an id_effect effect run at this edge). Under the test driver it is
+-- listed for the driver instead (`Shared.notices`), whose click on it is
+-- the Show.
+notified : Wiring -> Signal Atlas -> Node -> ()
+notified w atlas n = rust
   let mut atlas = atlas;
   let (summary, body) = crate::nav::notice_of(&n);
   let id = n.id.clone();
-  let shown_and_answered: id_effect::Effect<bool, String, HNil> = id_effect::from_async(move || async move {
+  let shown_and_answered: id_effect::Effect<bool, String, HNil> = if w.driven {
+      let chosen = id_effect::Deferred::<bool, String>::new();
+      if let Ok(mut s) = w.shared.lock() {
+          s.notices.push(Notice { id: id.clone(), summary, body, chosen: chosen.clone() });
+      }
+      chosen.wait()
+  } else { id_effect::from_async(move || async move {
       crate::graph::tokio_runtime()
           .handle()
           .spawn_blocking(move || {
@@ -837,7 +855,7 @@ notified atlas n = rust
           })
           .await
           .map_err(|e| e.to_string())?
-  });
+  }) };
   spawn(async move {
       if let Exit::Success(true) = Runtime::global().run(shown_and_answered).await {
           let next = crate::nav::flown_to(atlas.read().clone(), id);

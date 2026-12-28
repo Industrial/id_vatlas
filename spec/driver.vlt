@@ -127,6 +127,11 @@ play_of name = rust
       "permission" => Some(play!("permission")),
       "cards" => Some(play!("cards")),
       "dialog" => Some(play!("dialog")),
+      "permission-always" => Some(play!("permission-always")),
+      "permission-deny" => Some(play!("permission-deny")),
+      "permission-reason" => Some(play!("permission-reason")),
+      "permission-noreason" => Some(play!("permission-noreason")),
+      "ask" => Some(play!("ask")),
       _ => None,
   }
 
@@ -515,11 +520,16 @@ session_in p state = rust
       Err(format!("session {id} is not {state} yet: {}", ls.text.trim()))
   }
 
--- The play's session prompted, when the play is the permission one.
+-- Whether a play is a permission one (`permission`, `permission-*`): the
+-- Driver prompts its session, which then waits on the permission prompt.
+pub asks_permission : &str -> bool
+asks_permission play = play == "permission" || play.starts_with "permission-"
+
+-- The play's session prompted, when the play is a permission one.
 session_prompted : &Atlas -> Result () String
 session_prompted p = rust
   let play = p.lab.lock().map(|l| l.setup.play.clone()).map_err(|_| "the lab's lock".to_string())?;
-  if play.as_deref() != Some("permission") {
+  if !play.as_deref().is_some_and(asks_permission) {
       return Ok(());
   }
   cli_acted(p, &["vpilot".into(), "send".into(), "$S".into(), PROMPT.into()])
@@ -533,7 +543,7 @@ settled_state p = rust
 pub settled_of : Option &str -> String
 settled_of play = rust
   match play {
-      Some("permission") => "awaiting-permission".to_string(),
+      Some(play) if asks_permission(play) => "awaiting-permission".to_string(),
       Some("dialog") => "dialog:trust".to_string(),
       _ => "idle".to_string(),
   }

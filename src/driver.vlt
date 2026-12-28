@@ -499,7 +499,39 @@ rust
       if let Some(a) = atlas {
           out.extend(canvas_probes(&a, crate::ui::canvas_left(), crate::ui::canvas_top()));
       }
+      out.extend(notice_probes(ctx));
       out
+  }
+
+  /// The desktop notifications shown and not answered, as nodes
+  /// `notice:{graph id}` (tag `notice`, no box: they are not in the window).
+  fn notice_probes(ctx: &Ctx) -> Vec<Probe> {
+      let notices = ctx.wiring.shared.lock().map(|s| s.notices.clone()).unwrap_or_default();
+      notices
+          .iter()
+          .map(|n| Probe {
+              id: format!("notice:{}", n.id),
+              tag: "notice".to_string(),
+              classes: vec!["notice".to_string()],
+              text: format!("{}: {}", n.summary, n.body),
+              area: (0.0, 0.0, 0.0, 0.0),
+              visible: true,
+              anim: String::new(),
+          })
+          .collect()
+  }
+
+  /// A notification's Show chosen: its wait ends, and it is gone.
+  fn shown_notice(doc: &mut DioxusDocument, ctx: &Ctx, p: &Probe) {
+      let id = p.id.strip_prefix("notice:").unwrap_or(&p.id).to_string();
+      let chosen = ctx.wiring.shared.lock().ok().and_then(|mut s| {
+          let at = s.notices.iter().position(|n| n.id == id)?;
+          Some(s.notices.remove(at).chosen)
+      });
+      if let Some(c) = chosen {
+          c.try_succeed(true);
+      }
+      drain(doc);
   }
 
   fn found(doc: &DioxusDocument, ctx: &Ctx, sel: &str) -> Result<Probe, String> {
@@ -564,6 +596,10 @@ rust
           }
           Cmd::Click(sel, mods) => {
               let p = found(doc, ctx, &sel)?;
+              if p.tag == "notice" {
+                  shown_notice(doc, ctx, &p);
+                  return Ok(ok_json(serde_json::json!({ "id": p.id })));
+              }
               let (x, y) = aimed(doc, ctx, &p);
               clicked_at(doc, x, y, modifiers(&mods));
               Ok(ok_json(serde_json::json!({ "id": p.id, "at": [x, y] })))
