@@ -750,7 +750,8 @@ open_marks out g n content s c st now deep chat =
   results = results_in g content
   mut items = Vec::new ()
   dir = (node_prop n "dir").unwrap_or_default ()
-  h = thread (&mut items) content (&results) chat (&n.id) (&dir) x w z deep
+  h0 = thread (&mut items) content (&results) chat (&n.id) (&dir) x w z deep
+  h = details_row (&mut items) n chat x h0 w z
   -- An overflowing thread keeps a strip at its top for "earlier".
   over = h > bottom - top0
   top = top0 + crate::layout::either over (26.0 * z) 0.0
@@ -764,6 +765,32 @@ open_marks out g n content s c st now deep chat =
   composer_marks out n o z st
   ()
 
+
+-- The folded "Details" row at the thread's end: the card's raw properties
+-- (the inspector's, §4.6), one per line when unfolded. Its hotspot toggles
+-- it as a thought (`think:details:ID`). Returns the thread's new height.
+details_row : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
+details_row out n chat x y w z =
+  key = "details:{n.id}"
+  open = chat.unfolded.contains (&key)
+  h = 16.0 * z
+  icon =
+    | open = Icon::Down
+    | _    = Icon::Forward
+  icon_at out icon x (y + h / 2.0 - 6.0 * z) (12.0 * z) (faint ())
+  label = "Details · {n.props.len ()} properties"
+  out.push (Text (x + 18.0 * z) (y + h / 2.0) (12.0 * z) (faint ()) label 400 Align::Start)
+  out.push (Hot x y (w * 0.5) h "think:{key}")
+  below = y + h + step z
+  | open = (n.props.iter ()).fold below (\yy p -> detail_line out (&p.0) (&p.1) x yy w z)
+  | _ = below
+
+detail_line : &mut Vec Mark -> &String -> &String -> f64 -> f64 -> f64 -> f64 -> f64
+detail_line out k v x y w z =
+  lh = 17.0 * z
+  out.push (Text (x + 18.0 * z) (y + lh / 2.0) (11.0 * z) (faint ()) k.clone () mono Align::Start)
+  text_at out (x + 130.0 * z) (y + lh / 2.0) (12.0 * z) (mute ()) v 400 (w - 130.0 * z)
+  y + lh
 -- The wait pill's words: "waiting on you · 2m", or the state's.
 open_pill : &Node -> &str -> i64 -> String
 open_pill n st now =
@@ -1687,3 +1714,14 @@ retry_icon : &Mark -> bool
 retry_icon m =
   | m is Glyph i _ _ _ _ = *i == Icon::Retry
   | _ = false
+
+test "an open card ends its thread with a folded Details row; unfolded, its raw properties"
+  ms = target_open ()
+  ts = texts (&ms)
+  assert! \-> ts.iter ().any (\t -> t.starts_with "Details · ")
+  hs = hots (&ms)
+  assert! \-> hs.contains (&"think:details:agent:s2".to_string ())
+  assert! \-> !(ts.contains (&"branch".to_string ()))
+  chat = crate::chat::toggled_thought (Chat::default ()) ("details:agent:s2".to_string ())
+  more = texts (&target_open_with (&chat))
+  assert! \-> more.contains (&"branch".to_string ())
