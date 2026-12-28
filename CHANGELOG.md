@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.7.0
+
+M7, the target UI (#32, docs/design/target-ui.md): Atlas looks like the
+pictures in docs/mockups/target.
+
+- The look is near-black with a `#86AEFF` accent, set in one place
+  (`src/theme.vlt`) for both the canvas and the shell's CSS. Text is Inter
+  and JetBrains Mono.
+- A 56 px icon rail replaces the left pane. `[` opens the lens drawer over
+  the graph, never moving it. The drawer lists six lenses, keyed `1`–`6`:
+  *Everything*, *Waiting on me*, and the new *Running now*, *Changed today*
+  and *By repository*, plus *By ticket*. Below them are saved lenses and the
+  kinds with their counts.
+- History moves into a bottom drawer (`H`, or the History button). It has a
+  lane per host and one for github over 1 h, 6 h, today or 7 d, showing
+  when sessions ran and what happened. Click to rewind; *Back to live*
+  returns.
+- The inspector column is gone. A selected thing gets a popover instead,
+  and the canvas starts at (56, 52).
+- Every kind, state, tool and action has an outline icon.
+- An open session shows Fork and Stop in its header and *Allow once* /
+  *Always for …* / *Deny with a reason* on a request. Inline code sits on a
+  patch.
+- Slots are labelled like *slot 2 · microVM 10.233.2.2 · 4 vCPU*. An
+  empty slot offers *Start a session in slot N*.
+- `--demo target` renders the target morning, and `--drawer lenses|history`
+  opens a drawer in a screenshot.
+- The graph is read in windows that fit one RPC frame, so large graphs
+  load.
+
 ## 0.6.0
 
 M5 of the "chat inside the graph" design (#26, #29): branching
