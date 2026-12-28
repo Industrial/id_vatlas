@@ -90,6 +90,10 @@ red = 0xff7f82ff
 pub grid : Rgba
 grid = 0x1f2126ff
 
+-- History's run bars: green at .55 over the panel (Blitz ignores opacity).
+pub runbar : Rgba
+runbar = 0x447f61ff
+
 pub edge : Rgba
 edge = 0x3a3e47ff
 
@@ -136,7 +140,7 @@ css_colour c =
 
 -- Every token by its CSS name, for the shell.
 pub tokens : Vec (&'static str, Rgba)
-tokens = [("bg", bg ()), ("panel", panel ()), ("raised", raised ()), ("line", line ()), ("line2", line2 ()), ("fg", fg ()), ("mute", mute ()), ("faint", faint ()), ("accent", accent ()), ("accentbg", accentbg ()), ("accentline", accentline ()), ("amber", amber ()), ("amberbg", amberbg ()), ("amberline", amberline ()), ("ambersoft", ambersoft ()), ("amberink", amberink ()), ("accentink", accentink ()), ("green", green ()), ("violet", violet ()), ("red", red ()), ("grid", grid ()), ("edge", edge ()), ("region", region ()), ("ghost", ghost ())].to_vec ()
+tokens = [("bg", bg ()), ("panel", panel ()), ("raised", raised ()), ("line", line ()), ("line2", line2 ()), ("fg", fg ()), ("mute", mute ()), ("faint", faint ()), ("accent", accent ()), ("accentbg", accentbg ()), ("accentline", accentline ()), ("amber", amber ()), ("amberbg", amberbg ()), ("amberline", amberline ()), ("ambersoft", ambersoft ()), ("amberink", amberink ()), ("accentink", accentink ()), ("green", green ()), ("violet", violet ()), ("red", red ()), ("grid", grid ()), ("runbar", runbar ()), ("edge", edge ()), ("region", region ()), ("ghost", ghost ())].to_vec ()
 
 -- The sizes by their CSS name.
 pub sizes : Vec (&'static str, f64)

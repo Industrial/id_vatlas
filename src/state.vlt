@@ -12,9 +12,10 @@ import crate::query::Saved
 import crate::nav::{Place, minimap_jump, visited}
 import crate::model::{Delta, Graph, Node, apply_all, empty, kind_name}
 import crate::actions::Action
-import crate::chat::{Chat, mentioned, scrolled, toggled_thought, wanted}
+import crate::chat::{Chat, closed_reason, mentioned, opened_reason, scrolled, toggled_thought, wanted, with_reason}
 import crate::scene::{Mark, detail_at, detail_name, marks}
 import crate::view::{Camera, camera, centred_on, fitted, hit_test, panned, resized, zoomed_at}
+import crate::motion::{Motion, camera_shown, carried, drawer_shown, moving, moving_on, pulse_shown, pulsed, settled, stopped_at, ticked}
 
 -- What slides over the canvas: the lenses and kinds (from the rail, `[`),
 -- or History (the button, `H`). Neither moves the graph.
@@ -43,7 +44,9 @@ pub data Atlas
   -- Whether the camera follows the layout (until the person pans or zooms).
   pub follow   bool
   pub status   String
-  pub prompt   String
+  -- How many statuses were said (`with_status`): the same text said again
+  -- (a command failing twice alike) is a new status all the same.
+  pub said     u64
   -- Where the pointer went down, and where a drag last was, in canvas pixels.
   pub press    (Option (f64, f64))
   pub drag     (Option (f64, f64))
@@ -68,6 +71,8 @@ pub data Atlas
   pub log      (Vec Delta)
   -- History's window.
   pub span     crate::history::Span
+  -- What is moving on screen (src/motion.vlt): off unless the window turns it on.
+  pub motion   Motion
 
 pub atlas : i64 -> i64 -> f64 -> f64 -> Atlas
 atlas start latest width height = Atlas {
@@ -84,7 +89,7 @@ atlas start latest width height = Atlas {
   latest,
   follow = true,
   status = "connecting".to_string (),
-  prompt = String::new (),
+  said = 0,
   press = None,
   drag = None,
   grabbed = None,
@@ -98,6 +103,7 @@ atlas start latest width height = Atlas {
   pinned = false,
   log = Vec::new (),
   span = crate::history::Span::SixHours,
+  motion = Motion::default (),
 }
 
 -- The graph on screen: the past while rewound, else the live one.
@@ -185,8 +191,64 @@ picked a x y =
 pub hot_under : &Atlas -> f64 -> f64 -> Option String
 hot_under a x y = hot_at (&marks_of a) x y
 
+-- Hover rows (`hover:…`) only say where the pointer is: a click passes
+-- through them.
 pub hot_at : &[Mark] -> f64 -> f64 -> Option String
-hot_at ms x y = ((ms.iter ().rev ()).find_map (\m -> hot_hit m x y))
+hot_at ms x y = ((ms.iter ().rev ()).find_map (\m -> (hot_hit m x y).filter (\h -> !(h.starts_with "hover:"))))
+
+-- The turn whose prompt row is under the pointer at (x, y), if any. Only
+-- an open chat has prompt rows, so with none open nothing is drawn to ask.
+pub hover_under : &Atlas -> f64 -> f64 -> Option String
+hover_under a x y =
+  | a.opened.is_empty () = None
+  | _                    = hover_at (&marks_of a) x y
+
+pub hover_at : &[Mark] -> f64 -> f64 -> Option String
+hover_at ms x y = (ms.iter ().rev ()).find_map (\m -> (hot_hit m x y).and_then (\h -> (h.strip_prefix "hover:").map (\t -> t.to_string ())))
+
+-- The pointer moved (no button down): the prompt under it shows its fork,
+-- retry and edit; elsewhere they hide again.
+pub hovered : Atlas -> f64 -> f64 -> Atlas
+hovered a x y =
+  turn = hover_under (&a) x y
+  with_hover a turn
+
+pub with_hover : Atlas -> Option String -> Atlas
+with_hover a turn =
+  | a.chat.hovered == turn = a
+  | _ =
+    mut chat = a.chat.clone ()
+    chat.hovered := turn
+    Atlas {
+      chat,
+      ...a
+    }
+
+@cfg test
+hover_row : &Mark -> Option (String, f64, f64)
+hover_row m =
+  | m is Mark::Hot x y w h a && a.starts_with "hover:" = Some (((a.trim_start_matches "hover:").to_string (), *x + *w / 2.0, *y + *h / 2.0))
+  | _ = None
+
+test "a prompt's fork, retry and edit show on hover only, and a click passes through its row"
+  a = opened_demo ()
+  ms = marks_of (&a)
+  row = (ms.iter ().find_map (\m -> hover_row m)).expect "an open chat has a prompt row"
+  turn = row.0.clone ()
+  -- Not hovered: no fork, retry or edit is drawn (the target picture has none).
+  assert! \-> !(ms.iter ().any (\m -> (spot_of m (&"fork:{turn}")).is_some () || (spot_of m (&"retry:{turn}")).is_some () || (spot_of m (&"edit:{turn}")).is_some ()))
+  assert_eq! \-> hot_under (&a) row.1 row.2 \-> None
+  -- The pointer over the row shows them, and they stay while it is on one.
+  b = hovered (a.clone ()) row.1 row.2
+  assert_eq! \-> b.chat.hovered \-> Some (turn.clone ())
+  fork = hot_spot (&b) (&"fork:{turn}")
+  assert_eq! \-> hover_under (&b) fork.0 fork.1 \-> Some (turn.clone ())
+  assert_eq! \-> hot_under (&b) fork.0 fork.1 \-> Some ("fork:{turn}".to_string ())
+  assert! \-> (hot_command (&b) (&"retry:{turn}")).is_some ()
+  -- Away from it they hide again; with nothing open nothing is hovered.
+  c = hovered b (-50.0) (-50.0)
+  assert_eq! \-> c.chat.hovered \-> None
+  assert_eq! \-> (hovered (demo ()) row.1 row.2).chat.hovered \-> None
 
 hot_hit : &Mark -> f64 -> f64 -> Option String
 hot_hit m px py =
@@ -211,7 +273,27 @@ hotted a h x y =
     chat = scrolled (a.chat.clone ()) (id.to_string ()) (-240.0),
     ...a
   }
+  -- "Deny with a reason" opens the request's one-line reason field; Enter
+  -- there denies with it (the shell), Esc closes it.
+  | (h.strip_prefix "deny:") is Some id = Atlas {
+    chat = opened_reason (a.chat.clone ()) (id.to_string ()),
+    ...a
+  }
   | _ = a
+
+-- The reason field's text changed.
+pub with_reason_text : Atlas -> String -> Atlas
+with_reason_text a text = Atlas {
+  chat = with_reason (a.chat.clone ()) text,
+  ...a
+}
+
+-- The reason field closed (sent, or Esc).
+pub reason_closed : Atlas -> Atlas
+reason_closed a = Atlas {
+  chat = closed_reason (a.chat.clone ()),
+  ...a
+}
 
 -- A hotspot that is a command: an answer to a request, a send.
 pub hot_command : &Atlas -> &str -> Option (Node, Action)
@@ -220,11 +302,11 @@ hot_command a h =
   action =
     | parts.0 == "allow"  = Some Action::Allow
     | parts.0 == "always" = Some Action::AllowAlways
-    | parts.0 == "deny"   = Some Action::Deny
     | parts.0 == "send"   = Some Action::SendPrompt
     | parts.0 == "fork"   = Some Action::Fork
     | parts.0 == "retry"  = Some Action::Retry
     | parts.0 == "edit"   = Some Action::Edit
+    | parts.0 == "stop"   = Some Action::Stop
     | _                   = None
   node = (((shown a).nodes.get (parts.1)).cloned ()).map (\n -> with_session a n)
   node.zip action
@@ -236,13 +318,50 @@ with_session a n =
   | kind_name (&n.kind) == "Turn" && owner is Some s = crate::commands::with_prop (&n) "session" (&s)
   | _ = n
 
--- The open chat whose composer is on screen, and its box (canvas pixels).
+-- The open chat whose composer takes the text box, and its box (canvas
+-- pixels): the selected session's when its composer is on screen, else the
+-- first on screen.
 pub composer_box : &Atlas -> Option (String, f64, f64, f64, f64)
-composer_box a = (marks_of a).iter ().find_map (\m -> composer_of m)
+composer_box a =
+  all = ((marks_of a).iter ().filter_map (\m -> composer_of m)).collect () : Vec (String, f64, f64, f64, f64)
+  sel = (all.iter ().find (\b -> a.selected.as_ref () == Some (&b.0))).cloned ()
+  sel.or ((all.first ()).cloned ())
+
+-- What the person has typed in a session's composer (by its card id),
+-- kept while they look at another session.
+pub reply_of : &Atlas -> &str -> String
+reply_of a card = ((a.chat.drafts.get (card)).cloned ()).unwrap_or_default ()
+
+-- A session's draft written (an empty one is forgotten).
+pub with_reply : Atlas -> String -> String -> Atlas
+with_reply a card text = Atlas {
+  chat = crate::chat::with_draft (a.chat.clone ()) card text,
+  ...a
+}
+
+-- The composer text an action takes, and whose draft it is: Send prompt
+-- takes its session's draft, Edit and resend the draft of the session whose
+-- card holds the turn. No other action reads a composer (a Deny from the
+-- popover or the marked set is a plain deny; a reason has its own field).
+pub prompt_for : &Atlas -> &Node -> Action -> (Option String, String)
+prompt_for a n act =
+  card =
+    | act == Action::SendPrompt = Some (n.id.clone ())
+    | act == Action::Edit       = crate::model::node_prop (&(with_session a (n.clone ()))) "session"
+    | _                         = None
+  text = ((card.as_ref ()).map (\c -> reply_of a c)).unwrap_or_default ()
+  (card, text)
 
 composer_of : &Mark -> Option (String, f64, f64, f64, f64)
-composer_of m =
-  | m is Mark::Hot x y w h action = (action.strip_prefix "compose:").map (\id -> (id.to_string (), *x, *y, *w, *h))
+composer_of m = box_of m "compose:"
+
+-- The open reason field (its request), and its box (canvas pixels).
+pub reason_box : &Atlas -> Option (String, f64, f64, f64, f64)
+reason_box a = (marks_of a).iter ().find_map (\m -> box_of m "reason:")
+
+box_of : &Mark -> &str -> Option (String, f64, f64, f64, f64)
+box_of m prefix =
+  | m is Mark::Hot x y w h action = (action.strip_prefix prefix).map (\id -> (id.to_string (), *x, *y, *w, *h))
   | _ = None
 
 -- The blobs the open chats need now.
@@ -279,7 +398,8 @@ toggled_expand a id =
 
 -- Pointer down, move (a drag pans), up.
 pub pressed : Atlas -> f64 -> f64 -> Atlas
-pressed a x y =
+pressed a0 x y =
+  a = halted a0
   hit = hit_test (shown (&a)) (&a.layout) (&a.camera) x y
   chip = hit.filter (\id -> (a.layout.bodies.get (id.as_str ())).is_some_and (\b -> b.role == crate::layout::Role::Chip))
   Atlas {
@@ -295,12 +415,15 @@ dragged a x y =
     drag = Some (x, y),
     ...a
   }
-  | a.drag is Some (x0, y0) && ((x - x0).abs () > 0.5 || (y - y0).abs () > 0.5) = Atlas {
-    camera = panned a.camera (x - x0) (y - y0),
-    drag = Some (x, y),
-    follow = false,
-    ...a
-  }
+  | a.drag is Some (x0, y0) && ((x - x0).abs () > 0.5 || (y - y0).abs () > 0.5) =
+    cam = panned a.camera (x - x0) (y - y0)
+    Atlas {
+      camera = cam,
+      drag = Some (x, y),
+      follow = false,
+      motion = stopped_at a.motion cam,
+      ...a
+    }
   | _ = a
 
 -- Pointer up: where it went down (give or take 4 px) it was a click.
@@ -316,11 +439,9 @@ released a x y =
   onto = (composer_box (&a)).filter (\b -> x >= b.1 && x <= b.1 + b.3 && y >= b.2 && y <= b.2 + b.4)
   dropped = (a.grabbed.as_ref ()).and_then (\id -> ((shown (&a)).nodes.get (id.as_str ())).cloned ())
   | was_click = clicked up x y
-  | onto.is_some () && dropped is Some n = Atlas {
-    prompt = mentioned (&up.prompt) (&n),
-    status = "mentioned {n.label}",
-    ...up
-  }
+  | onto is Some b && dropped is Some n =
+    text = mentioned (&reply_of (&up) (&b.0)) (&n)
+    with_status (with_reply up (b.0.clone ()) text) "mentioned {n.label}"
   | _         = up
 
 -- Zoom about the canvas centre.
@@ -350,6 +471,7 @@ sized a w h =
       | _        = cam
     Atlas {
       camera = fitted_cam,
+      motion = carried a.motion (&a.camera) (&fitted_cam),
       ...a
     }
 
@@ -381,21 +503,75 @@ timeline_at a =
 pub time_at : &Atlas -> f64 -> i64
 time_at a frac = a.start + ((((a.latest - a.start) as f64) * frac.clamp 0.0 1.0) as i64)
 
-pub with_prompt : Atlas -> String -> Atlas
-with_prompt a text = Atlas {
-  prompt = text,
-  ...a
-}
-
 pub with_status : Atlas -> String -> Atlas
 with_status a text = Atlas {
   status = text,
+  said = a.said.wrapping_add 1,
   ...a
 }
 
 -- What the canvas draws.
 pub marks_of : &Atlas -> Vec Mark
-marks_of a = marks (shown a) (&view a) (&a.layout) (&a.camera) (a.selected.clone ()) (&a.opened) (a.as_of.unwrap_or a.latest) (&a.chat)
+marks_of a =
+  c = camera_now a
+  ms = marks (shown a) (&view a) (&a.layout) (&c) (a.selected.clone ()) (&a.opened) (a.as_of.unwrap_or a.latest) (&a.chat)
+  pulsed ms (crate::nav::minimap_frame (&a.layout) (&c)) (pulse_shown (&a.motion))
+
+-- Motion (src/motion.vlt, spec §4.2). The camera on screen: `camera` is
+-- where the transitions put it, this is where it is on its way there.
+pub camera_now : &Atlas -> Camera
+camera_now a = camera_shown (&a.motion) (&a.camera)
+
+-- The drawer on screen and how open it is (0 hidden, 1 open): while it
+-- slides out, `drawer` is already None.
+pub drawer_now : &Atlas -> Option (Drawer, f64)
+drawer_now a = drawer_shown (&a.motion) a.drawer
+
+-- The window's state: things move from here on.
+pub animated : Atlas -> Atlas
+animated a = Atlas {
+  motion = moving_on (),
+  ...a
+}
+
+-- Nothing moves: every value shown where it ends (the screenshot's guard).
+pub still : Atlas -> Atlas
+still a = Atlas {
+  motion = settled a.motion,
+  ...a
+}
+
+-- The shell's first state: things move only in a window; a headless
+-- document (the screenshot) shows every value where it ends.
+pub moving_in : Atlas -> bool -> Atlas
+moving_in a window =
+  | window = animated a
+  | _      = still a
+
+-- Whether drawer `d` is on screen (open, or sliding in or out).
+pub drawer_shows : &Atlas -> Drawer -> bool
+drawer_shows a d = (drawer_now a).is_some_and (\v -> v.0 == d)
+
+-- Whether the frame clock has to keep ticking.
+pub in_motion : &Atlas -> bool
+in_motion a = moving (&a.motion) (&a.camera) a.drawer a.graph.cursor
+
+-- A frame of the frame clock at `now` (ms).
+pub framed : Atlas -> f64 -> Atlas
+framed a now = Atlas {
+  motion = ticked a.motion (&a.camera) a.drawer a.graph.cursor now,
+  ...a
+}
+
+-- The camera stopped where it is on screen (a press stops a flight).
+halted : Atlas -> Atlas
+halted a =
+  c = camera_now (&a)
+  Atlas {
+    camera = c,
+    motion = stopped_at a.motion c,
+    ...a
+  }
 
 -- The zoom as the header shows it: "100% · glance".
 pub zoom_label : &Atlas -> String
@@ -500,11 +676,30 @@ with_span a s = Atlas {
   ...a
 }
 
--- Esc, in order: the palette, a drawer, the open card, the selection.
+-- The session Esc interrupts: the focused one (the composer's, else the
+-- selected open session) while it runs and nothing is over it (the
+-- palette, a drawer that Esc would close). Otherwise Esc is `escaped`.
+pub esc_interrupts : &Atlas -> Option String -> Option String
+esc_interrupts a focus =
+  over = a.palette.is_some () || a.chat.reason.is_some () || (a.drawer.is_some () && !(a.drawer == Some Drawer::Lenses && a.pinned))
+  open_sel = (a.selected.clone ()).filter (\id -> a.opened.contains (id))
+  is_running = \id -> ((shown a).nodes.get (id)).is_some_and (\n -> crate::model::state_of n == "running")
+  -- Nothing focused or selected (a click on empty canvas): an open card that runs.
+  open_running = ((a.opened.iter ()).rfind (\id -> is_running (id.as_str ()))).cloned ()
+  session = (focus.or open_sel).or open_running
+  running = (session.as_ref ()).is_some_and (\id -> is_running (id.as_str ()))
+  | over    = None
+  | running = session
+  | _       = None
+
+-- Esc, in order: the palette, a reason field, a drawer, the open card (the
+-- selected one when it is open, else the last), the selection.
 pub escaped : Atlas -> Atlas
 escaped a =
-  last_open = (a.opened.iter ().next_back ()).cloned ()
+  open_sel = (a.selected.clone ()).filter (\id -> a.opened.contains (id))
+  last_open = open_sel.or ((a.opened.iter ().next_back ()).cloned ())
   | a.palette.is_some () = crate::nav::closed_palette a
+  | a.chat.reason.is_some () = reason_closed a
   | a.drawer.is_some () && !(a.drawer == Some Drawer::Lenses && a.pinned) = Atlas {
     drawer = None,
     ...a
@@ -526,6 +721,26 @@ test "drawers: [ and H toggle, Esc closes, a pinned lens drawer stays"
   h = toggled_drawer a Drawer::History
   assert_eq! \-> (escaped (h.clone ())).drawer \-> None
   assert_eq! \-> (toggled_drawer h Drawer::History).drawer \-> None
+
+test "Esc: the palette and drawers first, then a running session is interrupted, else the card closes"
+  a = toggled_open (demo ()) ("agent:s1".to_string ())
+  assert_eq! \-> crate::model::state_of (&a.graph.nodes["agent:s1"]) \-> "running"
+  assert_eq! \-> esc_interrupts (&a) None \-> Some ("agent:s1".to_string ())
+  assert_eq! \-> esc_interrupts (&(crate::nav::opened_palette (a.clone ()))) None \-> None
+  assert_eq! \-> esc_interrupts (&(toggled_drawer (a.clone ()) Drawer::History)) None \-> None
+  pinned = toggled_pin (toggled_drawer (a.clone ()) Drawer::Lenses)
+  assert_eq! \-> esc_interrupts (&pinned) None \-> Some ("agent:s1".to_string ())
+  assert_eq! \-> esc_interrupts (&a) (Some ("host:drakkar".to_string ())) \-> None
+  -- A click on empty canvas clears the selection but the card stays open: Esc still interrupts it.
+  unselected = clicked (a.clone ()) (-50.0) (-50.0)
+  assert_eq! \-> unselected.selected \-> None
+  assert_eq! \-> esc_interrupts (&unselected) None \-> Some ("agent:s1".to_string ())
+  -- With a waiting card open beside it, Esc still goes to the running one.
+  both = clicked (toggled_open (a.clone ()) ("agent:s2".to_string ())) (-50.0) (-50.0)
+  assert! \-> both.opened.contains ("agent:s2")
+  assert_eq! \-> esc_interrupts (&both) None \-> Some ("agent:s1".to_string ())
+  shut = escaped a
+  assert! \-> !shut.opened.contains ("agent:s1")
 
 test "the log keeps what arrived, for History"
   a = demo ()
@@ -630,7 +845,7 @@ opened_demo : Atlas
 opened_demo = toggled_open (demo ()) ("agent:s2".to_string ())
 
 @cfg test
-hot_spot : &Atlas -> &str -> (f64, f64)
+pub hot_spot : &Atlas -> &str -> (f64, f64)
 hot_spot a name =
   ms = marks_of a
   (ms.iter ().find_map (\m -> spot_of m name)).expect "the hotspot is drawn"
@@ -652,6 +867,26 @@ test "clicking a thought unfolds it; an answer's hotspot is a command for the re
   assert_eq! \-> ((hot_command (&a) "always:perm:s2/2").map (\c -> c.1)) \-> Some (Action::AllowAlways)
   assert! \-> (hot_command (&a) "think:x").is_none ()
 
+test "Deny with a reason opens a one-line reason field instead of denying; Esc closes it first"
+  a = opened_demo ()
+  assert_eq! \-> reason_box (&a) \-> None
+  p = hot_spot (&a) "deny:perm:s2/2"
+  -- Not a command: nothing is sent until the reason is entered.
+  assert! \-> (hot_command (&a) "deny:perm:s2/2").is_none ()
+  b = clicked (a.clone ()) p.0 p.1
+  assert_eq! \-> b.chat.reason \-> Some (("perm:s2/2".to_string (), String::new ()))
+  field = reason_box (&b)
+  assert_eq! \-> (field.clone ().map (\f -> f.0)) \-> Some ("perm:s2/2".to_string ())
+  -- The field is under the buttons, inside the card.
+  below = hot_spot (&b) "deny:perm:s2/2"
+  assert! \-> field.is_some_and (\f -> f.2 > below.1)
+  t = with_reason_text b ("use probe2".to_string ())
+  assert_eq! \-> t.chat.reason \-> Some (("perm:s2/2".to_string (), "use probe2".to_string ()))
+  assert_eq! \-> esc_interrupts (&t) None \-> None
+  e = escaped t
+  assert_eq! \-> e.chat.reason \-> None
+  assert_eq! \-> e.opened \-> a.opened
+
 test "a chip dragged onto the composer is mentioned in the prompt, and the camera stays"
   a = opened_demo ()
   chip = centre_of (&a) "file:src/credential.vlt"
@@ -663,8 +898,50 @@ test "a chip dragged onto the composer is mentioned in the prompt, and the camer
   moving = dragged down (t.1 + 10.0) (t.2 + 10.0)
   assert_eq! \-> moving.camera \-> a.camera
   up = released moving (t.1 + 10.0) (t.2 + 10.0)
-  assert! \-> up.prompt.contains ("@src/credential.vlt")
+  assert! \-> (reply_of (&up) (&t.0)).contains ("@src/credential.vlt")
   assert_eq! \-> up.grabbed \-> None
+
+test "Esc with two cards open closes the selected one, not the one whose id sorts last"
+  both = toggled_open (toggled_open (demo ()) ("agent:s2".to_string ())) ("agent:s1".to_string ())
+  assert_eq! \-> both.selected \-> Some ("agent:s1".to_string ())
+  e = escaped both
+  assert! \-> !e.opened.contains ("agent:s1")
+  assert! \-> e.opened.contains ("agent:s2")
+  -- Nothing open selected (a click on empty canvas): the last one closes.
+  none = Atlas {
+    selected = None,
+    ...e
+  }
+  assert! \-> (escaped none).opened.is_empty ()
+
+test "a composer's draft belongs to its session; the text box goes to the selected session's composer"
+  both = toggled_open (toggled_open (demo ()) ("agent:s2".to_string ())) ("agent:s1".to_string ())
+  a = with_reply both ("agent:s2".to_string ()) ("draftA".to_string ())
+  assert_eq! \-> reply_of (&a) "agent:s2" \-> "draftA"
+  assert_eq! \-> reply_of (&a) "agent:s1" \-> ""
+  shown_ids = (((marks_of (&a)).iter ().filter_map (\m -> composer_of m)).map (\b -> b.0)).collect () : Vec String
+  assert! \-> shown_ids.len () == 2
+  assert_eq! \-> (composer_box (&a)).map (\b -> b.0) \-> Some ("agent:s1".to_string ())
+  s2 = select (a.clone ()) ("agent:s2".to_string ())
+  assert_eq! \-> (composer_box (&s2)).map (\b -> b.0) \-> Some ("agent:s2".to_string ())
+  assert! \-> (with_reply a ("agent:s2".to_string ()) (String::new ())).chat.drafts.is_empty ()
+
+test "only Send prompt and Edit read a composer: a Deny never takes a draft as its reason"
+  a = with_reply (opened_demo ()) ("agent:s2".to_string ()) ("half a reply".to_string ())
+  g = shown (&a)
+  perm = g.nodes["perm:s2/2"].clone ()
+  assert_eq! \-> prompt_for (&a) (&perm) Action::Deny \-> (None, String::new ())
+  assert_eq! \-> prompt_for (&a) (&perm) Action::Allow \-> (None, String::new ())
+  s2 = g.nodes["agent:s2"].clone ()
+  assert_eq! \-> prompt_for (&a) (&s2) Action::SendPrompt \-> (Some ("agent:s2".to_string ()), "half a reply".to_string ())
+  turn = g.nodes["turn:s2/1"].clone ()
+  assert_eq! \-> prompt_for (&a) (&turn) Action::Edit \-> (Some ("agent:s2".to_string ()), "half a reply".to_string ())
+
+test "the same status said twice is two statuses"
+  a = with_status (demo ()) ("Send on s1 failed: gone".to_string ())
+  b = with_status (a.clone ()) ("Send on s1 failed: gone".to_string ())
+  assert_eq! \-> a.status \-> b.status
+  assert! \-> a.said != b.said
 
 test "a prompt's fork, retry and edit go to the session whose card holds the turn"
   a = toggled_open (demo ()) ("agent:s2".to_string ())
@@ -673,3 +950,10 @@ test "a prompt's fork, retry and edit go to the session whose card holds the tur
   assert_eq! \-> crate::model::node_prop (&c.0) "session" \-> Some ("agent:s2".to_string ())
   assert_eq! \-> ((hot_command (&a) "retry:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Retry)
   assert_eq! \-> ((hot_command (&a) "edit:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Edit)
+
+test "the open card's Stop button stops its session"
+  a = toggled_open (demo ()) ("agent:s2".to_string ())
+  spot = hot_spot (&a) "stop:agent:s2"
+  assert_eq! \-> hot_under (&a) spot.0 spot.1 \-> Some ("stop:agent:s2".to_string ())
+  c = (hot_command (&a) "stop:agent:s2").expect "a stop"
+  assert_eq! \-> (c.0.id.clone (), c.1) \-> ("agent:s2".to_string (), Action::Stop)

@@ -91,7 +91,10 @@ paint scene f ms width height at bg =
 painted : PaintScene s => &mut s -> &mut Fonts -> &Mark -> Affine -> ()
 painted scene f m at =
   | m is Line x0 y0 x1 y1 w c =
-    scene.stroke (&Stroke::new (*w)) at (colour (*c)) None (&kurbo::Line::new (Point::new (*x0) (*y0)) (Point::new (*x1) (*y1)))
+    -- A thin rule across or down sits on a pixel's middle: crisp, not
+    -- smeared over two rows.
+    e = rule_ends (*x0) (*y0) (*x1) (*y1) (*w)
+    scene.stroke (&Stroke::new (*w)) at (colour (*c)) None (&kurbo::Line::new (Point::new e.0 e.1) (Point::new e.2 e.3))
   | m is Arrow x y ux uy c =
     scene.fill Fill::NonZero at (colour (*c)) None (&arrow_head (*x) (*y) (*ux) (*uy))
   | m is Glow x y r c =
@@ -104,9 +107,12 @@ painted scene f m at =
     label scene f (text.as_str ()) (*x) (*y) (*size) (*c) (*centred) at
   | m is Rect x y w h radius fill stroke sw dashed =
     shape = RoundedRect::new (*x) (*y) (*x + *w) (*y + *h) (*radius)
-    -- A box can have both a fill and an outline.
+    -- A box can have both a fill and an outline. The outline is inside the
+    -- box, as a CSS border: a 1 px one on whole pixels is crisp.
+    i = inset (*x) (*y) (*w) (*h) (*radius) (*sw)
+    ring = RoundedRect::new i.0 i.1 i.2 i.3 i.4
     filled scene (&shape) (*fill) at
-    outlined scene (&shape) (*stroke) (*sw) (*dashed) at
+    outlined scene (&ring) (*stroke) (*sw) (*dashed) at
   | m is Curve x0 y0 c1x c1y c2x c2y x1 y1 w c dashed =
     mut p = BezPath::new ()
     p.move_to (Point::new (*x0) (*y0))
@@ -116,10 +122,12 @@ painted scene f m at =
     text_mark scene f (text.as_str ()) (*x) (*y) (*size) (*c) (*weight) (*align) at
   | m is Corners x y w h r fill stroke sw =
     shape = RoundedRect::from_rect (kurbo::Rect::new (*x) (*y) (*x + *w) (*y + *h)) (RoundedRectRadii::new r.0 r.1 r.2 r.3)
+    k = *sw / 2.0
+    ring = RoundedRect::from_rect (kurbo::Rect::new (*x + k) (*y + k) (*x + *w - k) (*y + *h - k)) (RoundedRectRadii::new ((r.0 - k).max 0.0) ((r.1 - k).max 0.0) ((r.2 - k).max 0.0) ((r.3 - k).max 0.0))
     filled scene (&shape) (*fill) at
-    outlined scene (&shape) (*stroke) (*sw) false at
-  | m is Spans x y size c runs =
-    spans scene f (*x) (*y) (*size) (*c) runs at
+    outlined scene (&ring) (*stroke) (*sw) false at
+  | m is Spans x y size c runs boxed =
+    spans scene f (*x) (*y) (*size) (*c) runs (*boxed) at
   | m is IconMark i x y size c =
     icon scene (*i) (*x) (*y) (*size) (*c) at
   | m is Shadow x y w h r blur c =
@@ -149,36 +157,79 @@ icon_path scene d dash place brush =
     scene.stroke (&st) place brush None (&path)
   ()
 
--- The dot grid over the canvas, from its first dot at (x0, y0).
+-- The dot grid over the canvas, from its first dot at (x0, y0): each dot
+-- the 2r square of whole pixels round its point, solid as the CSS grid's
+-- 1 px radial dot (a circle would smear over four half-lit pixels).
 dots : PaintScene s => &mut s -> f64 -> f64 -> f64 -> f64 -> u32 -> f64 -> f64 -> Affine -> ()
 dots scene x0 y0 step r c w h at =
   cols = (w / step).ceil () as usize + 1
   rows = (h / step).ceil () as usize + 1
   mut p = BezPath::new ()
-  (0..rows).for_each (\j -> (0..cols).for_each (\i -> p.extend (kurbo::Shape::path_elements (&Circle::new (Point::new (x0 + (i as f64) * step) (y0 + (j as f64) * step)) r) 0.1)))
+  (0..rows).for_each (\j -> (0..cols).for_each (\i -> p.extend (kurbo::Shape::path_elements (&dot_at (x0 + (i as f64) * step) (y0 + (j as f64) * step) r) 0.1)))
   scene.fill Fill::NonZero at (colour c) None (&p)
   ()
 
--- A line of runs: plain text, and code in the mono face on a raised patch.
-spans : PaintScene s => &mut s -> &mut Fonts -> f64 -> f64 -> f64 -> u32 -> &Vec (String, bool) -> Affine -> ()
-spans scene f x y size c runs at =
-  space = crate::metrics::text_width " " size 400
-  _end = runs.iter ().fold x (\cx r -> span scene f r cx y size c at + space)
+dot_at : f64 -> f64 -> f64 -> kurbo::Rect
+dot_at x y r =
+  cx = x.round ()
+  cy = y.round ()
+  k = r.round ().max 1.0
+  kurbo::Rect::new (cx - k) (cy - k) (cx + k) (cy + k)
+
+-- A line of runs: plain text, and code in the mono face (on a raised patch
+-- when `boxed`). Neighbouring plain words are shaped as one text and every
+-- advance is the shaped width, so the spaces around code are even.
+spans : PaintScene s => &mut s -> &mut Fonts -> f64 -> f64 -> f64 -> u32 -> &Vec (String, bool) -> bool -> Affine -> ()
+spans scene f x y size c runs boxed at =
+  -- A space as it is shaped between two words (alone it may measure nothing).
+  space = measured f "x x" size 400 - measured f "xx" size 400
+  groups = runs.iter ().fold (Vec::new ()) (\acc r -> with_run acc r)
+  -- A space before each group but the first and a glued one (`code`.).
+  _end = (groups.iter ().enumerate ()).fold x (\cx p -> span scene f p.1 (gap_before cx p.0 (&p.1.0) space) y size c boxed at)
   ()
 
-span : PaintScene s => &mut s -> &mut Fonts -> &(String, bool) -> f64 -> f64 -> f64 -> u32 -> Affine -> f64
-span scene f r x y size c at =
-  | r.1 =
+gap_before : f64 -> usize -> &String -> f64 -> f64
+gap_before cx i text space =
+  | i == 0 || crate::scene::glued text = cx
+  | _                                  = cx + space
+
+-- Runs with neighbouring plain words joined.
+with_run : Vec (String, bool) -> &(String, bool) -> Vec (String, bool)
+with_run acc r =
+  mut out = acc
+  joins = !r.1 && out.last ().is_some_and (\l -> !l.1)
+  | joins && crate::scene::glued (&r.0) =
+    last = out.len () - 1
+    out[last].0 := "{out[last].0}{crate::scene::bare (&r.0)}"
+  | joins =
+    last = out.len () - 1
+    out[last].0 := "{out[last].0} {r.0}"
+  | _ =
+    out.push (r.clone ())
+  out
+
+-- How wide text is shaped.
+measured : &mut Fonts -> &str -> f64 -> u16 -> f64
+measured f text size weight = f64::from ((weighted f text (size as f32) weight).width ())
+
+span : PaintScene s => &mut s -> &mut Fonts -> &(String, bool) -> f64 -> f64 -> f64 -> u32 -> bool -> Affine -> f64
+span scene f run x y size c boxed at =
+  r = ((crate::scene::bare (&run.0)).to_string (), run.1)
+  | r.1 && boxed =
     cs = size * 0.92
-    w = crate::metrics::text_width (r.0.as_str ()) cs (crate::scene::mono ()) + 10.0
+    w = measured f (r.0.as_str ()) cs (crate::scene::mono ()) + 10.0
     patch = RoundedRect::new x (y - size * 0.72) (x + w) (y + size * 0.72) 4.0
+    ring = RoundedRect::new (x + 0.5) (y - size * 0.72 + 0.5) (x + w - 0.5) (y + size * 0.72 - 0.5) 3.5
     filled scene (&patch) (crate::theme::raised ()) at
-    outlined scene (&patch) (crate::theme::line ()) 1.0 false at
-    text_mark scene f (r.0.as_str ()) (x + 5.0) y cs (crate::theme::fg ()) (crate::scene::mono ()) Align::Start at
+    outlined scene (&ring) (crate::theme::line ()) 1.0 false at
+    text_on scene f (r.0.as_str ()) (x + 5.0) y cs (crate::theme::fg ()) (crate::scene::mono ()) Align::Start true at
     x + w
+  | r.1 =
+    text_on scene f (r.0.as_str ()) x y size c (crate::scene::mono ()) Align::Start true at
+    x + measured f (r.0.as_str ()) size (crate::scene::mono ())
   | _ =
     text_mark scene f (r.0.as_str ()) x y size c 400 Align::Start at
-    x + crate::metrics::text_width (r.0.as_str ()) size 400
+    x + measured f (r.0.as_str ()) size 400
 
 filled : PaintScene s => &mut s -> &RoundedRect -> u32 -> Affine -> ()
 filled scene shape fill at =
@@ -192,6 +243,39 @@ outlined scene shape stroke sw dashed at =
     scene.stroke (&stroke_of sw dashed) at (colour stroke) None shape
   ()
 
+-- The middle of the pixel a coordinate falls in.
+crisp : f64 -> f64
+crisp v = v.floor () + 0.5
+
+-- A rule's ends: a thin one (1 px or less) straight across or down sits on
+-- a pixel's middle, crisp, not smeared over two rows.
+rule_ends : f64 -> f64 -> f64 -> f64 -> f64 -> (f64, f64, f64, f64)
+rule_ends x0 y0 x1 y1 w =
+  across = (y0 - y1).abs () < 0.01 && w <= 1.0
+  down = (x0 - x1).abs () < 0.01 && w <= 1.0
+  (either_f down (crisp x0) x0, either_f across (crisp y0) y0, either_f down (crisp x1) x1, either_f across (crisp y1) y1)
+
+-- A box's outline ring, inside it as a CSS border: half the stroke in from
+-- each side, its radius as much smaller (x0, y0, x1, y1, radius).
+inset : f64 -> f64 -> f64 -> f64 -> f64 -> f64 -> (f64, f64, f64, f64, f64)
+inset x y w h r sw =
+  k = sw / 2.0
+  (x + k, y + k, x + w - k, y + h - k, (r - k).max 0.0)
+
+-- Where a line's glyph box starts, for text centred on y with a line box
+-- h high: a browser puts the glyphs on a whole-pixel baseline, rounding
+-- down the half of the leading above them (the top goes to the next
+-- pixel), and a code run beside Inter sits 0.14 em lower than its own line
+-- box (on Inter's baseline). Mono text on a line of its own (a tool row's
+-- argument and result, a chip, a command) is centred as it is.
+glyph_top : f64 -> f64 -> f64 -> bool -> f64
+glyph_top y h size mono = (y - h / 2.0 + either_f mono (0.14 * size) 0.0).ceil ()
+
+either_f : bool -> f64 -> f64 -> f64
+either_f yes a b =
+  | yes = a
+  | _   = b
+
 -- A stroke, solid or dashed (4 on, 3 off).
 stroke_of : f64 -> bool -> Stroke
 stroke_of w dashed =
@@ -201,7 +285,11 @@ stroke_of w dashed =
 -- Text at (x, y): starting at, centred on or ending at x; vertically centred
 -- on y; at a weight (400 regular, 600 semibold, 700 bold).
 text_mark : PaintScene s => &mut s -> &mut Fonts -> &str -> f64 -> f64 -> f64 -> u32 -> u16 -> Align -> Affine -> ()
-text_mark scene f text x y size c weight align at =
+text_mark scene f text x y size c weight align at = text_on scene f text x y size c weight align false at
+
+-- Text as `text_mark`; `inline` when it is a code run on an Inter line.
+text_on : PaintScene s => &mut s -> &mut Fonts -> &str -> f64 -> f64 -> f64 -> u32 -> u16 -> Align -> bool -> Affine -> ()
+text_on scene f text x y size c weight align inline at =
   l = weighted f text (size as f32) weight
   w = f64::from (l.width ())
   h = f64::from (l.height ())
@@ -209,7 +297,7 @@ text_mark scene f text x y size c weight align at =
     | align == Align::Centre = x - w / 2.0
     | align == Align::End    = x - w
     | _                      = x
-  origin = at * (Affine::translate ((ox, y - h / 2.0)))
+  origin = at * (Affine::translate ((ox, glyph_top y h size (inline && weight == crate::scene::mono ()))))
   brush = colour c
   (l.lines ()).for_each (\line -> (line.items ()).for_each (\item -> glyphs_of scene (&item) origin brush))
   ()
@@ -310,3 +398,33 @@ test "Atlas Sans is registered and lays text out"
 test "colours unpack as RGBA"
   c = (colour 0x11223344).to_rgba8 ()
   assert_eq! \-> (c.r, c.g, c.b, c.a) \-> (0x11, 0x22, 0x33, 0x44)
+
+test "neighbouring plain words are shaped as one run; code stays its own"
+  runs = [("I'll".to_string (), false), ("add".to_string (), false), ("expiry.rs".to_string (), true), ("before".to_string (), false), ("forwarding".to_string (), false)]
+  joined = runs.iter ().fold (Vec::new ()) (\acc r -> with_run acc r)
+  assert_eq! \-> joined \-> vec![("I'll add".to_string (), false), ("expiry.rs".to_string (), true), ("before forwarding".to_string (), false)]
+
+test "a grid dot is a solid square of whole pixels round its point"
+  d = dot_at 68.4 63.6 1.0
+  assert_eq! \-> (d.x0, d.y0, d.x1, d.y1) \-> (67.0, 63.0, 69.0, 65.0)
+  -- Under a pixel's radius it is still one pixel each way.
+  s = dot_at 10.0 10.0 0.3
+  assert_eq! \-> (s.x0, s.x1) \-> (9.0, 11.0)
+
+test "a thin straight rule sits on a pixel's middle; a slanted or thick one is left as it is"
+  assert_eq! \-> crisp 84.0 \-> 84.5
+  assert_eq! \-> crisp 84.9 \-> 84.5
+  assert_eq! \-> rule_ends 10.0 20.0 90.0 20.0 1.0 \-> (10.0, 20.5, 90.0, 20.5)
+  assert_eq! \-> rule_ends 30.2 0.0 30.2 50.0 1.0 \-> (30.5, 0.0, 30.5, 50.0)
+  assert_eq! \-> rule_ends 0.0 0.0 10.0 10.0 1.0 \-> (0.0, 0.0, 10.0, 10.0)
+  assert_eq! \-> rule_ends 10.0 20.0 90.0 20.0 2.0 \-> (10.0, 20.0, 90.0, 20.0)
+
+test "an outline is drawn inside its box, as a CSS border"
+  assert_eq! \-> inset 100.0 50.0 200.0 80.0 10.0 1.0 \-> (100.5, 50.5, 299.5, 129.5, 9.5)
+  assert_eq! \-> inset 0.0 0.0 10.0 10.0 0.5 2.0 \-> (1.0, 1.0, 9.0, 9.0, 0.0)
+
+test "text sits on a whole-pixel baseline; the mono face 0.14 em lower"
+  assert_eq! \-> glyph_top 100.0 16.0 12.0 false \-> 92.0
+  assert_eq! \-> glyph_top 100.3 16.0 12.0 false \-> 93.0
+  -- 100 - 8 + 1.68 = 93.68: the next whole pixel.
+  assert_eq! \-> glyph_top 100.0 16.0 12.0 true \-> 94.0

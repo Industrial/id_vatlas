@@ -48,7 +48,7 @@ shot wiring width height = rust
   doc.initial_build();
   doc.resolve(0.0);
   let canvas = canvas_box(&doc).ok_or_else(|| "the document has no #atlas-canvas".to_string())?;
-  let atlas = sized(wiring.initial.clone(), canvas.2, canvas.3);
+  let atlas = sized(crate::state::still(wiring.initial.clone()), canvas.2, canvas.3);
   // The window's CPU renderer: Blitz paints the document, the canvas's custom
   // fill is our marks (src/cpu.vlt), in document order.
   let mut renderer = crate::cpu::AtlasCpu::with_shared(width, height, Some(wiring.shared.clone()));
@@ -210,7 +210,7 @@ pub scene_wiring : &str -> crate::lens::Lens -> Option String -> f64 -> f64 -> W
 scene_wiring name lens selected width height =
   src = crate::source::scene_source name
   base = crate::state::atlas (crate::demo::scene_t0 name) (crate::demo::scene_now name) width height
-  a0 = crate::state::received (crate::state::chose_lens base lens) (crate::demo::scene_history name)
+  a0 = crate::nav::with_saved (crate::state::received (crate::state::chose_lens base lens) (crate::demo::scene_history name)) (crate::demo::scene_saved name)
   a1 =
     | selected is Some id = crate::state::select a0 id
     | _                   = a0
@@ -308,3 +308,165 @@ test "the target picture: its rail, top bar, icons and drawers, headless"
   h = (shot (Wiring { initial = crate::state::toggled_drawer a crate::state::Drawer::History, ...w }) 1440 900).expect "a shot"
   assert_eq! \-> pixel (&h) 70 862 \-> crate::theme::panel ()
   assert! \-> pixel (&s) 70 862 != crate::theme::panel ()
+
+test "no motion in a screenshot: a state caught mid-move is shot where it ends"
+  w = scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0
+  a = crate::state::opened_at (w.initial.clone ()) ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0
+  ended = crate::state::toggled_drawer (crate::state::fit (a.clone ())) crate::state::Drawer::Lenses
+  caught = crate::state::toggled_drawer (crate::state::fit (crate::state::framed (crate::state::animated a) 0.0)) crate::state::Drawer::Lenses
+  assert! \-> crate::state::in_motion (&caught)
+  e = (shot (Wiring { initial = ended, ...w.clone () }) 1440 900).expect "a shot"
+  c = (shot (Wiring { initial = caught, ...w }) 1440 900).expect "a shot"
+  assert! \-> !(crate::state::in_motion (&c.atlas))
+  assert! \-> e.pixels == c.pixels
+
+-- Where the window's keyboard focus is after each step (src/app.vlt's
+-- `focus_kept`, as the window calls it before a key or a press), in the
+-- window's document: "app" (#atlas-app, where the shortcuts live), "input"
+-- (a text input still in the document), "none" or "other". The steps: the
+-- first key with nothing focused; a click into the composer, then a key; a
+-- press on the canvas; a click into the composer again, Esc there (the card
+-- closes, its composer goes), then a key.
+pub focus_steps : Wiring -> u32 -> u32 -> Result (Vec String) String
+focus_steps wiring width height = rust
+  use blitz_traits::events::{BlitzKeyEvent, BlitzMouseButtonEvent, KeyState, MouseEventButton, MouseEventButtons, UiEvent};
+  use blitz_dom::Document as _;
+  use dioxus::html::{Code, Key, Location, Modifiers};
+  let mut vdom = VirtualDom::new(app);
+  vdom.insert_any_root_context(Box::new(wiring.clone()));
+  let mut doc = DioxusDocument::new(
+      vdom,
+      DocumentConfig {
+          viewport: Some(Viewport::new(width, height, 1.0, ColorScheme::Dark)),
+          font_ctx: Some(font_context()),
+          ..Default::default()
+      },
+  );
+  doc.initial_build();
+  doc.resolve(0.0);
+  let where_focus = |doc: &DioxusDocument| -> String {
+      let app_id = doc.get_element_by_id("atlas-app");
+      match doc.get_focussed_node_id() {
+          None => "none".to_string(),
+          Some(f) if Some(f) == app_id => "app".to_string(),
+          Some(f) if crate::app::text_input_in(doc, f) => "input".to_string(),
+          Some(_) => "other".to_string(),
+      }
+  };
+  let composer = |doc: &DioxusDocument| {
+      // Only one still in the document: Dioxus keeps removed nodes in the slab.
+      doc.tree().iter().find(|(id, n)| {
+          crate::app::text_input_in(doc, *id)
+              && n.final_layout.size.width > 0.0
+              && n.element_data().is_some_and(|e| &*e.name.local == "input")
+              && n.attrs().is_some_and(|attrs| attrs.iter().any(|a| &*a.name.local == "class" && a.value.split_whitespace().any(|v| v == "composer")))
+      }).map(|(_, n)| {
+          let p = n.absolute_position(0.0, 0.0);
+          let s = n.final_layout.size;
+          (p.x + s.width / 2.0, p.y + s.height / 2.0)
+      })
+  };
+  let mouse = |x: f32, y: f32, buttons| BlitzMouseButtonEvent { x, y, button: MouseEventButton::Main, buttons, mods: Modifiers::empty() };
+  let click = |doc: &mut DioxusDocument, x: f32, y: f32| {
+      doc.handle_ui_event(UiEvent::MouseMove(mouse(x, y, MouseEventButtons::None)));
+      doc.handle_ui_event(UiEvent::MouseDown(mouse(x, y, MouseEventButtons::Primary)));
+      doc.handle_ui_event(UiEvent::MouseUp(mouse(x, y, MouseEventButtons::None)));
+      doc.poll(None);
+      doc.resolve(0.0);
+  };
+  let mut steps = Vec::new();
+  crate::app::focus_kept(&mut doc, false);
+  steps.push(where_focus(&doc));
+  let (cx, cy) = composer(&doc).ok_or_else(|| "no composer laid out".to_string())?;
+  click(&mut doc, cx, cy);
+  crate::app::focus_kept(&mut doc, false);
+  steps.push(where_focus(&doc));
+  // A press on the canvas, off every input (its top-left, inside the dot grid).
+  let (px, py) = ((crate::theme::rail_w() + 8.0) as f32, (crate::theme::top_h() + 8.0) as f32);
+  doc.handle_ui_event(UiEvent::MouseMove(mouse(px, py, MouseEventButtons::None)));
+  crate::app::focus_kept(&mut doc, true);
+  steps.push(where_focus(&doc));
+  click(&mut doc, cx, cy);
+  steps.push(where_focus(&doc));
+  let esc = |state| BlitzKeyEvent {
+      key: Key::Escape,
+      code: Code::Escape,
+      modifiers: Modifiers::empty(),
+      location: Location::Standard,
+      is_auto_repeating: false,
+      is_composing: false,
+      state,
+      text: None,
+  };
+  doc.handle_ui_event(UiEvent::KeyDown(esc(KeyState::Pressed)));
+  doc.handle_ui_event(UiEvent::KeyUp(esc(KeyState::Released)));
+  doc.poll(None);
+  doc.resolve(0.0);
+  doc.poll(None);
+  doc.resolve(0.0);
+  steps.push(if composer(&doc).is_some() { "composer still there".to_string() } else { "composer gone".to_string() });
+  crate::app::focus_kept(&mut doc, false);
+  steps.push(where_focus(&doc));
+  Ok(steps)
+
+test "the window keeps keys at the app root unless a live text input has them"
+  -- The target morning: s2 open, waiting on you (Esc closes its card).
+  base = scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0
+  w = Wiring {
+    initial = crate::state::opened_at (base.initial.clone ()) ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0,
+    ...base
+  }
+  steps = (focus_steps w 1440 900).expect "the steps"
+  want = (["app", "input", "app", "input", "composer gone", "app"].iter ().map (\s -> s.to_string ())).collect () : Vec String
+  assert_eq! \-> steps \-> want
+
+-- A click at a canvas point (canvas pixels) in the window's document, then
+-- where the focus is ("input": a text input still in the document) and how
+-- many live text inputs there are.
+pub clicked_focus : Wiring -> u32 -> u32 -> (f64, f64) -> Result (String, usize) String
+clicked_focus wiring width height at = rust
+  use blitz_traits::events::{BlitzMouseButtonEvent, MouseEventButton, MouseEventButtons, UiEvent};
+  use blitz_dom::Document as _;
+  use dioxus::html::Modifiers;
+  let mut vdom = VirtualDom::new(app);
+  vdom.insert_any_root_context(Box::new(wiring.clone()));
+  let mut doc = DioxusDocument::new(
+      vdom,
+      DocumentConfig {
+          viewport: Some(Viewport::new(width, height, 1.0, ColorScheme::Dark)),
+          font_ctx: Some(font_context()),
+          ..Default::default()
+      },
+  );
+  doc.initial_build();
+  doc.resolve(0.0);
+  let (x, y) = ((at.0 + crate::ui::canvas_left()) as f32, (at.1 + crate::ui::canvas_top()) as f32);
+  let mouse = |buttons| BlitzMouseButtonEvent { x, y, button: MouseEventButton::Main, buttons, mods: Modifiers::empty() };
+  doc.handle_ui_event(UiEvent::MouseMove(mouse(MouseEventButtons::None)));
+  // The window gives the root focus on a press off a text input.
+  crate::app::focus_kept(&mut doc, true);
+  doc.handle_ui_event(UiEvent::MouseDown(mouse(MouseEventButtons::Primary)));
+  doc.handle_ui_event(UiEvent::MouseUp(mouse(MouseEventButtons::None)));
+  for _ in 0..3 {
+      doc.poll(None);
+      doc.resolve(0.0);
+  }
+  let live: Vec<usize> = doc.tree().iter().map(|(id, _)| id).filter(|id| crate::app::text_input_in(&doc, *id)).collect();
+  let app_id = doc.get_element_by_id("atlas-app");
+  let at_focus = match doc.get_focussed_node_id() {
+      None => "none".to_string(),
+      Some(f) if Some(f) == app_id => "app".to_string(),
+      Some(f) if crate::app::text_input_in(&doc, f) => "input".to_string(),
+      Some(_) => "other".to_string(),
+  };
+  Ok((at_focus, live.len()))
+
+test "Deny with a reason opens its field with the keys in it"
+  base = scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0
+  a = crate::state::opened_at (base.initial.clone ()) ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0
+  at = crate::state::hot_spot (&a) "deny:perm:s2/2"
+  before = (clicked_focus (Wiring { initial = a.clone (), ...base.clone () }) 1440 900 (4.0, 4.0)).expect "a click"
+  after = (clicked_focus (Wiring { initial = a, ...base }) 1440 900 at).expect "a click"
+  -- The composer is the one text input; the click adds the reason field, focused.
+  assert_eq! \-> before.1 + 1 \-> after.1
+  assert_eq! \-> after.0 \-> "input"

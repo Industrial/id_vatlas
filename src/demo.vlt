@@ -10,6 +10,8 @@
 -- slots yet. Earlier, s2 asked to edit flake.nix and was answered (the
 -- timeline can rewind to it).
 
+import std::collections::BTreeMap
+
 import crate::model::{Change, Delta, Edge, Kind, Node, kind_of}
 import crate::model::Change::{EdgeUp, Gone, NodeUp}
 import crate::model::Kind::{Agent, Host, Issue, PermissionRequest, PullRequest, Repository, Slot}
@@ -149,7 +151,7 @@ now = at 68 0
 pub live : Vec (u64, i64, Change)
 live =
   [ (2500, at 68 5, n "agent:s1" Agent "s1 · transcript facts" (&[("state", "running"), ("title", "vpilot: transcript facts"), ("turns", "7"), ("model", "haiku"), ("last", "Fixture written; running the tests…"), ("todo", "4/5"), ("session", "v1-2")]) (at 2 0))
-  , (3000, at 68 20, n "agent:stig" Agent "STIG check" (&[("state", "waiting"), ("title", "STIG check: agent-vm hardening"), ("turns", "3"), ("model", "sonnet"), ("last", "Done: 2 findings, both fixed. Anything else?"), ("session", "v1-4")]) (at 4 0))
+  , (3000, at 68 20, n "agent:stig" Agent "STIG check" (&[("state", "waiting"), ("waits for", "a prompt"), ("title", "STIG check: agent-vm hardening"), ("turns", "3"), ("model", "sonnet"), ("last", "Done: 2 findings, both fixed. Anything else?"), ("session", "v1-4")]) (at 4 0))
   , (4000, at 68 40, n "repo:id_vgateway" Repository "id_vgateway" (&[("url", "github.com/Industrial/id_vgateway")]) (at 68 40))
   , (100, at 68 40, r "branch:agent/s2-gw-expiry" "in" "repo:id_vgateway" (at 68 40))
   ].to_vec ()
@@ -269,9 +271,83 @@ target_changes =
   , (tat 365 0, ns "agent:s1" Agent "s1 · transcript facts" (&s1_props "6" "3/5") (tat 20 0))
   ].to_vec ()
 
+-- When History (Target-History.png) shows the target's sessions, branch,
+-- checks and request: spread over the six hours, not all at the end. Only
+-- the time a fact was recorded moves; what it says, and its `since` (the
+-- card's "waiting · 2m"), stays. The order of what happened is kept: s1
+-- starts (52 %) before its first permission, s2's turn (Read, Write, Edit,
+-- the review, the check, PR #2's checks, its reply) all comes before it
+-- asks to push (86 %), and s1's and the STIG check's last facts are at
+-- 98 %, where their bars end. The branch (30 %) and PR #2 (22 %) were made
+-- before s2 took them up; `causal` records each edge no earlier than its ends.
+history_time : i64 -> i64
+history_time t =
+  | t == tat 5 0   = tat 29 0
+  | t == tat 20 0  = tat 190 0
+  | t == tat 95 0  = tat 205 0
+  | t == tat 97 0  = tat 207 0
+  | t == tat 180 0 = tat 200 0
+  | t == tat 330 0 = tat 234 0
+  | t == tat 335 0 = tat 190 0
+  | t == tat 335 1 = tat 110 0
+  | t == tat 335 2 = tat 192 0
+  | t == tat 338 0 = tat 200 0
+  | t == tat 341 0 = tat 215 0
+  | t == tat 345 0 = tat 230 0
+  | t == tat 350 0 = tat 260 0
+  | t == tat 356 0 = tat 275 0
+  | t == tat 360 0 = tat 289 0
+  | t == tat 362 0 = tat 300 0
+  | t == tat 364 0 = tat 315 0
+  | t == tat 365 0 = tat 310 0
+  | _              = t
+
+-- What History also shows: the .dotfiles session's last word (its run bar
+-- ends there), PR #2 opened before its checks passed, the STIG check's
+-- latest turn (its bar ends there), s1 still on turn 6 (its bar ends there;
+-- turn 6 itself is recorded before s2 asks, so the view rewound to that
+-- request, Target-History.png, shows the morning as it is now).
+history_extra : Vec (i64, Change)
+history_extra =
+  [ (tat 358 40, ns "agent:s1" Agent "s1 · transcript facts" (&s1_props "6" "3/5") (tat 20 0))
+  , (tat 102 0,n "agent:dotfiles" Agent ".dotfiles · host" (&[("state", "idle"), ("title", ".dotfiles · you, on the host"), ("turns", "41"), ("model", "opus"), ("last", "Last: “drakkar first” · 3m ago"), ("session", "v1-1")]) (tat 5 0))
+  , (tat 80 0, n "pr:2" PullRequest "PR #2  credential may be Claude Code’s login" (&[("state", "open"), ("owner", "Industrial"), ("forge", "github")]) (tat 80 0))
+  , (tat 358 40, n "agent:stig" Agent "STIG check" (&[("state", "running"), ("title", "STIG check: agent-vm hardening"), ("turns", "2"), ("model", "sonnet"), ("session", "v1-4")]) (tat 330 0))
+  ].to_vec ()
+
+-- Every edge recorded no earlier than the first fact of either end.
+causal : Vec (i64, Change) -> Vec (i64, Change)
+causal ps =
+  firsts = (ps.iter ()).fold (BTreeMap::new ()) (\m p -> first_seen m p)
+  ((ps.into_iter ()).map (\p -> (after_ends (&firsts) p.0 (&p.1), p.1))).collect ()
+
+first_seen : BTreeMap String i64 -> &(i64, Change) -> BTreeMap String i64
+first_seen m p =
+  mut out = m
+  | (&p.1) is NodeUp n =
+    t = ((out.get (&n.id)).copied ()).unwrap_or p.0
+    out.insert (n.id.clone ()) (t.min p.0)
+    out
+  | _ = out
+
+after_ends : &BTreeMap String i64 -> i64 -> &Change -> i64
+after_ends firsts t c =
+  | c is EdgeUp e =
+    from = ((firsts.get (&e.from)).copied ()).unwrap_or t
+    to = ((firsts.get (&e.to)).copied ()).unwrap_or t
+    (t.max from).max to
+  | _ = t
+
+target_timed : Vec (i64, Change)
+target_timed =
+  moved = ((target_changes ()).into_iter ().map (\p -> (history_time p.0, p.1))).collect () : Vec (i64, Change)
+  mut all = causal (((moved.into_iter ()).chain (history_extra ())).collect () : Vec (i64, Change))
+  all.sort_by_key (\p -> p.0)
+  all
+
 -- The target picture's history, with cursors 1, 2, ….
 pub target : Vec Delta
-target = numbered (target_changes ()) 1
+target = numbered (target_timed ()) 1
 
 test "the target morning: one thing needs you, s2 waits on git push"
   g = apply_all empty (&target ())
@@ -280,6 +356,22 @@ test "the target morning: one thing needs you, s2 waits on git push"
   assert! \-> !g.nodes.contains_key ("perm:s1/1")
   h = target ()
   assert! \-> (h.windows 2).all (\w -> w[0].at <= w[1].at)
+
+-- The target's saved lenses (Target-Lenses.png).
+pub target_saved : Vec crate::query::Saved
+target_saved =
+  [ crate::query::Saved { name = "vgateway work".to_string (), query = "show(X) :- prop(X, repo, id_vgateway).".to_string () }
+  , crate::query::Saved { name = "#402 agent VMs".to_string (), query = "show(X) :- kind(X, \"Issue\").".to_string () }
+  ].to_vec ()
+
+-- A demo scene's saved lenses (none but the target's).
+pub scene_saved : &str -> Vec crate::query::Saved
+scene_saved name =
+  | name == "target" = target_saved ()
+  | _                = Vec::new ()
+
+test "the target's saved lenses parse"
+  assert! \-> (target_saved ()).iter ().all (\l -> (crate::query::parsed (&l.query)).is_ok ())
 
 -- A demo scene by name: its history, its start and its "now".
 pub scene_history : &str -> Vec Delta
@@ -326,7 +418,7 @@ in_part host c =
 -- A host as the fleet shows it: online, and where it lives.
 fleet_host : Change -> Change
 fleet_host c =
-  | &c is NodeUp h && h.id == "host:muninn" = n "host:muninn" Host "muninn" (&[("role", "laptop · over the mesh · 100.64.0.7:7818"), ("state", "online")]) h.since
+  | &c is NodeUp h && h.id == "host:muninn" = n "host:muninn" Host "muninn" (&[("role", "laptop · over the mesh"), ("state", "online")]) h.since
   | &c is NodeUp h && h.id == "host:drakkar" = n "host:drakkar" Host "drakkar" (&[("role", "desktop · 2 slots · here"), ("state", "online")]) h.since
   | _ = c
 
@@ -349,3 +441,30 @@ test "the fleet demo splits the afternoon in two hosts, mimir left out"
   assert! \-> d.nodes.keys ().all (\k -> !m.nodes.contains_key (k.as_str ()))
   assert_eq! \-> crate::model::node_prop (&m.nodes["host:muninn"]) "state" \-> Some ("online".to_string ())
   assert_eq! \-> (fleet_live "muninn").len () + (fleet_live "drakkar").len () \-> live ().len ()
+
+test "the target's history keeps cause before effect: edges after their ends, s2 asks to push after its turn's work"
+  h = target ()
+  assert! \-> (h.iter ()).all (\d -> edge_after_ends (&h) d)
+  ask = (first_at (&h) "perm:s2/2").expect "the push request"
+  assert! \-> ["tool:s2/1", "tool:s2/2", "tool:s2/3", "tool:s2/4", "msg:s2/2", "agent:review"].iter ().all (\id -> (first_at (&h) id).is_some_and (\t -> t < ask))
+  assert! \-> (first_at (&h) "agent:s1").is_some_and (\t -> (first_at (&h) "perm:s1/1").is_some_and (\p -> t < p))
+  timed = apply_all empty (&h)
+  plain = apply_all empty (&(numbered (target_changes ()) 1))
+  assert_eq! \-> timed.nodes \-> plain.nodes
+  assert_eq! \-> timed.edges \-> plain.edges
+
+@cfg test
+first_at : &[Delta] -> &str -> Option i64
+first_at h id = ((h.iter ()).find (\d -> is_node d id)).map (\d -> d.at)
+
+@cfg test
+is_node : &Delta -> &str -> bool
+is_node d id =
+  | (&d.change) is NodeUp x = x.id == id
+  | _ = false
+
+@cfg test
+edge_after_ends : &[Delta] -> &Delta -> bool
+edge_after_ends h d =
+  | (&d.change) is EdgeUp e = [e.from.as_str (), e.to.as_str ()].iter ().all (\id -> (first_at h id).is_none_or (\t -> t <= d.at))
+  | _ = true

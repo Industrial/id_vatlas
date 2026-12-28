@@ -2,7 +2,11 @@
    custom properties generated from src/theme.vlt (`css_vars`), so the canvas
    and the shell share one source. The canvas's origin in the window is
    (--rail-w, --top-h), which src/ui.vlt uses to turn pointer positions into
-   canvas positions. */
+   canvas positions.
+   Boxes are border-box; where the target's markup has a div or span (not a
+   button) its CSS box is content-box, so those sizes here include the
+   border (.search 34 high, .zoom 32, .hh 45), or the box is content-box
+   (.drawer, .hist, .lane, .ev, .tip). */
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); }
 body { color: var(--fg); font-family: "Atlas Sans", Inter, sans-serif; font-size: 13px; }
@@ -11,76 +15,91 @@ body { color: var(--fg); font-family: "Atlas Sans", Inter, sans-serif; font-size
 b { font-weight: 600; }
 
 /* Top bar */
-.top { height: var(--top-h); flex: 0 0 var(--top-h); display: flex; align-items: center; gap: 10px; padding: 0 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
-.logo { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; margin-right: 6px; }
+/* The extra 1 px at the top keeps the centred boxes and text on whole pixels (the target's browser snaps them; Blitz does not). */
+.top { height: var(--top-h); flex: 0 0 var(--top-h); display: flex; align-items: center; gap: 10px; padding: 1px 14px 0; background: var(--panel); border-bottom: 1px solid var(--line); }
+.logo { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; letter-spacing: -0.01em; margin-right: 6px; }
 .logo .mark { width: 22px; height: 22px; border-radius: 6px; background: var(--accentbg); display: flex; align-items: center; justify-content: center; }
 .btn { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--raised); color: var(--fg); font-size: 12.5px; flex: none; }
 .btn.icon { width: 30px; padding: 0; justify-content: center; }
-.btn.on { background: var(--accentbg); color: var(--accent); }
-.btn.off { opacity: 0.4; }
-.btn.small { height: 26px; font-size: 12px; color: var(--mute); align-self: flex-start; margin: 4px 8px 0; }
+.btn.on { background: var(--accentbg); color: var(--accent); border-color: var(--accentline); }
+/* Back/Forward with nowhere to go look the same (the target has no disabled look). */
+.btn.off { }
+.btn.small { height: 26px; font-size: 12px; color: var(--mute); align-self: flex-start; margin: 6px 0 0; }
 .btn.pri { background: var(--amber); border-color: var(--amber); color: var(--amberink); font-weight: 700; }
 .btn.live { color: var(--green); }
-.crumbs { display: flex; align-items: center; gap: 6px; color: var(--mute); font-size: 13px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.crumbs { display: flex; align-items: center; gap: 5.75px; color: var(--mute); font-size: 13px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .crumbs b { color: var(--fg); font-weight: 600; }
 .crumbs .sep { color: var(--faint); }
-.crumb { display: flex; align-items: center; gap: 6px; }
-.search { display: flex; align-items: center; gap: 8px; width: 360px; flex: 0 0 360px; height: 32px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); padding: 0 10px; color: var(--faint); white-space: nowrap; overflow: hidden; }
+.crumb { display: flex; align-items: center; gap: 5.75px; flex: none; white-space: nowrap; }
+.crumbs > * { flex: none; white-space: nowrap; }
+.search { display: flex; align-items: center; gap: 8px; width: 382px; flex: none; height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); padding: 0 10px; color: var(--faint); white-space: nowrap; overflow: hidden; }
 .kbd { font-family: "Atlas Mono"; font-size: 11px; border: 1px solid var(--line2); border-radius: 4px; padding: 1px 5px; color: var(--mute); }
 .pill { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 14px; font-size: 12px; font-weight: 600; flex: none; }
 .pill.attn { background: var(--amberbg); color: var(--amber); }
-.zoom { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; height: 30px; flex: none; }
+.zoom { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; height: 32px; flex: none; }
 .zoom .zb { width: 30px; height: 28px; background: var(--raised); display: flex; align-items: center; justify-content: center; }
-.zoom .pct { padding: 0 8px; font-size: 12px; color: var(--fg); }
+/* Blitz has no tabular-nums: the width Inter's tabular digits add, as padding. */
+.zoom .pct { padding: 0 10px 0 8px; font-size: 12px; color: var(--fg); }
 
 /* Rail, canvas */
 .main { flex: 1; display: flex; flex-direction: row; min-height: 0; position: relative; }
 .rail { width: var(--rail-w); flex: 0 0 var(--rail-w); background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; padding: 10px 0; gap: 4px; }
 .rb { position: relative; width: 38px; height: 38px; border-radius: 9px; display: flex; align-items: center; justify-content: center; }
 .rb.on { background: var(--accentbg); }
-.rb .b { position: absolute; top: 3px; right: 3px; min-width: 15px; height: 15px; border-radius: 8px; background: var(--amber); color: var(--amberink); font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center; padding: 0 4px; }
+.rb .b { box-sizing: content-box; position: absolute; top: 3px; right: 3px; min-width: 15px; height: 15px; border-radius: 8px; background: var(--amber); color: var(--amberink); font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
 .rsep { width: 22px; height: 1px; background: var(--line); margin: 6px 0; }
 .canvas { flex: 1; min-width: 0; display: flex; background: var(--bg); position: relative; overflow: hidden; }
 .canvas canvas { flex: 1; width: 100%; height: 100%; display: block; }
 
 /* The composer over the open card, its suggestions */
-.composer { position: absolute; box-sizing: border-box; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line2); background: var(--bg); color: var(--fg); }
+.composer { position: absolute; box-sizing: border-box; overflow: hidden; white-space: nowrap; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line2); background: var(--bg); color: var(--fg); }
 .suggest { position: absolute; background: var(--panel); border: 1px solid var(--line2); border-radius: 7px; }
 .suggest .s { height: 24px; line-height: 24px; padding: 0 10px; font-size: 12px; font-family: "Atlas Mono"; color: var(--mute); }
 .suggest .s:hover { background: var(--raised); }
 
 /* Lens drawer */
-.drawer { position: absolute; left: 0; top: 0; bottom: 0; width: var(--drawer-w); z-index: 5; background: var(--panel); border-right: 1px solid var(--line); padding: 14px 12px; display: flex; flex-direction: column; gap: 2px; overflow: hidden; box-shadow: 16px 0 40px rgba(0,0,0,0.45); }
-.dhead { display: flex; align-items: center; gap: 6px; padding: 0 0 8px 8px; font-weight: 600; }
-.dhead span:first-child { flex: 1; }
-.h { font-size: 10.5px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--faint); font-weight: 600; padding: 12px 8px 6px; }
-.lens { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border-radius: 7px; color: var(--mute); flex: none; }
+.drawer { box-sizing: content-box; position: absolute; left: 0; top: 0; bottom: 0; width: var(--drawer-w); z-index: 5; background: var(--panel); border-right: 1px solid var(--line); padding: 16px 12px; display: flex; flex-direction: column; gap: 18px; overflow: hidden; box-shadow: 16px 0 40px rgba(0,0,0,0.45); }
+.dhead { display: flex; align-items: center; gap: 8px; padding: 0 4px 0 8px; font-weight: 600; flex: none; }
+.dbtns { display: flex; gap: 4px; }
+.dhead .grow { padding-top: 2px; }
+.sec { display: flex; flex-direction: column; flex: none; }
+.h { display: flex; align-items: center; font-size: 10.5px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--faint); font-weight: 600; padding: 1px 8px 5px; }
+.h { position: relative; }
+/* Laid out always (out of the flow, so the heading keeps its height) and shown on hover: Blitz does not click a box that was display: none when the pointer came. */
+.h .add { position: absolute; right: 4px; top: -2px; display: flex; visibility: hidden; width: 16px; height: 16px; border-radius: 4px; align-items: center; justify-content: center; }
+.sec:hover .add { visibility: visible; }
+.sec .prompt { margin-top: 4px; }
+/* Rows are padded 2 px at the top: Blitz sets a line of text 1 px higher than the target's browser. */
+.lens { display: flex; align-items: center; gap: 10px; height: 32px; padding: 2px 8px 0; border-radius: 7px; color: var(--mute); flex: none; }
 .lens.on { background: var(--accentbg); color: var(--fg); }
 .lens .n, .kind .n { font-size: 11.5px; color: var(--faint); }
 .lens .badge { background: var(--amber); color: var(--amberink); font-size: 11px; font-weight: 700; border-radius: 9px; padding: 1px 7px; }
-.kind { display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 8px; color: var(--mute); font-size: 12.5px; flex: none; }
+.kind { display: flex; align-items: center; gap: 10px; height: 26px; padding: 2px 8px 0; color: var(--mute); font-size: 12.5px; flex: none; }
 .prompt { width: 100%; font-size: 12px; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
 
 /* History drawer */
-.hist { position: absolute; left: 0; right: 0; bottom: 0; height: var(--history-h); z-index: 5; background: var(--panel); border-top: 1px solid var(--line2); display: flex; flex-direction: column; box-shadow: 0 -16px 40px rgba(0,0,0,0.45); }
-.hh { display: flex; align-items: center; gap: 10px; height: 44px; flex: 0 0 44px; padding: 0 14px; border-bottom: 1px solid var(--line); }
+.hist { box-sizing: content-box; position: absolute; left: 0; right: 0; bottom: 0; height: var(--history-h); z-index: 5; background: var(--panel); border-top: 1px solid var(--line2); display: flex; flex-direction: column; box-shadow: 0 -16px 40px rgba(0,0,0,0.45); }
+.hh { display: flex; align-items: center; gap: 10px; height: 45px; flex: 0 0 45px; padding: 0 14px; border-bottom: 1px solid var(--line); }
 .seg { display: flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
 .sb { height: 26px; line-height: 26px; padding: 0 10px; background: var(--raised); color: var(--mute); font-size: 12px; }
 .sb.on { background: var(--accentbg); color: var(--accent); font-weight: 600; }
 .hint { color: var(--faint); font-size: 12px; }
 .lanes { position: relative; flex: 1; padding: 10px 14px 0 120px; }
-.lane { position: relative; height: 30px; border-bottom: 1px solid var(--line); }
+.lane { box-sizing: content-box; position: relative; height: 30px; border-bottom: 1px solid var(--line); }
 .lane .ln { position: absolute; left: -106px; top: 7px; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--mute); }
-.ev { position: absolute; top: 7px; width: 16px; height: 16px; border-radius: 5px; display: flex; align-items: center; justify-content: center; background: var(--raised); border: 1px solid var(--line2); }
+.ev { box-sizing: content-box; position: absolute; top: 7px; width: 16px; height: 16px; border-radius: 5px; display: flex; align-items: center; justify-content: center; background: var(--raised); border: 1px solid var(--line2); }
 .ev.asks { border-color: var(--amberline); }
-.span { position: absolute; top: 13px; height: 4px; border-radius: 2px; background: var(--green); opacity: 0.55; }
+.ev.err { border-color: var(--red); }
+.errtext { position: absolute; left: 0; right: 0; top: 7px; padding-left: 28px; color: var(--red); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+/* Green at .55 over the panel, mixed here: Blitz ignores opacity. */
+.span { position: absolute; top: 13px; height: 4px; border-radius: 2px; background: var(--runbar); }
 .head { position: absolute; top: 4px; bottom: 0; width: 2px; background: var(--accent); }
-.tip { position: absolute; top: 28px; white-space: nowrap; background: var(--raised); border: 1px solid var(--line2); border-radius: 7px; padding: 4px 8px; font-size: 11.5px; }
+.tip { box-sizing: content-box; position: absolute; top: 28px; white-space: nowrap; background: var(--raised); border: 1px solid var(--line2); border-radius: 7px; padding: 4px 8px; font-size: 11.5px; }
 .axis { display: flex; justify-content: space-between; padding: 6px 14px 8px 120px; font-family: "Atlas Mono"; font-size: 11px; color: var(--faint); }
 
 /* Status bar */
-.status { height: var(--status-h); flex: 0 0 var(--status-h); display: flex; align-items: center; gap: 16px; padding: 0 14px; border-top: 1px solid var(--line); background: var(--panel); font-size: 11.5px; color: var(--mute); }
-.host { display: flex; align-items: center; gap: 5px; margin-right: 6px; }
+.status { height: var(--status-h); flex: 0 0 var(--status-h); display: flex; align-items: center; gap: 15.25px; padding: 1px 14px 0; border-top: 1px solid var(--line); background: var(--panel); font-size: 11.5px; color: var(--mute); }
+.host { display: flex; align-items: center; gap: 5px; }
 .host.off { color: var(--faint); }
 .host.wait { color: var(--amber); }
 .host.past { color: var(--amber); font-weight: 600; }
@@ -96,7 +115,7 @@ b { font-weight: 600; }
 .k { color: var(--faint); width: 80px; flex: 0 0 80px; }
 .v { color: var(--fg); flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
 .btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
-.marked { position: absolute; left: 14px; top: 14px; z-index: 4; background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; padding: 0 12px 12px; }
+.marked { position: absolute; left: 14px; top: 14px; z-index: 4; background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; padding: 10px 12px 12px; }
 .empty-card { position: absolute; left: 50%; top: 40%; width: 360px; margin-left: -180px; z-index: 3; background: var(--raised); border: 1px solid var(--line2); border-radius: 11px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
 .sub { color: var(--mute); font-size: 12px; }
 
@@ -109,4 +128,5 @@ b { font-weight: 600; }
 .palette .count { color: var(--faint); font-size: 11px; padding: 2px 8px; }
 .empty { color: var(--mute); font-size: 12.5px; }
 .spacer { flex: 1; }
+.mono { font-family: "Atlas Mono"; }
 .grow { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }

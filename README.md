@@ -11,7 +11,11 @@ rewind it, and lets you answer what is waiting for you.
 - **Top bar**: ◀ ▶ (Alt+← →) walk back and forward through where you were;
   the breadcrumbs (lens › host › slot › session) fly up; the search box (⌘K /
   Ctrl+K) jumps to any node or message by its words; *N needs you* flies to
-  the oldest thing waiting on you; zoom `−` `+` and *Fit*; *History* (`H`).
+  the oldest request waiting on you and opens it; zoom `−` `+` and *Fit*;
+  *History* (`H`). The keys work with nothing focused (a click on the graph
+  is enough); in the composer they are text. Esc closes the topmost thing
+  first: the palette, a drawer, then it interrupts a running turn, then it
+  closes the open card.
 - **Rail** (left, 56 px): one outline icon per lens, the *Waiting on me*
   count on its icon. `[` (or the top icon) opens the lens drawer over the
   graph, never moving it: *Everything* (no filter, the default), *Waiting on
@@ -28,8 +32,17 @@ rewind it, and lets you answer what is waiting for you.
   (pills), *glance* (cards), *open* (the chat in place) and *deep* (tool
   output and diffs). An open session answers right there: Fork and Stop in
   its header, *Allow once* / *Always for …* / *Deny with a reason* on a
-  request, the composer under its thread. There is no inspector column: a
-  selected thing's details are a popover by it.
+  request, the composer under its thread (a draft per session), and a
+  folded *Details* row at the end of the thread with the rest of its
+  properties. Fork, retry and edit show beside a prompt while the pointer is
+  over it. There is no inspector column: a selected thing's details are a
+  popover by it.
+- **Needs you**: only a pending permission or a question counts. A session
+  that finished its turn and waits for your next prompt says *waiting*, but
+  is not counted.
+- **Motion**: drawers slide in 160 ms, the camera flies 220 ms to what you
+  open, go back to or fit, and the minimap's dot pulses once on a new
+  event. A screenshot has no motion: it shows where everything ends.
 - **Saved lenses**: Datalog over the graph's facts (`kind(N, K)`,
   `prop(N, P, V)`, `edge(A, P, B)`); a lens shows its `show(X)`. One per line
   of `$XDG_CONFIG_HOME/atlas/lenses` (or `~/.config/atlas/lenses`), or typed
@@ -43,8 +56,9 @@ rewind it, and lets you answer what is waiting for you.
   github over 1 h, 6 h, today or 7 d: when sessions ran, and what happened
   (a session, a branch, a PR, checks, a request for you). Click to see the
   graph as it was then; nothing moves, *Back to live* returns.
-- **Status bar**: live or *as of*, the hosts and which are offline, the
-  hints; an error shows there in red.
+- **Status bar**: live or *as of*, the hosts and which are offline or
+  reconnecting (both drawn the target's offline way), the hints; an error
+  replaces the hints in red for 6 s, then goes to History's log.
 
 No webview and no JavaScript: the shell is [Dioxus
 Native](https://github.com/DioxusLabs/blitz) (Blitz), and the canvas is our
@@ -55,14 +69,48 @@ paint hook puts the canvas. Written in
 
 ## Screenshots
 
-Rendered headlessly by `atlas --screenshot`, from the real program. The 0.7
-shell, on the demo morning (`--demo target`), against the target pictures in
-[`docs/mockups/target/`](docs/mockups/target/):
+Rendered headlessly by `atlas --screenshot`, from the real program. Since 0.9
+Atlas is 1:1 with the target design: the three boards of the demo morning
+(`atlas --screenshot --demo target --size 1440x900 [--drawer lenses|history]`)
+are compared pixel by pixel with the pictures in
+[`docs/mockups/target/`](docs/mockups/target/). In each pair the target is on
+the left and Atlas on the right; the heat map marks what still differs.
+
+| board | pixels that differ (ΔE00 > 5) | mean ΔE00 | SSIM |
+|---|---|---|---|
+| main (`Target.png`) | 0.31 % | 0.67 | 0.9640 |
+| lenses (`Target-Lenses.png`) | 0.27 % | 0.56 | 0.9709 |
+| history (`Target-History.png`) | 0.43 % | 0.67 | 0.9658 |
+
+What is left is either on purpose or out of reach, and each item is listed in
+[`docs/design/target-remaining.md`](docs/design/target-remaining.md): the
+folded *Details* row (the spec asks for it, the picture predates it), History
+rewound to the request's real time (so the status bar says *As of*), counts
+computed from the demo graph where the picture's are illustrative, the
+minimap's true viewport, Blitz's missing tabular digits, and 1 px glyph
+anti-aliasing.
+
+![Target (left) and Atlas 0.9 (right): the main board](docs/screenshots/vs-target-main.png)
+
+<details>
+<summary>The heat maps, and the lens and History boards</summary>
+
+![Where the main board still differs from the target](docs/screenshots/vs-target-main-heat.png)
+
+![Target (left) and Atlas 0.9 (right): the lens drawer](docs/screenshots/vs-target-lenses.png)
+
+![Where the lens board still differs from the target](docs/screenshots/vs-target-lenses-heat.png)
+
+![Target (left) and Atlas 0.9 (right): History, rewound to the push request](docs/screenshots/vs-target-history.png)
+
+![Where the History board still differs from the target](docs/screenshots/vs-target-history-heat.png)
+
+</details>
 
 | | |
 |---|---|
-| ![The lens drawer over the graph: lenses with counts, saved lenses, kinds](docs/screenshots/target-lenses.png) | ![The History drawer: a lane per host and github, the request for you at 13:04](docs/screenshots/target-history.png) |
-| `[`: the lens drawer, over the graph (0.7) | `H`: History, a lane per host (0.7) |
+| ![The lens drawer over the graph: lenses with counts, saved lenses, kinds](docs/screenshots/target-lenses.png) | ![The History drawer: a lane per host and github, rewound to the request for you](docs/screenshots/target-history.png) |
+| `[`: the lens drawer, over the graph (0.9) | `H`: History, a lane per host, rewound to the push request (0.9) |
 | ![Waiting on me: the session that needs you and its PR](docs/screenshots/target-waiting.png) | ![Deep distance: the session's diffs and test output](docs/screenshots/target-deep.png) |
 | *Waiting on me* (0.7) | *deep* (200%): diffs and tool output (0.7) |
 | ![Hosts distance: session pills in their slots](docs/screenshots/target-hosts.png) | ![Fleet distance: a session is its state icon](docs/screenshots/target-fleet.png) |
@@ -117,8 +165,8 @@ screenshots: the sources are in [`docs/mockups/`](docs/mockups/) (`.dc.html`).
 | M3 | The chat in the node: thread, tool rows, diffs, inline permissions, composer with `/` and `@`, interrupt, queue, streaming (done, see Screenshots and [decision 0001](docs/decisions/0001-chat-rendering.md)) | id_vatlas 0.4, id_vpilot 0.5 |
 | M4 | Getting around: back and forward, breadcrumbs, ⌘K, saved lenses, selection sets, minimap, notifications (done, see Screenshots) | id_vatlas 0.5 |
 | M5 | Branching conversations: fork, edit and retry as graph branches (done, see Screenshots) | id_vatlas 0.6, id_vpilot 0.7 |
-| M6 | The whole fleet over the mesh: one Atlas sees and steers every host | fleet epic |
-| M7 | The target UI ([spec](docs/design/target-ui.md), [pictures](docs/mockups/target/)): a 56 px icon rail with the lens drawer, History as a drawer, no inspector, an outline icon for every kind, state and action, Inter and JetBrains Mono (done, see Screenshots) | id_vatlas 0.7 |
+| M6 | The whole fleet over the mesh: one Atlas sees and steers every host (done, see [The fleet over the mesh](#the-fleet-over-the-mesh)) | id_vatlas 0.8 |
+| M7 | The target UI ([spec](docs/design/target-ui.md), [pictures](docs/mockups/target/)): a 56 px icon rail with the lens drawer, History as a drawer, no inspector, an outline icon for every kind, state and action, Inter and JetBrains Mono (done, see Screenshots); 1:1 with the pictures, with motion, keys and needs-you as designed (done) | id_vatlas 0.7, 0.9 |
 
 ## Backends
 
