@@ -135,9 +135,15 @@ rgap_y = 20.0
 pub empty_h : f64
 empty_h = 76.0
 
--- What lives outside every host (a PR, an issue): a small card.
+-- What lives outside every host (a PR, an issue): a small card, as wide
+-- as a narrow region holds.
 out_w : f64
-out_w = 304.0
+out_w = wide_w
+
+-- A card on its own in a narrow region (a PR elsewhere, a session in a
+-- slot that is no microVM): the region's width inside its padding.
+wide_w : f64
+wide_w = region_min_w - 2.0 * rpad
 
 out_h : f64
 out_h = 70.0
@@ -149,7 +155,7 @@ indent = 40.0
 
 -- A region with nothing in it (an offline host) is still this big.
 region_min_w : f64
-region_min_w = 336.0
+region_min_w = 350.0
 
 region_min_h : f64
 region_min_h = 150.0
@@ -321,6 +327,15 @@ offline n = crate::model::state_of n == "offline"
 pub not_reached : &Node -> bool
 not_reached n = offline n || crate::model::state_of n == "reconnecting"
 
+-- A slot that is no microVM (vpilot names no VM for it): a place on its
+-- host, not a box. Its card sits in the region without an outline or a
+-- label; empty, it is only the "+ Start a session" button.
+pub plain_slot : &Node -> bool
+plain_slot n = n.kind == Kind::Slot && (node_prop n "vm").is_none ()
+
+is_plain : &Graph -> &String -> bool
+is_plain g grp = (g.nodes.get (grp.as_str ())).is_some_and (\n -> plain_slot n)
+
 -- A card's container id among what is laid out (elsewhere's own group when
 -- it has no host there).
 group_for : &Graph -> &Index -> &BTreeSet String -> &str -> String
@@ -398,8 +413,12 @@ acc_region acc g ix r slots slot_host card_group chip_place opened =
   blocks = ((((((firsts.into_iter ()).chain slots_rest).chain chips_b).chain group_rest).chain subs_b).chain loose_b).collect () : Vec Column
   packed = packed_blocks (&blocks)
   -- An unreachable host keeps what it last showed, below the lines of why.
+  -- Without a slot label on a border to clear, the content starts higher.
+  bare = !groups.is_empty () && groups.iter ().all (\grp -> is_plain g grp)
   top =
     | (g.nodes.get (r.as_str ())).is_some_and (\n -> not_reached n) = rhead + why_h
+    | bare = rhead - 4.0
+    | *r == elsewhere () = rhead - 2.0
     | _ = rhead
   boxes = moved (&packed.2) rpad top
   w =
@@ -504,10 +523,12 @@ packed_blocks blocks =
   (placed.0 - col_gap, placed.1, placed.2)
 
 -- A block into the last column while it fits under `tall`, else a new one.
+-- An empty slot (only the button that starts a session) never starts a
+-- column of its own: it goes under the last one.
 with_block : Vec (Vec Column) -> &Column -> f64 -> Vec (Vec Column)
 with_block cs b tall =
   used = (cs.last ().map (\c -> (c.iter ().map (\x -> x.1 + row_gap)).fold zero (\a v -> a + v))).unwrap_or 0.0
-  fits = cs.last ().is_some () && used + b.1 <= tall + 0.5
+  fits = cs.last ().is_some () && (used + b.1 <= tall + 0.5 || empty_slot b)
   mut out = cs
   | fits =
     last = out.len () - 1
@@ -515,6 +536,10 @@ with_block cs b tall =
   | _ =
     out.push ([b.clone ()].to_vec ())
   out
+
+-- A block that is a slot with nothing in it.
+empty_slot : &Column -> bool
+empty_slot b = b.2.len () == 1 && b.2[0].1.role == Container && !b.2[0].0.starts_with "group:"
 
 -- A column at x = acc.0, its blocks spread over `tall`: (next x, height,
 -- boxes so far).
@@ -560,18 +585,23 @@ with_column cs g ix grp card_group chip_place opened left y r =
   members = ((everyone.iter ().filter (\c -> !branches.contains (c))).cloned ()).collect () : Vec String
   tops = ((members.iter ().filter (\c -> !is_sub_in g ix c (&members))).cloned ()).collect () : Vec String
   ordered = (tops.iter ().flat_map (\t -> with_subs g ix t (&members))).collect () : Vec String
-  sized = ((ordered.iter ()).map (\c -> (c.clone (), size_of g ix c opened (is_sub_in g ix c (&members))))).collect () : Vec (String, (f64, f64))
-  inner = (sized.iter ().map (\s -> s.1.0)).fold card_w (\a b -> a.max b)
-  column = sized.iter ().fold (Vec::new ()) (\acc s -> with_card acc s x (y + head) grp)
+  -- A plain slot has no outline: no padding, no room for a label, and a
+  -- card as wide as the region holds.
+  plain = is_plain g grp
+  p = either plain 0.0 pad
+  hd = either plain 0.0 head
+  sized = ((ordered.iter ()).map (\c -> (c.clone (), widened_card (size_of g ix c opened (is_sub_in g ix c (&members))) plain))).collect () : Vec (String, (f64, f64))
+  inner = (sized.iter ().map (\s -> s.1.0)).fold (either plain wide_w card_w) (\a b -> a.max b)
+  column = sized.iter ().fold (Vec::new ()) (\acc s -> with_card acc s (x + p - pad) (y + hd) grp)
   -- Heights first; the branches' x once the chips' column is known.
-  placed = branches.iter ().fold (Vec::new ()) (\acc c -> with_branch acc g ix (&column) c (size_of g ix c opened false) 0.0 (y + head) grp)
+  placed = branches.iter ().fold (Vec::new ()) (\acc c -> with_branch acc g ix (&column) c (size_of g ix c opened false) 0.0 (y + hd) grp)
   side_w = (placed.iter ().map (\b -> b.1.w + 16.0)).fold zero (\a b -> a.max b)
   laid = (column.iter ().chain (placed.iter ())).cloned ().collect () : Vec (String, Body)
   -- The chips of these sessions, in a column right of the cards, each at its
   -- session's height: their edges never cross another card.
   mine = ((chip_place.iter ().filter (\p -> p.1.0 == *r && p.1.1.as_ref ().is_some_and (\c -> members.contains (c)))).map (\p -> (p.0.clone (), p.1.1.clone ()))).collect () : Vec (String, Option String)
-  chip_x = x + pad + inner + 16.0
-  chips = mine.iter ().fold (Vec::new ()) (\cs p -> with_chip cs g (&laid) p chip_x chip_w chip_h (y + head) grp)
+  chip_x = x + p + inner + 16.0
+  chips = mine.iter ().fold (Vec::new ()) (\cs q -> with_chip cs g (&laid) q chip_x chip_w chip_h (y + hd) grp)
   -- Branches right of the chips: no chip's edge crosses a branch.
   bx = chip_x + either (chips.is_empty ()) 0.0 (chip_w + 16.0)
   side = (placed.iter ().map (\b -> (b.0.clone (), Body {
@@ -579,12 +609,12 @@ with_column cs g ix grp card_group chip_place opened left y r =
     ...b.1.clone ()
   }))).collect () : Vec (String, Body)
   cards = (column.into_iter ().chain side).collect () : Vec (String, Body)
-  w = inner + 2.0 * pad + side_w + either (chips.is_empty ()) 0.0 (chip_w + 16.0)
+  w = inner + 2.0 * p + side_w + either (chips.is_empty ()) 0.0 (chip_w + 16.0)
   bottom = ((cards.iter ()).chain (chips.iter ())).map (\c -> c.1.y + c.1.h - y)
-  body_h =
-    | cards.is_empty () = empty_h - head
-    | _                 = bottom.fold zero (\a b -> a.max b) - head + gap
-  h = head + body_h
+  h =
+    | cards.is_empty () = empty_h
+    | plain             = bottom.fold zero (\a b -> a.max b)
+    | _                 = bottom.fold zero (\a b -> a.max b) + gap
   label = container_label g grp
   cont = Body {
     x,
@@ -641,6 +671,12 @@ size_of g ix c opened sub =
   _sub = sub
   | opened.contains (c) = (open_w, open_h)
   | _                   = (card_w, h)
+
+-- A closed card in a plain slot is as wide as the region holds.
+widened_card : (f64, f64) -> bool -> (f64, f64)
+widened_card size plain =
+  | plain && size.0 == card_w = (wide_w, size.1)
+  | _                         = size
 
 -- Whether a block holds an open card.
 holds_open : &(String, Column) -> &BTreeSet String -> bool
@@ -1007,6 +1043,27 @@ test "an offline host keeps what it showed, below why it is not reachable"
   off = laid_out (&g) (&v) (&BTreeSet::new ())
   dy = off.bodies["agent:s2"].y - off.bodies["host:drakkar"].y - (t.1.bodies["agent:s2"].y - t.1.bodies["host:drakkar"].y)
   assert! \-> (dy - why_h).abs () < 0.01
+
+test "a slot that is no microVM is no box: its card fills a narrow region, below the header"
+  g = apply_all empty (&crate::demo::scene_history "target")
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  host = &l.bodies["host:muninn"]
+  card = &l.bodies["agent:stig"]
+  slot = &l.bodies["slot:muninn/agent-1"]
+  free = &l.bodies["slot:muninn/agent-2"]
+  assert! \-> plain_slot (&g.nodes["slot:muninn/agent-1"])
+  assert! \-> !plain_slot (&g.nodes["slot:drakkar/agent-2"])
+  -- The target picture: region 350 wide, the card at (16, 44) and 318 wide,
+  -- the slot exactly the card, the free slot a button below it.
+  assert_eq! \-> host.w \-> 350.0
+  assert_eq! \-> (card.x - host.x, card.y - host.y, card.w) \-> (16.0, 44.0, 318.0)
+  assert_eq! \-> (slot.x, slot.y, slot.w, slot.h) \-> (card.x, card.y, card.w, card.h)
+  assert_eq! \-> (free.w, free.h) \-> (318.0, empty_h)
+  assert! \-> free.y >= card.y + card.h + row_gap - 0.01
+  assert! \-> host.y + host.h - (free.y + free.h) <= rpad + 0.01
+  -- What lives elsewhere is as wide.
+  assert_eq! \-> l.bodies["pr:2"].w \-> 318.0
 
 test "a reconnecting host keeps what it showed, below why, as an offline one does"
   t = demo_laid ()
