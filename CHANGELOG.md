@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.0
+
+### Features
+
+- feat: vatlas --test-driver: JSON commands on stdin, a test clock, stable ids (#59) (d11785e)
+
+### Fixes and other changes
+
+- chore(deps): bump id_vpilot to v0.9.0 (#61) (c65768a)
+- test(spec): the interaction model and its source lint (#57) (a3a6399)
+- ci: line coverage, gated at today's baseline (81%) (#56) (f6b0d54)
+
 ## 0.10.0
 
 ### Breaking: the program is `vatlas`
