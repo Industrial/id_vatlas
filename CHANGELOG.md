@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.2
+
+The follow-ups from 0.9.0's live test (#39). They missed 0.9.1, which
+carried only the vpilot 0.8.1 bump. They were checked in a real window and
+against throwaway vpilot 0.8.1 daemons. The three boards still differ from
+the target by 0.31 %, 0.27 % and 0.43 %.
+
+- **Forks keep their past**: an opened fork shows its parent's turns up to
+  the fork point (vpilot's `forked_from` turn) under *Inherited from …*,
+  then *forked here* and its own turns. A fork of a fork follows up.
+- **Interrupted turns keep their reply**: what was being written when Esc
+  came stays as the turn's reply, marked *interrupted*. Text being written
+  is drawn as markdown, not raw.
+- **The composer scrolls**: a long draft moves left so its end and a caret
+  stay in view (Blitz 0.2's input neither wraps nor scrolls).
+- **Always for …** uses the rule vpilot 0.8.1 says the prompt offers
+  (`always_rule`, e.g. `cargo test *`). Atlas's own guess stays the fallback.
+- **Small labels**: a collapsed card says its state from 75 % up, the same
+  as a local card. An edge label beside a collapsed card is left out when
+  a chip sits too close for it. The status bar's *As of* is in the local
+  zone, the same as History.
+- Stop and a marked Stop were re-run over the mesh and work. The four 0.7
+  README screenshots (waiting, deep, hosts, fleet) are re-rendered.
+
 ## 0.9.1
 
 ### Fixes and other changes
