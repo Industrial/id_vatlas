@@ -265,7 +265,9 @@ text_mark scene f text x y size c weight align at =
   -- The mono face's line box is not the browser's: its glyphs sit 0.14 em
   -- lower in the target (a code run beside Inter, a tool row's argument).
   drop = either_f (weight == crate::scene::mono ()) (0.14 * size) 0.0
-  origin = at * (Affine::translate ((ox, y - h / 2.0 + drop)))
+  -- A browser puts a line's glyphs on a whole-pixel baseline, rounding down
+  -- the half of the leading above them: the top goes to the next pixel.
+  origin = at * (Affine::translate ((ox, (y - h / 2.0 + drop).ceil ())))
   brush = colour c
   (l.lines ()).for_each (\line -> (line.items ()).for_each (\item -> glyphs_of scene (&item) origin brush))
   ()

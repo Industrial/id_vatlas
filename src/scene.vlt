@@ -209,7 +209,7 @@ minimap_marks out g l c =
     vw = (v1.0.min (f.0 + f.2 - 4.0)) - v0.0
     vh = (v1.1.min (f.1 + f.3 - 4.0)) - v0.1
     | vw > 0.0 && vh > 0.0 =
-      out.push (Rect v0.0 v0.1 vw vh 3.0 0x00000000 (accent ()) 1.5 false)
+      out.push (Rect v0.0 v0.1 vw vh 3.0 0x00000000 (accent ()) 1.0 false)
     ((l.bodies.iter ()).filter (\kv -> kv.1.role == Role::Card && (g.nodes.get (kv.0.as_str ())).is_some_and (\n -> needs_me n))).for_each (\kv -> mini_dot out (at (kv.1.x + 18.0 / f.6) (kv.1.y + 18.0 / f.6)))
     out.push (Hot f.0 f.1 f.2 f.3 ("minimap".to_string ()))
   ()
@@ -717,11 +717,13 @@ open_marks out g n content s c st now deep chat =
   ring =
     | st == "waiting" = amber ()
     | _               = accent ()
-  -- The drawn box: as the target's CSS, the 1.5 px ring is outside the size.
-  o = (s.0, s.1, s.2 + 3.0 * z, s.3 + 3.0 * z)
+  -- The drawn box: as the target's CSS, the 1.5 px ring is outside the size,
+  -- and a browser draws a border in whole pixels (1.5 is 1).
+  bw = (1.5 * z).floor ().max 1.0
+  o = (s.0, s.1, s.2 + 2.0 * bw, s.3 + 2.0 * bw)
   out.push (Shadow o.0 (o.1 + 24.0 * z) o.2 o.3 (14.0 * z) (24.0 * z) 0x00000059)
   out.push (Rect (o.0 - 4.0 * z) (o.1 - 4.0 * z) (o.2 + 8.0 * z) (o.3 + 8.0 * z) (18.0 * z) 0x00000000 (alpha ring 0x1f) (4.0 * z) false)
-  out.push (Rect o.0 o.1 o.2 o.3 (14.0 * z) (panel ()) ring (1.5 * z) false)
+  out.push (Rect o.0 o.1 o.2 o.3 (14.0 * z) (panel ()) ring bw false)
   x = s.0 + 17.5 * z
   w = s.2 - 32.0 * z
   right = x + w
@@ -1319,7 +1321,7 @@ permission out m x y w z =
   icon_at out Icon::Perm (x + 12.0 * z) (qy - 7.0 * z) (14.0 * z) (amber ())
   out.push (Text (x + 33.0 * z) qy (13.0 * z) (amber ()) "{tool} wants to run" 600 Align::Start)
   cy = qy + 9.0 * z + 8.0 * z
-  (cmd_lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 12.0 * z) (cy + (8.5 + 17.0 * (p.0 as f64)) * z) (12.0 * z) (fg ()) p.1.clone () mono Align::Start))
+  (cmd_lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 12.0 * z) (cy + (6.5 + 17.0 * (p.0 as f64)) * z) (12.0 * z) (fg ()) p.1.clone () mono Align::Start))
   by = cy + ch + 8.0 * z
   rule = always_rule (&what)
   x1 = hot_button out (x + 12.0 * z) by z "Allow once" true (&"allow:{m.id}")
