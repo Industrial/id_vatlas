@@ -32,18 +32,23 @@
 --                            name: a click with modifiers, `touchpad`,
 --                            `pinch`, `cut` (the subscription ends or fails)
 --   act (Cli ARGS)           `vatlas ARGS`, or with ARGS[0] = "vpilot" `vpilot
---                            --socket … ARGS[1..]` on the fixture's daemon; it
---                            fails when the program does. ARGS starting with
---                            "!" is a refusal: it must fail. `vpilot start`
---                            binds $S to the new session's id
+--                            --socket … ARGS[1..]` on the fixture's daemon, or
+--                            with ARGS[0] = "sh" bash ARGS[1..] (a script, in
+--                            the scratch root); it fails when the program
+--                            does. ARGS starting with "!" is a refusal: it
+--                            must fail. `vpilot start` binds $S to the new
+--                            session's id. vatlas's and sh's answer is their
+--                            stdout, then their stderr
 --   query Dump               the document: every node, the canvas's things too
 --   query Output             the last CLI act's output and exit code
 --   query (Run ARGS)         a CLI run now, as for `act (Cli …)`, its answer
 --   query (Graph WHAT)       `vpilot graph WHAT` on the fixture's daemon
 --   advance MS, snapshot P   the test clock; the pixels
 --
--- In selectors and arguments $S (the fixture's session id), $ROOT and $WORK
--- are replaced: `#node:agent:$S`, `#hot:allow:perm:$S`.
+-- In selectors and arguments $S (the fixture's session id), $ROOT, $WORK,
+-- $GRAPH (the daemon's graph address, HOST:PORT), $VATLAS (the vatlas
+-- binary, for sh) and $SPEC (this spec/ directory) are replaced:
+-- `#node:agent:$S`, `#hot:allow:perm:$S`.
 --
 -- Facts from the source arrive in real time (the demo's script, vpilot's
 -- poll), so the factory's patience has the runner ask a failing `then` again.
@@ -332,7 +337,12 @@ prepared p fixture mode = rust
   }
   lab.root = root_s.clone();
   lab.setup = setup.clone();
-  lab.vars = BTreeMap::from([("ROOT".to_string(), root_s.clone()), ("WORK".to_string(), at("work"))]);
+  lab.vars = BTreeMap::from([
+      ("ROOT".to_string(), root_s.clone()),
+      ("WORK".to_string(), at("work")),
+      ("VATLAS".to_string(), p.vatlas.clone()),
+      ("SPEC".to_string(), concat!(env!("CARGO_MANIFEST_DIR"), "/spec").to_string()),
+  ]);
   lab.last = Answer::default();
   if mode == Mode::Window && setup.vatlas {
       let n = free_display()?;
@@ -378,6 +388,7 @@ prepared p fixture mode = rust
           .stderr(log);
       scratched(&mut cmd, &root_s, "");
       lab.daemon = Some(cmd.spawn().map_err(|e| format!("starting the daemon ({}): {e}", p.vpilot))?);
+      lab.vars.insert("GRAPH".to_string(), graph.clone());
       lab.graph = graph;
   }
   Ok(())
@@ -409,23 +420,27 @@ helpers_ready p = rust
   Ok(())
 
 -- `PROGRAM ARGS` run to its end in the scratch environment: its output
--- (stdout, and stderr after it when it failed) and its exit code.
-pub ran : &str -> &[String] -> &str -> &str -> Result Answer String
-ran exe args root display = rust
+-- (stdout, and stderr after it when it failed, or always with `both`) and
+-- its exit code. It runs in the scratch root when there is one.
+pub ran : &str -> &[String] -> &str -> &str -> bool -> Result Answer String
+ran exe args root display both = rust
   let mut cmd = std::process::Command::new(exe);
   cmd.args(args).stdin(std::process::Stdio::null());
   if !root.is_empty() {
       scratched(&mut cmd, root, display);
+      if std::path::Path::new(root).is_dir() {
+          cmd.current_dir(root);
+      }
   }
   let out = cmd.output().map_err(|e| format!("running {exe}: {e}"))?;
   let mut text = String::from_utf8_lossy(&out.stdout).to_string();
-  if !out.status.success() {
+  if both || !out.status.success() {
       text.push_str(&String::from_utf8_lossy(&out.stderr));
   }
   Ok(Answer { text, nodes: Vec::new(), exit: Some(out.status.code().unwrap_or(-1)) })
 
 -- A CLI command line: `vpilot --socket …` on the fixture's daemon (ARGS[0] =
--- "vpilot"), else vatlas; the variables replaced.
+-- "vpilot"), bash (ARGS[0] = "sh"), else vatlas; the variables replaced.
 pub command_line : &Atlas -> &[String] -> Result (String, Vec String) String
 command_line p args = rust
   let lab = p.lab.lock().map_err(|_| "the lab's lock".to_string())?;
@@ -440,6 +455,7 @@ command_line p args = rust
           out.extend(rest.iter().cloned());
           Ok((p.vpilot.clone(), out))
       }
+      Some((first, rest)) if first == "sh" => Ok((shell_on_path(), rest.to_vec())),
       _ => Ok((p.vatlas.clone(), args)),
   }
 
@@ -449,7 +465,8 @@ asked p args = rust
   let (exe, full) = command_line(p, args)?;
   let (root, display) = p.lab.lock().map(|l| (l.root.clone(), l.display.clone())).map_err(|_| "the lab's lock".to_string())?;
   let root = if root.is_empty() { std::env::temp_dir().join("vatlas-bdd-none").to_string_lossy().to_string() + "/" } else { root };
-  ran(&exe, &full, &root, &display)
+  let both = exe != p.vpilot;
+  ran(&exe, &full, &root, &display, both)
 
 -- A started session's id bound: $S, and $S1, $S2, … in order.
 bound : &Atlas -> &[String] -> &str -> ()
@@ -865,3 +882,9 @@ test "with no fixture running, acts and queries say so"
   assert! \-> (acted (&p) (&Action::Click ("#app".to_string ()))).is_err ()
   assert! \-> (cli_acted (&p) (&["vpilot".to_string (), "ls".to_string ()])).is_err ()
   assert! \-> (last (&p)).map (\a -> a.exit) == Ok None
+
+test "a CLI line: vatlas, vpilot on the fixture's daemon, or a script in bash"
+  p = atlas ("/x/vatlas".to_string ()) ("/x/vpilot".to_string ())
+  assert! \-> (command_line (&p) (&["--help".to_string ()])).map (\c -> c.0) == Ok ("/x/vatlas".to_string ())
+  assert! \-> (command_line (&p) (&["sh".to_string (), "-c".to_string (), "true".to_string ()])).map (\c -> c.1) == Ok (["-c".to_string (), "true".to_string ()].to_vec ())
+  assert! \-> (command_line (&p) (&["vpilot".to_string (), "ls".to_string ()])).is_err ()
