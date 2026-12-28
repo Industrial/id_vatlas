@@ -556,6 +556,19 @@ with_span a s = Atlas {
   ...a
 }
 
+-- The session Esc interrupts: the focused one (the composer's, else the
+-- selected open session) while it runs and nothing is over it (the
+-- palette, a drawer that Esc would close). Otherwise Esc is `escaped`.
+pub esc_interrupts : &Atlas -> Option String -> Option String
+esc_interrupts a focus =
+  over = a.palette.is_some () || (a.drawer.is_some () && !(a.drawer == Some Drawer::Lenses && a.pinned))
+  open_sel = (a.selected.clone ()).filter (\id -> a.opened.contains (id))
+  session = focus.or open_sel
+  running = ((session.as_ref ()).and_then (\id -> (shown a).nodes.get (id.as_str ()))).is_some_and (\n -> crate::model::state_of n == "running")
+  | over    = None
+  | running = session
+  | _       = None
+
 -- Esc, in order: the palette, a drawer, the open card, the selection.
 pub escaped : Atlas -> Atlas
 escaped a =
@@ -582,6 +595,18 @@ test "drawers: [ and H toggle, Esc closes, a pinned lens drawer stays"
   h = toggled_drawer a Drawer::History
   assert_eq! \-> (escaped (h.clone ())).drawer \-> None
   assert_eq! \-> (toggled_drawer h Drawer::History).drawer \-> None
+
+test "Esc: the palette and drawers first, then a running session is interrupted, else the card closes"
+  a = toggled_open (demo ()) ("agent:s1".to_string ())
+  assert_eq! \-> crate::model::state_of (&a.graph.nodes["agent:s1"]) \-> "running"
+  assert_eq! \-> esc_interrupts (&a) None \-> Some ("agent:s1".to_string ())
+  assert_eq! \-> esc_interrupts (&(crate::nav::opened_palette (a.clone ()))) None \-> None
+  assert_eq! \-> esc_interrupts (&(toggled_drawer (a.clone ()) Drawer::History)) None \-> None
+  pinned = toggled_pin (toggled_drawer (a.clone ()) Drawer::Lenses)
+  assert_eq! \-> esc_interrupts (&pinned) None \-> Some ("agent:s1".to_string ())
+  assert_eq! \-> esc_interrupts (&a) (Some ("host:drakkar".to_string ())) \-> None
+  shut = escaped a
+  assert! \-> !shut.opened.contains ("agent:s1")
 
 test "the log keeps what arrived, for History"
   a = demo ()

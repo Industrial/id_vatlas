@@ -271,6 +271,14 @@ other_icon name =
   | name == "Person"     = User
   | _                    = Tool
 
+
+-- A kind's icon in the lens drawer's KINDS list (Target-Lenses.png): its
+-- kind's, but a tool call is the bash prompt there (the canvas keeps the
+-- wrench for a tool call whose tool it does not know).
+pub listed_kind_icon : &Kind -> Icon
+listed_kind_icon k =
+  | kind_name k == "ToolCall" = Bash
+  | _                         = kind_icon k
 -- A node's icon: a host's by its role, a subagent's own, else its kind's.
 pub node_icon : &Node -> Icon
 node_icon n =
@@ -359,3 +367,8 @@ kind_label k =
 test "kinds are named as people say them"
   assert_eq! \-> kind_label (&Kind::Agent) \-> "Session"
   assert_eq! \-> kind_label (&Kind::PermissionRequest) \-> "Permission"
+
+test "the lens drawer lists a tool call with the bash icon, every other kind with its own"
+  assert_eq! \-> listed_kind_icon (&kind_of "ToolCall") \-> Bash
+  assert_eq! \-> listed_kind_icon (&Kind::Agent) \-> kind_icon (&Kind::Agent)
+  assert_eq! \-> kind_icon (&kind_of "ToolCall") \-> Tool
