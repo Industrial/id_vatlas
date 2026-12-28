@@ -1,4 +1,4 @@
-# What still differs from the target (0.9.1)
+# What still differs from the target (0.9.2)
 
 The three boards of `atlas --screenshot --demo target --size 1440x900
 [--drawer lenses|history]`, compared with `docs/mockups/target/` by a
@@ -71,7 +71,7 @@ the end of every run:
   was interrupted by Esc and stopped by Stop, and showed in History.
 
 
-0.9.1 (#39), against throwaway vpilot 0.8.1 daemons (their own sockets,
+0.9.2 (#39), against throwaway vpilot 0.8.1 daemons (their own sockets,
 state, ports and mesh directory; haiku sessions):
 
 - A fork opens with its parent's turns up to the fork point, under
