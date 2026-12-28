@@ -31,11 +31,17 @@ span_name s =
 -- The window [from, now] a span covers: today starts at midnight UTC; the
 -- six hours start on the hour.
 pub window : Span -> i64 -> (i64, i64)
-window s now =
+window s now = window_at s now 0
+
+-- The window where the clock is `off` ms from UTC (the local zone's
+-- offset): today starts at local midnight, the hours on local hours.
+pub window_at : Span -> i64 -> i64 -> (i64, i64)
+window_at s now off =
   hour = 3600000
+  local = now + off
   | s == Span::Hour     = (now - hour, now)
-  | s == Span::SixHours = ((now - 6 * hour).div_euclid hour * hour, now)
-  | s == Span::Today    = (now.div_euclid (24 * hour) * (24 * hour), now)
+  | s == Span::SixHours = ((local - 6 * hour).div_euclid hour * hour - off, now)
+  | s == Span::Today    = (local.div_euclid (24 * hour) * (24 * hour) - off, now)
   | _                   = (now - 7 * 24 * hour, now)
 
 -- One mark on a lane: where (0–1 across the window), its icon and colour,
@@ -60,11 +66,15 @@ pub data Lane
 -- The lanes over [lo, hi]: every host (in the graph's order), then github
 -- when something lives there.
 pub lanes : &[Delta] -> &Graph -> i64 -> i64 -> Vec Lane
-lanes log g lo hi =
+lanes log g lo hi = lanes_at log g lo hi 0
+
+-- The lanes, their tips' times `off` ms from UTC (the local zone's offset).
+pub lanes_at : &[Delta] -> &Graph -> i64 -> i64 -> i64 -> Vec Lane
+lanes_at log g lo hi off =
   hosts = ((g.nodes.values ().filter (\n -> n.kind == Kind::Host)).cloned ()).collect () : Vec Node
   outside = g.nodes.values ().any (\n -> elsewhere n)
-  host_lanes = (hosts.iter ().map (\h -> lane_for log g lo hi (&h.id) (h.label.clone ()) (host_icon h))).collect () : Vec Lane
-  gh = ([lane_for log g lo hi "github" ("github".to_string ()) Icon::Globe].into_iter ().filter (\_l -> outside)).collect () : Vec Lane
+  host_lanes = (hosts.iter ().map (\h -> lane_for log g lo hi off (&h.id) (h.label.clone ()) (host_icon h))).collect () : Vec Lane
+  gh = ([lane_for log g lo hi off "github" ("github".to_string ()) Icon::Globe].into_iter ().filter (\_l -> outside)).collect () : Vec Lane
   -- A host with nothing in the window (offline all along) has no lane.
   (((host_lanes.into_iter ()).chain gh).filter (\l -> !l.events.is_empty () || !l.spans.is_empty ())).collect ()
 
@@ -72,11 +82,11 @@ lanes log g lo hi =
 elsewhere : &Node -> bool
 elsewhere n = n.kind == Kind::PullRequest || n.kind == Kind::Issue
 
-lane_for : &[Delta] -> &Graph -> i64 -> i64 -> &str -> String -> Icon -> Lane
-lane_for log g lo hi id label icon =
+lane_for : &[Delta] -> &Graph -> i64 -> i64 -> i64 -> &str -> String -> Icon -> Lane
+lane_for log g lo hi off id label icon =
   inside = ((log.iter ()).filter (\d -> d.at >= lo && d.at <= hi && place_of g d == Some (id.to_string ()))).collect () : Vec (&Delta)
   seen = BTreeSet::new ()
-  done = inside.iter ().fold ((seen, Vec::new ())) (\acc d -> with_event acc g d lo hi)
+  done = inside.iter ().fold ((seen, Vec::new ())) (\acc d -> with_event acc g d lo hi off)
   runs = run_spans log g id lo hi
   Lane {
     id = id.to_string (),
@@ -106,13 +116,13 @@ host_of g id depth =
   | _ = (next.iter ()).find_map (\x -> host_of g x (depth - 1))
 
 -- A delta as an event, once per node and kind of event.
-with_event : (BTreeSet String, Vec Event) -> &Graph -> &Delta -> i64 -> i64 -> (BTreeSet String, Vec Event)
-with_event acc g d lo hi =
+with_event : (BTreeSet String, Vec Event) -> &Graph -> &Delta -> i64 -> i64 -> i64 -> (BTreeSet String, Vec Event)
+with_event acc g d lo hi off =
   at = frac d.at lo hi
   mut seen = acc.0
   mut out = acc.1
   | (&d.change) is Change::NodeUp n =
-    ev = event_of g n at d.at
+    ev = event_of g n at (d.at + off)
     col = ((ev.as_ref ()).map (\e -> e.colour)).unwrap_or 0
     key = "{n.id}|{col}"
     | ev is Some e && !seen.contains (&key) =
@@ -207,15 +217,30 @@ frac t lo hi = (((t - lo) as f64) / (((hi - lo).max 1) as f64)).clamp 0.0 1.0
 -- The axis: the window's hours (at most seven marks, on the hour when the
 -- window starts on one), the last "now HH:MM".
 pub axis : i64 -> i64 -> Vec String
-axis lo hi =
+axis lo hi = axis_at lo hi 0
+
+-- The axis in a clock `off` ms from UTC (the window's local time).
+pub axis_at : i64 -> i64 -> i64 -> Vec String
+axis_at lo hi off =
   n = (((hi - lo) as f64 / 3600000.0).floor () as i64).clamp 1 6
   step = ((hi - lo) / n).max 1
-  hourly = (hi - lo) <= 7 * 3600000 && lo.rem_euclid 3600000 == 0
+  hourly = (hi - lo) <= 7 * 3600000 && (lo + off).rem_euclid 3600000 == 0
   every =
     | hourly = 3600000
     | _      = step
-  marks = ((0..n).map (\i -> clock (lo + i * every))).collect () : Vec String
-  ((marks.into_iter ()).chain ([("now {clock hi}")])).collect ()
+  marks = ((0..n).map (\i -> clock (lo + i * every + off))).collect () : Vec String
+  ((marks.into_iter ()).chain ([("now {clock (hi + off)}")])).collect ()
+
+test "History's clock is the local one: the axis, today's start and the tips"
+  hour = 3600000
+  now = 6 * hour + 46 * 60000
+  w = window_at Span::Today now hour
+  assert_eq! \-> w.0 \-> 0 - hour
+  six = window_at Span::SixHours now hour
+  ax = axis_at six.0 six.1 hour
+  assert_eq! \-> ax.last ().cloned () \-> Some ("now 07:46".to_string ())
+  assert_eq! \-> ax.first ().cloned () \-> Some ("01:00".to_string ())
+  assert_eq! \-> axis_at six.0 six.1 0 \-> axis six.0 six.1
 
 -- The event the playhead's tooltip names, with its lane: while rewound to
 -- `head` (0–1), the latest event at or before it; while live, the latest

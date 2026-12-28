@@ -960,7 +960,9 @@ cut y h top bottom make =
 thread : &mut Vec Mark -> &[Node] -> &BTreeMap String Node -> &Chat -> &String -> &str -> f64 -> f64 -> f64 -> bool -> f64
 thread out content results chat card dir x w z deep =
   messages = content.iter ().any (\m -> kind_name (&m.kind) == "Message" && node_prop m "role" == Some ("user".to_string ()))
-  said = ((((content.iter ()).filter (\m -> kind_name (&m.kind) == "Message")).filter_map (\m -> crate::chat::text_of m "text" chat)).map (\t -> t.trim ().to_string ())).collect () : BTreeSet String
+  texts = ((((content.iter ()).filter (\m -> kind_name (&m.kind) == "Message")).filter_map (\m -> crate::chat::text_of m "text" chat)).map (\t -> t.trim ().to_string ())).collect () : BTreeSet String
+  turns = (((content.iter ()).filter (\m -> kind_name (&m.kind) == "Message" && node_prop m "role" == Some ("user".to_string ()))).filter_map (\m -> (node_prop m "turn").map (\t -> turn_key (&t)))).collect () : BTreeSet String
+  said = ((texts.into_iter ()).chain turns).collect () : BTreeSet String
   mut items = content.to_vec ()
   items.sort_by_key (\m -> (rank_of m, at_of m results, m.id.clone ()))
   end = (items.iter ()).fold 0.0 (\y m -> item out m results chat dir x y w z deep messages (&said))
@@ -990,11 +992,11 @@ item : &mut Vec Mark -> &Node -> &BTreeMap String Node -> &Chat -> &str -> f64 -
 item out m results chat dir x y w z deep messages said =
   kind = kind_name (&m.kind)
   | kind == "Turn" && !messages   = turn_item out m chat x y w z
-  | kind == "Turn"                = late_reply out m said x y w z
+  | kind == "Turn"                = late_reply out m chat said x y w z
   | kind == "Message"             = message out m chat x y w z
   | kind == "Thinking"            = thought out m chat x y w z
   | kind == "ToolCall"            = tool_row out m results chat dir x y w z deep
-  | kind == "PermissionRequest"   = permission out m x y w z
+  | kind == "PermissionRequest"   = permission out m chat x y w z
   | kind == "Pending"             = queued out m chat x y w z
   | kind == "Subagent"            = subagent out m chat x y w z
   | _                             = y
@@ -1005,11 +1007,19 @@ step z = 9.0 * z
 
 -- A turn's reply that no message of the thread holds (the transcript's
 -- last line can land after vpilot read it), after the turn.
-late_reply : &mut Vec Mark -> &Node -> &BTreeSet String -> f64 -> f64 -> f64 -> f64 -> f64
-late_reply out m said x y w z =
+-- Its prompt too while no message holds it (a running turn: the transcript
+-- has not been read yet), so what is being written follows its own prompt.
+late_reply : &mut Vec Mark -> &Node -> &Chat -> &BTreeSet String -> f64 -> f64 -> f64 -> f64 -> f64
+late_reply out m chat said x y w z =
+  p = ((node_prop m "prompt").map (\t -> t.trim ().to_string ())).filter (\t -> !t.is_empty () && !said.contains (t) && !said.contains (&turn_key (&m.id)))
+  y1 = (p.map (\t -> branched_prompt out (&t) (m.id.clone ()) x y w z chat)).unwrap_or y
   r = ((node_prop m "reply").map (\t -> t.trim ().to_string ())).filter (\t -> !t.is_empty () && !said.contains (t))
-  | r is Some t = reply out (&t) x y w z
-  | _           = y
+  | r is Some t = reply out (&t) x y1 w z
+  | _           = y1
+
+-- In the thread's set of what messages said: a turn a user message belongs to.
+turn_key : &str -> String
+turn_key id = "\tturn {id}"
 
 -- A turn with its own prompt, thought and reply.
 turn_item : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
@@ -1201,54 +1211,97 @@ said out text x y w z colour world weight =
 spans_at : &mut Vec Mark -> f64 -> f64 -> f64 -> Rgba -> &Vec (String, bool) -> bool -> ()
 spans_at out x y size colour runs boxed =
   code = runs.iter ().any (\r -> r.1)
-  plain = (runs.iter ().map (\r -> r.0.clone ())).collect () : Vec String
   | size >= 9.0 && code =
     out.push (Spans x y size colour runs.clone () boxed)
   | size >= 9.0 =
-    out.push (Text x y size colour (plain.join " ") 400 Align::Start)
+    out.push (Text x y size colour (joined runs) 400 Align::Start)
   ()
 
 -- Text broken into lines of `width` px.
 pub wrapped : &str -> f64 -> f64 -> Vec String
-wrapped text width size = ((spans_wrapped text width size).iter ().map (\l -> ((l.iter ().map (\r -> r.0.clone ())).collect () : Vec String).join " ")).collect ()
+wrapped text width size = ((spans_wrapped text width size).iter ().map (\l -> joined l)).collect ()
 
 -- Text broken into lines of `width` px, each a list of runs; words in
 -- backticks are code (one run, drawn mono on a patch).
 pub spans_wrapped : &str -> f64 -> f64 -> Vec (Vec (String, bool))
 spans_wrapped text width size =
-  words = (text.split_whitespace ()).fold ((Vec::new (), false)) (\acc w -> with_token acc w)
+  -- An unmatched backtick is text, not the start of code to the end.
+  paired = ((text.matches '`').count ()).is_multiple_of 2
+  words =
+    | paired = (text.split_whitespace ()).fold ((Vec::new (), false)) (\acc w -> with_token acc w)
+    | _      = (((text.split_whitespace ()).map (\w -> (w.to_string (), false))).collect (), false)
   words.0.iter ().fold (Vec::new ()) (\acc wd -> with_word acc wd width size)
 
--- Words into runs: a word opening a backtick starts code, the one closing
--- it ends it; the words between join one run.
+-- A run that follows the one before it with no space (the full stop after
+-- `code`.) starts with a word joiner, which is never drawn.
+pub joiner : char
+joiner = (char::from_u32 8288).unwrap_or ' '
+
+pub glued : &str -> bool
+glued s = s.starts_with (joiner ())
+
+-- A run's text as drawn: without its joiner.
+pub bare : &str -> &str
+bare s = s.trim_start_matches (joiner ())
+
+glue : &str -> String
+glue s =
+  mut out = String::new ()
+  out.push (joiner ())
+  out.push_str s
+  out
+
+-- Runs as one line of text: a space between them, none before a glued one.
+pub joined : &Vec (String, bool) -> String
+joined runs = runs.iter ().fold (String::new ()) (\acc r -> joined_to acc (&r.0))
+
+joined_to : String -> &String -> String
+joined_to acc r =
+  | acc.is_empty () || glued r = "{acc}{bare r}"
+  | _                          = "{acc} {bare r}"
+
+-- Words into runs: backticks toggle code anywhere in a word, so `a`, and
+-- (`a`) keep their punctuation as plain runs glued to the code; a code span
+-- over several words is one run.
 with_token : (Vec (String, bool), bool) -> &str -> (Vec (String, bool), bool)
 with_token acc w =
-  opens = !acc.1 && w.starts_with '`'
-  inner = w.trim_matches '`'
-  closes = (opens && (w.chars ().skip 1).any (\c -> c == '`')) || (acc.1 && w.contains ('`'))
-  mut out = acc.0
-  | acc.1 && !out.is_empty () =
+  parts = ((w.split '`').map (\p -> p.to_string ())).collect () : Vec String
+  end = (parts.iter ().enumerate ()).fold ((acc.0, acc.1, false)) (\s p -> with_part s p.0 p.1)
+  (end.0, end.1)
+
+-- One piece of a word between backticks; the state is the runs, whether
+-- this piece is code, and whether the word has emitted a run yet.
+with_part : (Vec (String, bool), bool, bool) -> usize -> &String -> (Vec (String, bool), bool, bool)
+with_part s i part =
+  code = s.1 != (i > 0)
+  mut out = s.0
+  continues = i == 0 && code && out.last ().is_some_and (\l -> l.1)
+  some = !part.is_empty ()
+  | some && continues =
     last = out.len () - 1
-    out[last].0 := "{out[last].0} {inner}"
-  | opens =
-    out.push ((inner.to_string (), true))
-  | _ =
-    out.push ((w.to_string (), false))
-  (out, (opens || acc.1) && !closes)
+    out[last].0 := "{out[last].0} {part}"
+  | some && s.2 =
+    out.push ((glue (part.as_str ()), code))
+  | some =
+    out.push ((part.clone (), code))
+  (out, code, s.2 || some)
 
 -- A run's width: code is mono at 0.92 of the size, with its patch's padding.
 run_width : &(String, bool) -> f64 -> f64
 run_width r size =
-  | r.1 = tw (&r.0) (size * 0.92) mono + 10.0
-  | _   = tw (&r.0) size 400
+  | r.1 = tw (bare (&r.0)) (size * 0.92) mono + 10.0
+  | _   = tw (bare (&r.0)) size 400
 
 pub spans_width : &Vec (String, bool) -> f64 -> f64
-spans_width runs size = (runs.iter ().map (\r -> run_width r size)).fold 0.0 (\a b -> a + b) + tw " " size 400 * (((runs.len ()).max 1) - 1) as f64
+spans_width runs size =
+  gaps = ((runs.iter ().skip 1).filter (\r -> !glued (&r.0))).count ()
+  (runs.iter ().map (\r -> run_width r size)).fold 0.0 (\a b -> a + b) + tw " " size 400 * gaps as f64
 
 with_word : Vec (Vec (String, bool)) -> &(String, bool) -> f64 -> f64 -> Vec (Vec (String, bool))
 with_word acc wd width size =
   mut out = acc
-  fits = out.last ().is_some_and (\l -> spans_width l size + tw " " size 400 + run_width wd size <= width)
+  -- A glued run stays on its word's line.
+  fits = out.last ().is_some_and (\l -> glued (&wd.0) || spans_width l size + tw " " size 400 + run_width wd size <= width)
   | fits =
     last = out.len () - 1
     out[last].push (wd.clone ())
@@ -1326,15 +1379,20 @@ diff_colour l =
 
 -- A pending permission request in the thread: what wants to run, the
 -- command, and its three answers (§3.5.3).
-permission : &mut Vec Mark -> &Node -> f64 -> f64 -> f64 -> f64 -> f64
-permission out m x y w z =
+permission : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
+permission out m chat x y w z =
   tool = (node_prop m "tool").unwrap_or ("A tool".to_string ())
   what = ((node_prop m "command").or (node_prop m "what")).unwrap_or (m.label.clone ())
   cmd_lines = ((wrapped_mono (&what) (w - 24.0 * z) (12.0 * z)).into_iter ().take 4).collect () : Vec String
   -- The question row is 17 high, a command line 16 (JetBrains Mono 12's
   -- normal line height), 8 apart (the target's `.perm` flex gap).
   ch = (cmd_lines.len ().max 1) as f64 * 16.0 * z
-  h = 10.0 * z + 17.0 * z + 8.0 * z + ch + 8.0 * z + 28.0 * z + 11.0 * z
+  -- "Deny with a reason" clicked: a one-line reason field under the buttons.
+  reason = ((chat.reason.as_ref ()).filter (\r -> r.0 == m.id)).map (\r -> r.1.clone ())
+  rh =
+    | reason.is_some () = 8.0 * z + 30.0 * z
+    | _                 = 0.0
+  h = 10.0 * z + 17.0 * z + 8.0 * z + ch + 8.0 * z + 28.0 * z + rh + 11.0 * z
   out.push (Rect x y w h (10.0 * z) (amberbg ()) (amberline ()) 1.0 false)
   qy = y + 10.0 * z + 9.0 * z
   icon_at out Icon::Perm (x + 12.0 * z) (qy - 7.0 * z) (14.0 * z) (amber ())
@@ -1346,11 +1404,55 @@ permission out m x y w z =
   x1 = hot_button out (x + 12.0 * z) by z "Allow once" true (&"allow:{m.id}")
   x2 = hot_button out x1 by z (&"Always for {rule}") false (&"always:{m.id}")
   _x3 = hot_button out x2 by z "Deny with a reason" false (&"deny:{m.id}")
+  | reason is Some text =
+    reason_field out (&m.id) (&text) (x + 12.0 * z) (by + 28.0 * z + 8.0 * z) (w - 24.0 * z) z
   y + h + step z
 
--- What "Always" allows, named: the command's first two words ("git push").
+-- The reason field: what was typed (the DOM input over it covers it once
+-- there is text), else what Enter and Esc do.
+reason_field : &mut Vec Mark -> &String -> &String -> f64 -> f64 -> f64 -> f64 -> ()
+reason_field out id text x y w z =
+  fh = 30.0 * z
+  out.push (Rect x y w fh (7.0 * z) (bg ()) (line2 ()) 1.0 false)
+  shown_text =
+    | text.is_empty () = "Why not? Enter denies with this reason · Esc cancels".to_string ()
+    | _                = text.clone ()
+  colour =
+    | text.is_empty () = faint ()
+    | _                = fg ()
+  text_at out (x + 10.0 * z) (y + fh / 2.0) (12.0 * z) colour (&shown_text) 400 (w - 20.0 * z)
+  out.push (Hot x y w fh "reason:{id}")
+  ()
+
+-- What "Always" allows, named as Claude names its rule: the program, and
+-- its subcommand when it is one that has them ("git push", "cargo test",
+-- "which", "echo"); never an argument or what follows `&&`, `|` or `;`.
 pub always_rule : &str -> String
-always_rule what = (((what.split_whitespace ()).take 2).collect () : Vec (&str)).join " "
+always_rule what =
+  words = (((what.split_whitespace ()).take_while (\w -> !is_operator w)).take 2).collect () : Vec (&str)
+  first = (words.first ().copied ()).unwrap_or ""
+  second = ((words.get 1).copied ()).filter (\w -> has_subcommands first && is_subcommand w)
+  | second is Some s = "{first} {s}"
+  | _                = first.to_string ()
+
+is_operator : &str -> bool
+is_operator w = ["&&", "||", "|", ";", ">", ">>", "<", "2>", "2>&1", "&"].contains (&w)
+
+has_subcommands : &str -> bool
+has_subcommands w = ["git", "cargo", "npm", "pnpm", "yarn", "nix", "devenv", "gh", "docker", "podman", "kubectl", "go", "systemctl", "just", "make", "uv", "pip", "bun", "deno", "rustup", "vpilot", "jj"].contains (&w)
+
+is_subcommand : &str -> bool
+is_subcommand w = !w.is_empty () && w.chars ().all (\c -> c.is_ascii_lowercase () || c.is_ascii_digit () || c == '-') && (w.chars ().next ()).is_some_and (\c -> c.is_ascii_lowercase ())
+
+test "Always names the program and its subcommand, not its arguments"
+  assert_eq! \-> always_rule "git push -u origin agent/s2-gw-expiry" \-> "git push"
+  assert_eq! \-> always_rule "cargo test" \-> "cargo test"
+  assert_eq! \-> always_rule "which devenv" \-> "which"
+  assert_eq! \-> always_rule "printf Second >> README.md" \-> "printf"
+  assert_eq! \-> always_rule "echo \"Remote test\" >> README.md && tail -n 3 README.md" \-> "echo"
+  assert_eq! \-> always_rule "git add README.md && git commit -m x" \-> "git add"
+  assert_eq! \-> always_rule "flake.nix" \-> "flake.nix"
+  assert_eq! \-> always_rule "" \-> ""
 
 -- Mono text broken into lines at spaces (0.6 em a glyph).
 wrapped_mono : &str -> f64 -> f64 -> Vec String
@@ -1958,3 +2060,61 @@ test "far out a region's counts are drawn whole or not at all"
   region_marks (&mut out) (&f.0) (&f.1) (&r.0) (&narrow) (&f.2) Fleet
   assert! \-> !((texts (&out)).contains (&counts))
   assert_eq! \-> (out.iter ().filter_map (\m -> text_box m)).count () \-> 1
+
+test "a code span keeps the punctuation around it as plain text, with no stray backtick"
+  dot = runs_of "on `atlas-live-test`."
+  assert_eq! \-> ((dot.iter ().map (\r -> ((bare (&r.0)).to_string (), r.1))).collect () : Vec (String, bool)) \-> [("on".to_string (), false), ("atlas-live-test".to_string (), true), (".".to_string (), false)].to_vec ()
+  assert! \-> glued (&dot[2].0)
+  paren = runs_of "(`8758933`)"
+  assert_eq! \-> ((paren.iter ().map (\r -> ((bare (&r.0)).to_string (), r.1))).collect () : Vec (String, bool)) \-> [("(".to_string (), false), ("8758933".to_string (), true), (")".to_string (), false)].to_vec ()
+  assert_eq! \-> wrapped "of `README.md`. Done" 2000.0 13.0 \-> ["of README.md. Done".to_string ()].to_vec ()
+  assert_eq! \-> runs_of "a `two words` b" \-> [("a".to_string (), false), ("two words".to_string (), true), ("b".to_string (), false)].to_vec ()
+  -- An odd backtick is text.
+  assert_eq! \-> wrapped "don`t worry" 2000.0 13.0 \-> ["don`t worry".to_string ()].to_vec ()
+  -- A glued run adds no space to the line's width.
+  assert! \-> spans_width (&dot) 13.0 < spans_width (&(runs_of "on `atlas-live-test` .")) 13.0
+
+@cfg test
+runs_of : &str -> Vec (String, bool)
+runs_of t = ((spans_wrapped t 2000.0 13.0).into_iter ().flatten ()).collect ()
+
+@cfg test
+thread_node : &str -> &str -> i64 -> &[(&str, &str)] -> Node
+thread_node id kind since props = Node {
+  id = id.to_string (),
+  kind = crate::model::kind_of kind,
+  label = id.to_string (),
+  props = (props.iter ().map (\p -> (p.0.to_string (), p.1.to_string ()))).collect (),
+  since,
+}
+
+test "a running turn's prompt shows before what is being written, before any message holds it"
+  content = [
+    thread_node "t1" "Turn" 1 (&[("prompt", "graph databases?")]),
+    thread_node "m1" "Message" 2 (&[("role", "user"), ("turn", "t1"), ("text", "graph databases?"), ("at", "2")]),
+    thread_node "m2" "Message" 3 (&[("role", "assistant"), ("text", "They store edges."), ("at", "3")]),
+    thread_node "t2" "Turn" 4 (&[("prompt", "write about a lighthouse")]),
+  ].to_vec ()
+  chat = crate::chat::with_partial (Chat::default ()) ("agent:x".to_string ()) ("The keeper".to_string ())
+  mut out = Vec::new ()
+  _h = thread (&mut out) (&content) (&BTreeMap::new ()) (&chat) (&"agent:x".to_string ()) "" 0.0 600.0 1.0 false
+  first = y_of (&out) "graph databases?"
+  second = y_of (&out) "write about a lighthouse"
+  writing = y_of (&out) "The keeper"
+  assert! \-> first < second && second < writing
+  -- Once a message holds the prompt it is drawn once.
+  answered = [(content.clone ()), [thread_node "m3" "Message" 5 (&[("role", "user"), ("turn", "t2"), ("text", "write about a lighthouse "), ("at", "5")])].to_vec ()].concat ()
+  mut out2 = Vec::new ()
+  _h2 = thread (&mut out2) (&answered) (&BTreeMap::new ()) (&Chat::default ()) (&"agent:x".to_string ()) "" 0.0 600.0 1.0 false
+  assert_eq! \-> (out2.iter ().filter (\m -> (spans_y m "write about a lighthouse").is_some ())).count () \-> 1
+
+@cfg test
+spans_y : &Mark -> &str -> Option f64
+spans_y m want =
+  | m is Text _ y _ _ t _ _ && t.starts_with want = Some (*y)
+  | m is Spans _ y _ _ runs _ && (joined runs).starts_with want = Some (*y)
+  | _ = None
+
+@cfg test
+y_of : &[Mark] -> &str -> f64
+y_of out want = (out.iter ().find_map (\m -> spans_y m want)).expect "the text is drawn"

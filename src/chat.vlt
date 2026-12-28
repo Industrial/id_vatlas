@@ -28,6 +28,30 @@ pub data Chat
   -- The turn whose prompt the pointer is over (its fork, retry and edit
   -- show only then).
   pub hovered  (Option String)
+  -- The permission request being denied with a reason, and the reason so
+  -- far (its one-line field shows in the request's block, §3.5.3).
+  pub reason   (Option (String, String))
+
+-- "Deny with a reason" clicked: the request's reason field opens, empty.
+pub opened_reason : Chat -> String -> Chat
+opened_reason chat id =
+  mut out = chat
+  out.reason := Some ((id, String::new ()))
+  out
+
+-- The reason typed so far (nothing when no field is open).
+pub with_reason : Chat -> String -> Chat
+with_reason chat text =
+  mut out = chat
+  out.reason := (out.reason.clone ()).map (\r -> (r.0, text))
+  out
+
+-- The reason field closed: sent, or cancelled with Esc.
+pub closed_reason : Chat -> Chat
+closed_reason chat =
+  mut out = chat
+  out.reason := None
+  out
 
 -- A text statement: `pred`, else the blob `pred_ref` names ("…" until it is
 -- in); none when the node has neither.
@@ -301,3 +325,9 @@ test "thoughts unfold and fold, threads scroll but not past the latest line, par
   assert_eq! \-> c2.scroll["a"] \-> 0.0
   c3 = with_partial (with_partial (Chat::default ()) ("a".to_string ()) ("Look".to_string ())) ("a".to_string ()) (String::new ())
   assert! \-> c3.partials.is_empty ()
+
+test "a reason field opens empty for one request, takes text, and closes"
+  c = with_reason (opened_reason (Chat::default ()) ("perm:1".to_string ())) ("use probe2".to_string ())
+  assert_eq! \-> c.reason \-> Some (("perm:1".to_string (), "use probe2".to_string ()))
+  assert_eq! \-> (closed_reason c).reason \-> None
+  assert_eq! \-> (with_reason (Chat::default ()) ("x".to_string ())).reason \-> None

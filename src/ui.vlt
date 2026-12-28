@@ -25,7 +25,7 @@ import crate::lens::{Lens, lens_count, lens_name, lens_query, lenses}
 import crate::model::{Delta, Node, clock}
 import crate::source::{DriverTool, SourceTool}
 import crate::chat::{asked_for, suggestions, to_watch, watched, with_blob, with_partial}
-import crate::state::{Atlas, Drawer, blobs_wanted, composer_box, dragged, esc_interrupts, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pressed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, with_prompt, with_span, with_status, zoomed}
+import crate::state::{Atlas, Drawer, blobs_wanted, composer_box, dragged, esc_interrupts, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pressed, reason_box, reason_closed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, with_prompt, with_reason_text, with_span, with_status, zoomed}
 
 -- The canvas's origin in the window: the rail's width, the top bar's height
 -- (theme.vlt, which the CSS reads too).
@@ -177,6 +177,7 @@ act : Wiring -> Signal Atlas -> Node -> crate::actions::Action -> ()
 act w atlas n a = rust
   let mut atlas = atlas;
   let text = atlas.read().prompt.clone();
+  let reasoned = a == crate::actions::Action::Deny && !text.trim().is_empty();
   let label = format!("{} on {}", action_label(a), n.label);
   spawn(async move {
       let to = w.commands.0.name_for(n.id.clone());
@@ -185,9 +186,30 @@ act w atlas n a = rust
       let sent = result.is_ok();
       let message = crate::commands::said(&label, &to, result);
       let mut next = with_status(atlas.read().clone(), message);
-      // A prompt that failed to send stays in the composer.
-      if sent && (a == crate::actions::Action::SendPrompt || a == crate::actions::Action::Edit) {
+      // A prompt that failed to send stays in the composer; one that went
+      // as a deny's reason is used up too.
+      let used = a == crate::actions::Action::SendPrompt || a == crate::actions::Action::Edit || reasoned;
+      if sent && used {
           next = with_prompt(next, String::new());
+      }
+      atlas.set(next);
+  })
+
+-- Deny a request with the reason typed in its field; the field closes once
+-- the answer went (a failure keeps it, with what was typed).
+deny_with_reason : Wiring -> Signal Atlas -> Node -> String -> ()
+deny_with_reason w atlas n reason = rust
+  let mut atlas = atlas;
+  let label = format!("Deny on {}", n.label);
+  spawn(async move {
+      let to = w.commands.0.name_for(n.id.clone());
+      let exit = Runtime::global().run(perform(w.commands.clone(), &n, crate::actions::Action::Deny, reason)).await;
+      let result = crate::commands::outcome(exit);
+      let sent = result.is_ok();
+      let message = crate::commands::said(&label, &to, result);
+      let mut next = with_status(atlas.read().clone(), message);
+      if sent {
+          next = reason_closed(next);
       }
       atlas.set(next);
   })
@@ -315,6 +337,57 @@ copied atlas text = rust
 -- sits on the painted box from its first frame.
 composer : Wiring -> Signal Atlas -> &Atlas -> Element
 composer w atlas a = rust
+  let reason = reason_input(w.clone(), atlas, a);
+  let main = composer_input(w, atlas, a);
+  rsx! { {main} {reason} }
+
+-- A request's reason field (after "Deny with a reason"): a text box laid
+-- over the painted field. Enter denies with what is typed (empty: a plain
+-- deny), Esc closes it.
+reason_input : Wiring -> Signal Atlas -> &Atlas -> Element
+reason_input w atlas a = rust
+  let mut atlas = atlas;
+  let Some((req, x, y, width, height)) = reason_box(a) else {
+      return rsx! {};
+  };
+  if a.as_of.is_some() {
+      return rsx! {};
+  }
+  let painted = size_of(&w.shared);
+  if w.live && ((painted.0 - a.camera.width).abs() > 0.5 || (painted.1 - a.camera.height).abs() > 0.5) {
+      return rsx! {};
+  }
+  let Some(node) = shown(a).nodes.get(&req).cloned() else {
+      return rsx! {};
+  };
+  let text = a.chat.reason.as_ref().map(|r| r.1.clone()).unwrap_or_default();
+  let size = (12.0 * a.camera.zoom).clamp(9.0, 22.0);
+  let pad = ((height - 2.0 - size * 1.25) / 2.0).max(0.0);
+  let bg = if text.is_empty() { "transparent" } else { "#0b1117" };
+  let w_key = w.clone();
+  let s_key = w.shared.clone();
+  rsx! {
+      input {
+          class: "composer",
+          r#type: "text",
+          style: "left: {x}px; top: {y}px; width: {width}px; height: {height}px; font-size: {size}px; padding-top: {pad}px; background: {bg};",
+          value: "{text}",
+          oninput: move |e: Event<FormData>| { let next = with_reason_text(atlas.read().clone(), e.value()); atlas.set(next); },
+          onkeydown: move |e: Event<KeyboardData>| {
+              if e.key() == Key::Enter {
+                  e.stop_propagation();
+                  e.prevent_default();
+                  let reason = atlas.read().chat.reason.as_ref().map(|r| r.1.clone()).unwrap_or_default();
+                  deny_with_reason(w_key.clone(), atlas, node.clone(), reason);
+              } else {
+                  keyed(w_key.clone(), atlas, s_key.clone(), &e, None, true);
+              }
+          },
+      }
+  }
+
+composer_input : Wiring -> Signal Atlas -> &Atlas -> Element
+composer_input w atlas a = rust
   let mut atlas = atlas;
   let Some((card, x, y, width, height)) = composer_box(a) else {
       return rsx! {};
@@ -359,6 +432,8 @@ composer w atlas a = rust
                   keyed(w_key.clone(), atlas, s_key.clone(), &e, Some(card_key.clone()), true);
               }
           },
+          // Over the composer the pointer is off every prompt row: their icons hide.
+          onmousemove: move |_e: Event<MouseData>| { let a0 = atlas.read().clone(); if a0.chat.hovered.is_some() { atlas.set(crate::state::with_hover(a0, None)); } },
           onmouseup: move |e: Event<MouseData>| {
               let p = e.client_coordinates();
               let n = released(current(atlas, &s_up), p.x - canvas_left(), p.y - canvas_top());
@@ -640,7 +715,7 @@ notified atlas n = rust
 marked_panel : Wiring -> Signal Atlas -> &Atlas -> Element
 marked_panel w atlas a = rust
   let mut atlas = atlas;
-  let count = a.chat.marked.len();
+  let count = crate::nav::marked_count(a);
   if count == 0 {
       return rsx! {};
   }
@@ -1064,9 +1139,11 @@ history_drawer w atlas scrub asked errs a = rust
   let mut scrub = scrub;
   // The window ends at the newest fact, or at a later error.
   let now = crate::history::now_of(a.latest, &errs.iter().map(|e| e.0).collect::<Vec<i64>>());
-  let (lo, hi) = crate::history::window(a.span, now);
-  let lanes = crate::history::lanes(&a.log, &a.graph, lo, hi);
-  let axis = crate::history::axis(lo, hi);
+  // The window shows local time; a screenshot keeps UTC (the target pictures).
+  let off = if w.live { zone_offset_ms(now) } else { 0 };
+  let (lo, hi) = crate::history::window_at(a.span, now, off);
+  let lanes = crate::history::lanes_at(&a.log, &a.graph, lo, hi, off);
+  let axis = crate::history::axis_at(lo, hi, off);
   let shown_at = a.as_of.unwrap_or(hi);
   let head = scrub.read().unwrap_or_else(|| crate::history::frac(shown_at, lo, hi));
   let rewound_now = a.as_of.is_some() || scrub.read().is_some();
@@ -1245,3 +1322,11 @@ empty_state atlas a = rust
           }
       }
   }
+
+-- The local zone's offset from UTC at a time (ms), from the system's zone.
+zone_offset_ms : i64 -> i64
+zone_offset_ms t = rust
+  let Ok(at) = jiff::Timestamp::from_millisecond(t) else {
+      return 0;
+  };
+  i64::from(jiff::tz::TimeZone::system().to_offset(at).seconds()) * 1000

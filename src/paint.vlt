@@ -184,14 +184,23 @@ spans scene f x y size c runs boxed at =
   -- A space as it is shaped between two words (alone it may measure nothing).
   space = measured f "x x" size 400 - measured f "xx" size 400
   groups = runs.iter ().fold (Vec::new ()) (\acc r -> with_run acc r)
-  _end = groups.iter ().fold x (\cx r -> span scene f r cx y size c boxed at + space)
+  -- A space before each group but the first and a glued one (`code`.).
+  _end = (groups.iter ().enumerate ()).fold x (\cx p -> span scene f p.1 (gap_before cx p.0 (&p.1.0) space) y size c boxed at)
   ()
+
+gap_before : f64 -> usize -> &String -> f64 -> f64
+gap_before cx i text space =
+  | i == 0 || crate::scene::glued text = cx
+  | _                                  = cx + space
 
 -- Runs with neighbouring plain words joined.
 with_run : Vec (String, bool) -> &(String, bool) -> Vec (String, bool)
 with_run acc r =
   mut out = acc
   joins = !r.1 && out.last ().is_some_and (\l -> !l.1)
+  | joins && crate::scene::glued (&r.0) =
+    last = out.len () - 1
+    out[last].0 := "{out[last].0}{crate::scene::bare (&r.0)}"
   | joins =
     last = out.len () - 1
     out[last].0 := "{out[last].0} {r.0}"
@@ -204,7 +213,8 @@ measured : &mut Fonts -> &str -> f64 -> u16 -> f64
 measured f text size weight = f64::from ((weighted f text (size as f32) weight).width ())
 
 span : PaintScene s => &mut s -> &mut Fonts -> &(String, bool) -> f64 -> f64 -> f64 -> u32 -> bool -> Affine -> f64
-span scene f r x y size c boxed at =
+span scene f run x y size c boxed at =
+  r = ((crate::scene::bare (&run.0)).to_string (), run.1)
   | r.1 && boxed =
     cs = size * 0.92
     w = measured f (r.0.as_str ()) cs (crate::scene::mono ()) + 10.0

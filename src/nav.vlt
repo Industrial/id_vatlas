@@ -231,6 +231,11 @@ batch_actions a =
 pub batch_targets : &Atlas -> Action -> Vec Node
 batch_targets a act = ((marked_nodes a).into_iter ().filter (\n -> (actions_for (&n)).contains (&act))).collect ()
 
+-- How many marked nodes are still there (one that ended or left the graph
+-- is no longer counted, nor offered anything).
+pub marked_count : &Atlas -> usize
+marked_count a = (marked_nodes a).len ()
+
 marked_nodes : &Atlas -> Vec Node
 marked_nodes a = ((a.chat.marked.iter ()).filter_map (\id -> ((shown a).nodes.get (id.as_str ())).cloned ())).collect ()
 
@@ -494,7 +499,11 @@ test "a marked set offers each command some marked node offers, and acts on thos
   assert! \-> acts.contains (&Action::Allow)
   assert! \-> acts.contains (&Action::Stop)
   assert_eq! \-> (batch_targets (&a) Action::Allow).len () \-> 1
-  assert! \-> (cleared_marks a).chat.marked.is_empty ()
+  assert! \-> (cleared_marks (a.clone ())).chat.marked.is_empty ()
+  assert_eq! \-> marked_count (&a) \-> 2
+  -- A marked session that ended (left the graph) is not counted any more.
+  gone = crate::demo::numbered ([(crate::demo::now () + 1, crate::model::Change::Gone ("agent:s1".to_string ()))].to_vec ()) 999
+  assert_eq! \-> marked_count (&(crate::state::received a gone)) \-> 1
 
 test "the minimap's click centres the camera on that point"
   a = demo ()

@@ -71,6 +71,8 @@ id_effect_node = { git = "https://github.com/Industrial/id_effect", rev = "69ed6
 id_effect_process = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
 # The clipboard (a code block's Copy).
 arboard = { version = "=3.7.0", default-features = false }
+# The local time zone (History's clock).
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # Desktop notifications (freedesktop, over D-Bus with zbus on tokio).
 notify-rust = { version = "=4.18.0", default-features = false, features = ["z-with-tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync"] }

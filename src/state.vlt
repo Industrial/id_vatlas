@@ -12,7 +12,7 @@ import crate::query::Saved
 import crate::nav::{Place, minimap_jump, visited}
 import crate::model::{Delta, Graph, Node, apply_all, empty, kind_name}
 import crate::actions::Action
-import crate::chat::{Chat, mentioned, scrolled, toggled_thought, wanted}
+import crate::chat::{Chat, closed_reason, mentioned, opened_reason, scrolled, toggled_thought, wanted, with_reason}
 import crate::scene::{Mark, detail_at, detail_name, marks}
 import crate::view::{Camera, camera, centred_on, fitted, hit_test, panned, resized, zoomed_at}
 import crate::motion::{Motion, camera_shown, carried, drawer_shown, moving, moving_on, pulse_shown, pulsed, settled, stopped_at, ticked}
@@ -271,7 +271,27 @@ hotted a h x y =
     chat = scrolled (a.chat.clone ()) (id.to_string ()) (-240.0),
     ...a
   }
+  -- "Deny with a reason" opens the request's one-line reason field; Enter
+  -- there denies with it (the shell), Esc closes it.
+  | (h.strip_prefix "deny:") is Some id = Atlas {
+    chat = opened_reason (a.chat.clone ()) (id.to_string ()),
+    ...a
+  }
   | _ = a
+
+-- The reason field's text changed.
+pub with_reason_text : Atlas -> String -> Atlas
+with_reason_text a text = Atlas {
+  chat = with_reason (a.chat.clone ()) text,
+  ...a
+}
+
+-- The reason field closed (sent, or Esc).
+pub reason_closed : Atlas -> Atlas
+reason_closed a = Atlas {
+  chat = closed_reason (a.chat.clone ()),
+  ...a
+}
 
 -- A hotspot that is a command: an answer to a request, a send.
 pub hot_command : &Atlas -> &str -> Option (Node, Action)
@@ -280,11 +300,11 @@ hot_command a h =
   action =
     | parts.0 == "allow"  = Some Action::Allow
     | parts.0 == "always" = Some Action::AllowAlways
-    | parts.0 == "deny"   = Some Action::Deny
     | parts.0 == "send"   = Some Action::SendPrompt
     | parts.0 == "fork"   = Some Action::Fork
     | parts.0 == "retry"  = Some Action::Retry
     | parts.0 == "edit"   = Some Action::Edit
+    | parts.0 == "stop"   = Some Action::Stop
     | _                   = None
   node = (((shown a).nodes.get (parts.1)).cloned ()).map (\n -> with_session a n)
   node.zip action
@@ -301,8 +321,15 @@ pub composer_box : &Atlas -> Option (String, f64, f64, f64, f64)
 composer_box a = (marks_of a).iter ().find_map (\m -> composer_of m)
 
 composer_of : &Mark -> Option (String, f64, f64, f64, f64)
-composer_of m =
-  | m is Mark::Hot x y w h action = (action.strip_prefix "compose:").map (\id -> (id.to_string (), *x, *y, *w, *h))
+composer_of m = box_of m "compose:"
+
+-- The open reason field (its request), and its box (canvas pixels).
+pub reason_box : &Atlas -> Option (String, f64, f64, f64, f64)
+reason_box a = (marks_of a).iter ().find_map (\m -> box_of m "reason:")
+
+box_of : &Mark -> &str -> Option (String, f64, f64, f64, f64)
+box_of m prefix =
+  | m is Mark::Hot x y w h action = (action.strip_prefix prefix).map (\id -> (id.to_string (), *x, *y, *w, *h))
   | _ = None
 
 -- The blobs the open chats need now.
@@ -629,19 +656,24 @@ with_span a s = Atlas {
 -- palette, a drawer that Esc would close). Otherwise Esc is `escaped`.
 pub esc_interrupts : &Atlas -> Option String -> Option String
 esc_interrupts a focus =
-  over = a.palette.is_some () || (a.drawer.is_some () && !(a.drawer == Some Drawer::Lenses && a.pinned))
+  over = a.palette.is_some () || a.chat.reason.is_some () || (a.drawer.is_some () && !(a.drawer == Some Drawer::Lenses && a.pinned))
   open_sel = (a.selected.clone ()).filter (\id -> a.opened.contains (id))
-  session = focus.or open_sel
-  running = ((session.as_ref ()).and_then (\id -> (shown a).nodes.get (id.as_str ()))).is_some_and (\n -> crate::model::state_of n == "running")
+  is_running = \id -> ((shown a).nodes.get (id)).is_some_and (\n -> crate::model::state_of n == "running")
+  -- Nothing focused or selected (a click on empty canvas): an open card that runs.
+  open_running = ((a.opened.iter ()).rfind (\id -> is_running (id.as_str ()))).cloned ()
+  session = (focus.or open_sel).or open_running
+  running = (session.as_ref ()).is_some_and (\id -> is_running (id.as_str ()))
   | over    = None
   | running = session
   | _       = None
 
--- Esc, in order: the palette, a drawer, the open card, the selection.
+-- Esc, in order: the palette, a reason field, a drawer, the open card, the
+-- selection.
 pub escaped : Atlas -> Atlas
 escaped a =
   last_open = (a.opened.iter ().next_back ()).cloned ()
   | a.palette.is_some () = crate::nav::closed_palette a
+  | a.chat.reason.is_some () = reason_closed a
   | a.drawer.is_some () && !(a.drawer == Some Drawer::Lenses && a.pinned) = Atlas {
     drawer = None,
     ...a
@@ -673,6 +705,14 @@ test "Esc: the palette and drawers first, then a running session is interrupted,
   pinned = toggled_pin (toggled_drawer (a.clone ()) Drawer::Lenses)
   assert_eq! \-> esc_interrupts (&pinned) None \-> Some ("agent:s1".to_string ())
   assert_eq! \-> esc_interrupts (&a) (Some ("host:drakkar".to_string ())) \-> None
+  -- A click on empty canvas clears the selection but the card stays open: Esc still interrupts it.
+  unselected = clicked (a.clone ()) (-50.0) (-50.0)
+  assert_eq! \-> unselected.selected \-> None
+  assert_eq! \-> esc_interrupts (&unselected) None \-> Some ("agent:s1".to_string ())
+  -- With a waiting card open beside it, Esc still goes to the running one.
+  both = clicked (toggled_open (a.clone ()) ("agent:s2".to_string ())) (-50.0) (-50.0)
+  assert! \-> both.opened.contains ("agent:s2")
+  assert_eq! \-> esc_interrupts (&both) None \-> Some ("agent:s1".to_string ())
   shut = escaped a
   assert! \-> !shut.opened.contains ("agent:s1")
 
@@ -801,6 +841,26 @@ test "clicking a thought unfolds it; an answer's hotspot is a command for the re
   assert_eq! \-> ((hot_command (&a) "always:perm:s2/2").map (\c -> c.1)) \-> Some (Action::AllowAlways)
   assert! \-> (hot_command (&a) "think:x").is_none ()
 
+test "Deny with a reason opens a one-line reason field instead of denying; Esc closes it first"
+  a = opened_demo ()
+  assert_eq! \-> reason_box (&a) \-> None
+  p = hot_spot (&a) "deny:perm:s2/2"
+  -- Not a command: nothing is sent until the reason is entered.
+  assert! \-> (hot_command (&a) "deny:perm:s2/2").is_none ()
+  b = clicked (a.clone ()) p.0 p.1
+  assert_eq! \-> b.chat.reason \-> Some (("perm:s2/2".to_string (), String::new ()))
+  field = reason_box (&b)
+  assert_eq! \-> (field.clone ().map (\f -> f.0)) \-> Some ("perm:s2/2".to_string ())
+  -- The field is under the buttons, inside the card.
+  below = hot_spot (&b) "deny:perm:s2/2"
+  assert! \-> field.is_some_and (\f -> f.2 > below.1)
+  t = with_reason_text b ("use probe2".to_string ())
+  assert_eq! \-> t.chat.reason \-> Some (("perm:s2/2".to_string (), "use probe2".to_string ()))
+  assert_eq! \-> esc_interrupts (&t) None \-> None
+  e = escaped t
+  assert_eq! \-> e.chat.reason \-> None
+  assert_eq! \-> e.opened \-> a.opened
+
 test "a chip dragged onto the composer is mentioned in the prompt, and the camera stays"
   a = opened_demo ()
   chip = centre_of (&a) "file:src/credential.vlt"
@@ -822,3 +882,10 @@ test "a prompt's fork, retry and edit go to the session whose card holds the tur
   assert_eq! \-> crate::model::node_prop (&c.0) "session" \-> Some ("agent:s2".to_string ())
   assert_eq! \-> ((hot_command (&a) "retry:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Retry)
   assert_eq! \-> ((hot_command (&a) "edit:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Edit)
+
+test "the open card's Stop button stops its session"
+  a = toggled_open (demo ()) ("agent:s2".to_string ())
+  spot = hot_spot (&a) "stop:agent:s2"
+  assert_eq! \-> hot_under (&a) spot.0 spot.1 \-> Some ("stop:agent:s2".to_string ())
+  c = (hot_command (&a) "stop:agent:s2").expect "a stop"
+  assert_eq! \-> (c.0.id.clone (), c.1) \-> ("agent:s2".to_string (), Action::Stop)
