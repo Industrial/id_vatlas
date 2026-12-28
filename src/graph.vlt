@@ -243,8 +243,24 @@ view_of set at =
 
 visible_node : &BTreeSet (String, String) -> &BTreeMap String (Vec Stmt) -> &String -> &Vec Stmt -> i64 -> Option (String, Node)
 visible_node tg by id stmts at =
-  | kind_in stmts is Some k && shown tg by id (&k) = Some (id.clone (), in_repo by (node_for tg id (&k) stmts at) stmts)
+  | kind_in stmts is Some k && shown tg by id (&k) = Some (id.clone (), by_repo by (in_repo by (node_for tg id (&k) stmts at) stmts) stmts)
   | _                                              = None
+
+-- A session in the worktree vpilot made for it (named by the session's id,
+-- as a remote start makes) is called by its repository, as a session in the
+-- repository itself is ("vgateway · 1", not "v1798440677473-1 · 1").
+by_repo : &BTreeMap String (Vec Stmt) -> Node -> &Vec Stmt -> Node
+by_repo by n stmts =
+  id = (lit stmts "id").unwrap_or_default ()
+  dir = crate::vpilot::basename (&(lit stmts "dir").unwrap_or_default ())
+  branch = (out stmts "on_branch").and_then (\b -> (by.get (&b)).cloned ())
+  repo = ((branch.and_then (\bs -> out (&bs) "part_of")).and_then (\r -> (by.get (&r)).cloned ())).and_then (\rs -> lit (&rs) "path")
+  own_tree = !id.is_empty () && (dir == id || dir.is_empty ())
+  | own_tree && repo is Some r && !r.is_empty () = Node {
+    label = "{crate::vpilot::basename (&r)} · {crate::vpilot::serial_of (&id)}",
+    ...n
+  }
+  | _ = n
 
 -- A file is labelled by its path in its repository (`src/calc.py`).
 in_repo : &BTreeMap String (Vec Stmt) -> Node -> &Vec Stmt -> Node
@@ -918,6 +934,17 @@ test "vpilot's graph becomes Atlas's live view"
   assert! \-> g.edges.values ().any (\e -> e.from == "s1" && e.to == "h1" && e.pred == "runs_on")
   assert! \-> g.edges.values ().any (\e -> e.from == "p1" && e.to == "s1" && e.pred == "session")
   assert! \-> !g.edges.values ().any (\e -> e.to == "t9" || e.from == "t9")
+
+test "a session in vpilot's own worktree (a remote start) is called by its repository"
+  rows = ((fleet ().into_iter ()).map (\s -> worktree_dir s)).collect () : Vec Stmt
+  g = graph_of_rows (&rows) 5
+  assert_eq! \-> g.nodes["s1"].label \-> "thing · 3"
+
+@cfg test
+worktree_dir : Stmt -> Stmt
+worktree_dir s =
+  | s.s == "s1" && s.p == "dir" = st "s1" "dir" "/state/worktrees/v1-3" false
+  | _                           = s
 
 test "answers leave the live view, ended turns stay in the chat; untouched nodes stay quiet"
   r1 = rows_applied (&BTreeSet::new ()) (&fleet ()) (&[]) 5
