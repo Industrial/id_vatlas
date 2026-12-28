@@ -35,6 +35,10 @@ macro_rules! voltaic {
     };
 }
 
+voltaic!(theme);
+voltaic!(icons);
+voltaic!(metrics);
+voltaic!(history);
 voltaic!(model);
 voltaic!(lens);
 voltaic!(layout);

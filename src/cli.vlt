@@ -7,18 +7,19 @@ usage = """atlas: a graph browser for everything your coding agents do
 
 usage:
   atlas                              open the window on vpilot (its socket exists) or the demo
-  atlas --demo                       open the window on the scripted demo fleet
+  atlas --demo [fleet|target]        open the window on the scripted demo fleet (target: the design's morning)
   atlas --screenshot FILE [options]  render to a PNG without a window (same source as the window)
   atlas --gpu                        the window on the GPU (wgpu); may hang some AMD/radv GPUs
   atlas --help
 
 options:
-  --lens all|waiting|fleet|ticket|NAME  the lens to open with (default: all, no filter; NAME: a saved lens)
+  --lens all|waiting|running|today|repo|ticket|fleet|NAME  the lens to open with (default: all, no filter; NAME: a saved lens)
   --select ID                        a node to select (screenshot)
   --size WxH                         the screenshot's size (default 1400x900)
   --open ID                          open a session in place, its chat (a node id or vpilot's session id; screenshot; repeatable)
   --search TEXT                      the jump palette open on TEXT (screenshot)
   --mark ID                          mark a node (screenshot; repeatable)
+  --drawer lenses|history            a drawer open: the lenses and kinds, or History (screenshot)
   --zoom Z                           the zoom, 0.05 to 4 (screenshot; on the opened or selected node)
   --graph ENDPOINT                   an id_effect_graph Graph service (default ws://127.0.0.1:7817/rpc/ws)
   --graph-token FILE                 its bearer token (default $XDG_RUNTIME_DIR/vpilot/graph.token)
@@ -49,6 +50,11 @@ pub data Options
   -- The jump palette open with a query, and nodes marked (screenshots).
   pub search     (Option String)
   pub mark       (Vec String)
+  -- The demo's scene: "fleet" (the default) or "target" (the target UI's
+  -- picture, docs/mockups/target).
+  pub scene      String
+  -- A drawer open in a screenshot: "lenses" or "history".
+  pub drawer     (Option String)
 
 @derive Debug Clone PartialEq
 pub data Command
@@ -72,6 +78,8 @@ defaults = Options {
   lens_name = None,
   search = None,
   mark = Vec::new (),
+  scene = "fleet".to_string (),
+  drawer = None,
 }
 
 pub lens_named : &str -> Result Lens String
@@ -79,8 +87,11 @@ lens_named s =
   | s == "waiting" = Ok Lens::WaitingOnMe
   | s == "fleet"   = Ok Lens::Fleet
   | s == "ticket"  = Ok Lens::ByTicket
+  | s == "running" = Ok Lens::RunningNow
+  | s == "today"   = Ok Lens::ChangedToday
+  | s == "repo"    = Ok Lens::ByRepository
   | s == "all" || s == "everything" = Ok Lens::Everything
-  | _              = Err "--lens {s}: one of waiting, fleet, ticket, all"
+  | _              = Err "--lens {s}: one of all, waiting, running, today, repo, ticket, fleet"
 
 size_named : &str -> Result (u32, u32) String
 size_named s =
@@ -101,6 +112,11 @@ parse_args args =
 parsed : &[String] -> Options -> Result Options String
 parsed args o =
   | args.is_empty () = Ok o
+  | args[0] == "--demo" && args.len () > 1 && (args[1] == "fleet" || args[1] == "target") = parsed (&args[2..args.len ()]) (Options {
+    demo = true,
+    scene = args[1].clone (),
+    ...o
+  })
   | args[0] == "--demo" = parsed (&args[1..args.len ()]) (Options {
     demo = true,
     ...o
@@ -161,6 +177,10 @@ parsed args o =
         zoom = Some (z?),
         ...o
       })
+    | flag == "--drawer" && (v == "lenses" || v == "history") = parsed rest (Options {
+      drawer = Some v,
+      ...o
+    })
     | flag == "--graph"      = parsed rest (Options {
       graph = Some v,
       ...o
@@ -218,3 +238,15 @@ test "a screenshot can open sessions and set the zoom"
   assert_eq! \-> got \-> Ok (Command::Run want)
   assert! \-> (parse_args (&args (&["--zoom", "near"]))).is_err ()
   assert_eq! \-> (defaults ()).lens \-> Lens::Everything
+
+test "--demo takes a scene; --drawer opens one"
+  got = parse_args (&args (&["--demo", "target", "--drawer", "history", "--screenshot", "/t/a.png"]))
+  want = Options {
+    demo = true,
+    scene = "target".to_string (),
+    drawer = Some ("history".to_string ()),
+    screenshot = Some ("/t/a.png".to_string ()),
+    ...defaults ()
+  }
+  assert_eq! \-> got \-> Ok (Command::Run want)
+  assert! \-> (parse_args (&args (&["--drawer", "nope"]))).is_err ()

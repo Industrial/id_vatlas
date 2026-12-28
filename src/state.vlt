@@ -16,6 +16,13 @@ import crate::chat::{Chat, mentioned, scrolled, toggled_thought, wanted}
 import crate::scene::{Mark, detail_at, detail_name, marks}
 import crate::view::{Camera, camera, centred_on, fitted, hit_test, panned, resized, zoomed_at}
 
+-- What slides over the canvas: the lenses and kinds (from the rail, `[`),
+-- or History (the button, `H`). Neither moves the graph.
+@derive Debug Clone Copy PartialEq Eq
+pub data Drawer
+  = Lenses
+  | History
+
 @derive Debug Clone PartialEq
 pub data Atlas
   -- The live graph, as the subscription has delivered it.
@@ -53,6 +60,14 @@ pub data Atlas
   pub palette  (Option String)
   -- A lens being written: `Name = rules`.
   pub draft    String
+  -- The drawer over the canvas (lenses and kinds, or History), and whether
+  -- the lens drawer is pinned open.
+  pub drawer   (Option Drawer)
+  pub pinned   bool
+  -- The deltas seen, for History (the latest 5000).
+  pub log      (Vec Delta)
+  -- History's window.
+  pub span     crate::history::Span
 
 pub atlas : i64 -> i64 -> f64 -> f64 -> Atlas
 atlas start latest width height = Atlas {
@@ -79,6 +94,10 @@ atlas start latest width height = Atlas {
   forward = Vec::new (),
   palette = None,
   draft = String::new (),
+  drawer = None,
+  pinned = false,
+  log = Vec::new (),
+  span = crate::history::Span::SixHours,
 }
 
 -- The graph on screen: the past while rewound, else the live one.
@@ -118,10 +137,12 @@ received a batch =
     latest = (((batch.iter ()).map (\d -> d.at)).max ().unwrap_or a.latest).max a.latest
     g = apply_all a.graph (&batch)
     status = "{batch.len ()} new facts, cursor {g.cursor}"
+    log = kept_log (&a.log) (&batch)
     next = Atlas {
       graph = g,
       latest,
       status,
+      log,
       ...a
     }
     | next.past.is_some () = next
@@ -408,6 +429,108 @@ opened_in a id =
   }
   | _       = next
 
+-- A session opened and selected, the canvas's top-left corner at a world point,
+-- at a zoom, not following: the target picture's
+-- framing.
+pub opened_at : Atlas -> String -> f64 -> f64 -> f64 -> Atlas
+opened_at a id x y zoom =
+  mut op = a.opened.clone ()
+  op.insert (id.clone ())
+  next = relaid $ Atlas {
+    opened = op,
+    follow = false,
+    camera = Camera {
+      x = x + a.camera.width / (2.0 * zoom),
+      y = y + a.camera.height / (2.0 * zoom),
+      zoom,
+      ...a.camera
+    },
+    ...a
+  }
+  Atlas {
+    selected = Some id,
+    ...next
+  }
+
+-- The latest 5000 deltas, for History.
+kept_log : &[Delta] -> &[Delta] -> Vec Delta
+kept_log old batch =
+  all = ((old.iter ()).chain (batch.iter ())).cloned ().collect () : Vec Delta
+  skip = (all.len ()).saturating_sub 5000
+  ((all.into_iter ()).skip skip).collect ()
+
+-- A drawer opened, or closed when it is the one open (`[`, `H`, the rail's
+-- first button, the History button). Closing the pinned lens drawer unpins
+-- it.
+pub toggled_drawer : Atlas -> Drawer -> Atlas
+toggled_drawer a d =
+  open = a.drawer == Some d
+  | open = Atlas {
+    drawer = None,
+    pinned = a.pinned && d != Drawer::Lenses,
+    ...a
+  }
+  | _ = Atlas {
+    drawer = Some d,
+    ...a
+  }
+
+-- The lens drawer pinned (it stays open when a lens is chosen) or not.
+pub toggled_pin : Atlas -> Atlas
+toggled_pin a = Atlas {
+  pinned = !a.pinned,
+  drawer = Some Drawer::Lenses,
+  ...a
+}
+
+-- A lens chosen in the drawer: the drawer closes unless pinned.
+pub picked_lens : Atlas -> Lens -> Atlas
+picked_lens a l =
+  b = chose_lens a l
+  | b.pinned = b
+  | _ = Atlas {
+    drawer = (b.drawer).filter (\d -> *d != Drawer::Lenses),
+    ...b
+  }
+
+-- History's window.
+pub with_span : Atlas -> crate::history::Span -> Atlas
+with_span a s = Atlas {
+  span = s,
+  ...a
+}
+
+-- Esc, in order: the palette, a drawer, the open card, the selection.
+pub escaped : Atlas -> Atlas
+escaped a =
+  last_open = (a.opened.iter ().next_back ()).cloned ()
+  | a.palette.is_some () = crate::nav::closed_palette a
+  | a.drawer.is_some () && !(a.drawer == Some Drawer::Lenses && a.pinned) = Atlas {
+    drawer = None,
+    ...a
+  }
+  | last_open is Some id = toggled_open a id
+  | _ = Atlas {
+    selected = None,
+    ...a
+  }
+
+test "drawers: [ and H toggle, Esc closes, a pinned lens drawer stays"
+  a = demo ()
+  b = toggled_drawer (a.clone ()) Drawer::Lenses
+  assert_eq! \-> b.drawer \-> Some Drawer::Lenses
+  assert_eq! \-> (picked_lens (b.clone ()) Lens::WaitingOnMe).drawer \-> None
+  p = toggled_pin b
+  assert_eq! \-> (picked_lens (p.clone ()) Lens::WaitingOnMe).drawer \-> Some Drawer::Lenses
+  assert_eq! \-> (escaped (p.clone ())).drawer \-> Some Drawer::Lenses
+  h = toggled_drawer a Drawer::History
+  assert_eq! \-> (escaped (h.clone ())).drawer \-> None
+  assert_eq! \-> (toggled_drawer h Drawer::History).drawer \-> None
+
+test "the log keeps what arrived, for History"
+  a = demo ()
+  assert_eq! \-> a.log.len () \-> crate::demo::history ().len ()
+
 pub needing : &Atlas -> usize
 needing a = waiting_count (shown a)
 
@@ -421,7 +544,7 @@ test "the history arrives: the graph, its layout, a fitted camera, everything sh
   assert_eq! \-> a.lens \-> Lens::Everything
   assert! \-> a.layout.bodies.contains_key ("host:mimir")
   assert! \-> a.layout.bodies.contains_key ("file:src/credential.vlt")
-  assert_eq! \-> needing (&a) \-> 2
+  assert_eq! \-> needing (&a) \-> 1
 
 test "a lens narrows what is laid out, and keeps its hosts"
   a = chose_lens (demo ()) Lens::Fleet

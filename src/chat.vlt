@@ -197,9 +197,10 @@ para_line p s =
 ended : Parse -> Vec Block
 ended p = (closed p).out
 
--- Inline markup the thread does not draw (bold, code ticks) left out.
+-- Inline markup the thread does not draw (bold) left out; code ticks are
+-- kept (the scene draws code on a patch).
 inline : &str -> String
-inline s = (s.replace "**" "").replace "`" ""
+inline s = s.replace "**" ""
 
 -- The context the latest model call held (input, cache read and written),
 -- and the session's cost so far (millionths of a dollar), from its Usage.
@@ -270,7 +271,7 @@ test "a long text comes from its blob, and shows … until it is in"
 
 test "markdown: paragraphs, headings, bullets and fenced code"
   b = blocks "# Done\n\nI added **mul** to `calc.py`:\n\n```python\ndef mul(a, b):\n    return a * b\n```\n- one\n- two"
-  assert_eq! \-> b \-> [Block::Heading ("Done".to_string ()), Block::Para ("I added mul to calc.py:".to_string ()), Block::Code ("python".to_string ()) ("def mul(a, b):\n    return a * b".to_string ()), Block::Bullet ("one".to_string ()), Block::Bullet ("two".to_string ())].to_vec ()
+  assert_eq! \-> b \-> [Block::Heading ("Done".to_string ()), Block::Para ("I added mul to `calc.py`:".to_string ()), Block::Code ("python".to_string ()) ("def mul(a, b):\n    return a * b".to_string ()), Block::Bullet ("one".to_string ()), Block::Bullet ("two".to_string ())].to_vec ()
 
 test "the meter: the latest call's context, the summed cost"
   u1 = node "u1" (Kind::Other ("Usage".to_string ())) ([("input_tokens", "10"), ("cache_read_tokens", "1000"), ("cost_micros", "20000")].to_vec ())

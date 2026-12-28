@@ -1,0 +1,361 @@
+-- The icons: one outline icon per kind of thing, per state and per action
+-- (docs/design/target-ui.md §2.3). Each is drawn on a 24 px grid with a
+-- 1.7 px round stroke in one colour; the path data is the mockups'
+-- (docs/mockups/target/Target.dc.html, `<symbol id="i-…">`), with circles and
+-- rectangles turned into paths so both painters take the same data: the
+-- canvas strokes it with kurbo (`paint.vlt`), the shell draws it as inline
+-- SVG (`ui.vlt`).
+--
+-- Rule: a kind is recognisable by its shape alone; a state is shape and
+-- colour.
+
+import crate::model::{Kind, Node, kind_name, node_prop}
+import crate::theme::{Rgba, accent, amber, faint, fg, green, mute, red, violet}
+
+@derive Debug Clone Copy PartialEq Eq PartialOrd Ord Hash
+pub data Icon
+  = Desktop
+  | Laptop
+  | Server
+  | Globe
+  | SlotIcon
+  | Mesh
+  | AgentIcon
+  | Subagent
+  | User
+  | Message
+  | Think
+  | Todo
+  | Usage
+  | Read
+  | Write
+  | Edit
+  | Bash
+  | Tool
+  | Fetch
+  | Search
+  | Repo
+  | Branch
+  | Commit
+  | File
+  | Pr
+  | IssueIcon
+  | Running
+  | Wait
+  | Perm
+  | Idle
+  | Check
+  | Deny
+  | Offline
+  | Failed
+  | Fork
+  | Retry
+  | Resume
+  | Stop
+  | Send
+  | At
+  | Copy
+  | History
+  | LensIcon
+  | Star
+  | Fit
+  | Map
+  | Bell
+  | Inbox
+  | AtlasIcon
+  | Back
+  | Forward
+  | Plus
+  | Minus
+  | Down
+  | Sidebar
+  | Close
+  | Pin
+
+-- Every icon, in the icon sheet's order.
+pub all_icons : Vec Icon
+all_icons = [Desktop, Laptop, Server, Globe, SlotIcon, Mesh, AgentIcon, Subagent, User, Message, Think, Todo, Usage, Read, Write, Edit, Bash, Tool, Fetch, Search, Repo, Branch, Commit, File, Pr, IssueIcon, Running, Wait, Perm, Idle, Check, Deny, Offline, Failed, Fork, Retry, Resume, Stop, Send, At, Copy, History, LensIcon, Star, Fit, Map, Bell, Inbox, AtlasIcon, Back, Forward, Plus, Minus, Down, Sidebar, Close, Pin].to_vec ()
+
+-- One stroke of an icon: SVG path data, a circle (cx, cy, r) or a rounded
+-- rectangle (x, y, w, h, rx); a circle can be dashed (on, off).
+@derive Debug Clone PartialEq
+pub data Part
+  = P (&'static str)
+  | C f64 f64 f64
+  | Dc f64 f64 f64 f64 f64
+  | R f64 f64 f64 f64 f64
+
+pub parts : Icon -> Vec Part
+parts i =
+  | i == Desktop   = [R 2.0 3.0 20.0 14.0 2.0, P "M8 21h8M12 17v4"].to_vec ()
+  | i == Laptop    = [R 4.0 5.0 16.0 11.0 1.5, P "M2 19h20"].to_vec ()
+  | i == Server    = [R 3.0 3.0 18.0 7.0 1.5, R 3.0 14.0 18.0 7.0 1.5, P "M7 6.5h.01M7 17.5h.01"].to_vec ()
+  | i == Globe     = [C 12.0 12.0 9.0, P "M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"].to_vec ()
+  | i == SlotIcon  = [R 5.0 5.0 14.0 14.0 2.0, R 9.0 9.0 6.0 6.0 1.0, P "M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"].to_vec ()
+  | i == Mesh      = [C 5.0 12.0 2.0, C 19.0 5.0 2.0, C 19.0 19.0 2.0, P "M7 11l10-5M7 13l10 5M19 7v10"].to_vec ()
+  | i == AgentIcon = [R 3.0 3.0 18.0 18.0 5.0, P "M12 7.5l1.2 3.3 3.3 1.2-3.3 1.2L12 16.5l-1.2-3.3L7.5 12l3.3-1.2z"].to_vec ()
+  | i == Subagent  = [R 4.0 8.0 16.0 12.0 3.0, P "M12 8V5M9 14h.01M15 14h.01", C 12.0 3.5 1.2].to_vec ()
+  | i == User      = [C 12.0 8.0 4.0, P "M4 21c1-4 4-6 8-6s7 2 8 6"].to_vec ()
+  | i == Message   = [P "M20 15a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"].to_vec ()
+  | i == Think     = [P "M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"].to_vec ()
+  | i == Todo      = [P "M3 6l1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17M11 6h10M11 12h10M11 18h10"].to_vec ()
+  | i == Usage     = [P "M4.5 18a9 9 0 1 1 15 0", P "M12 14l4-5", C 12.0 14.0 1.0].to_vec ()
+  | i == Read      = [P "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z", C 12.0 12.0 3.0].to_vec ()
+  | i == Write     = [P "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z", P "M14 3v5h5M12 11v6M9 14h6"].to_vec ()
+  | i == Edit      = [P "M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z", P "M14 6l3 3"].to_vec ()
+  | i == Bash      = [R 2.0 4.0 20.0 16.0 2.0, P "M6 9l3 3-3 3M12 15h5"].to_vec ()
+  | i == Tool      = [P "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"].to_vec ()
+  | i == Fetch     = [C 12.0 12.0 9.0, P "M12 7v7M9 11l3 3 3-3M8 17h8"].to_vec ()
+  | i == Search    = [C 11.0 11.0 7.0, P "M20 20l-4-4"].to_vec ()
+  | i == Repo      = [P "M5 19.5V5a2 2 0 0 1 2-2h12v15H7a2 2 0 0 0-2 2 2 2 0 0 0 2 2h12"].to_vec ()
+  | i == Branch    = [C 6.0 5.0 2.0, C 6.0 19.0 2.0, C 18.0 7.0 2.0, P "M6 7v10M18 9c0 5-6 4-11.5 8.5"].to_vec ()
+  | i == Commit    = [C 12.0 12.0 3.5, P "M2 12h6.5M15.5 12H22"].to_vec ()
+  | i == File      = [P "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z", P "M14 3v5h5M9 13h6M9 17h4"].to_vec ()
+  | i == Pr        = [C 6.0 5.0 2.0, C 6.0 19.0 2.0, C 18.0 19.0 2.0, P "M6 7v10M18 17V9a3 3 0 0 0-3-3h-4M13 3.5L10.5 6 13 8.5"].to_vec ()
+  | i == IssueIcon = [C 12.0 12.0 9.0, C 12.0 12.0 1.5].to_vec ()
+  | i == Running   = [Dc 12.0 12.0 9.0 4.0 3.0, C 12.0 12.0 3.0].to_vec ()
+  | i == Wait      = [P "M6 3h12M6 21h12M7 3c0 5 5 6 5 9s-5 4-5 9M17 3c0 5-5 6-5 9s5 4 5 9"].to_vec ()
+  | i == Perm      = [P "M12 21s7-3.5 7-9V5.5L12 3 5 5.5V12c0 5.5 7 9 7 9z", P "M12 8v4M12 15.5h.01"].to_vec ()
+  | i == Idle      = [C 12.0 12.0 9.0, P "M10 9v6M14 9v6"].to_vec ()
+  | i == Check     = [P "M5 12.5l4.5 4.5L19 7.5"].to_vec ()
+  | i == Deny      = [C 12.0 12.0 9.0, P "M6 6l12 12"].to_vec ()
+  | i == Offline   = [Dc 12.0 12.0 9.0 2.0 3.0, P "M8 8l8 8"].to_vec ()
+  | i == Failed    = [P "M12 3l10 18H2z", P "M12 10v4M12 17.5h.01"].to_vec ()
+  | i == Fork      = [C 6.0 5.0 2.0, C 18.0 5.0 2.0, C 12.0 19.0 2.0, P "M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7M12 12v5"].to_vec ()
+  | i == Retry     = [P "M3 12a9 9 0 1 0 3-6.7L3 8", P "M3 3v5h5"].to_vec ()
+  | i == Resume    = [P "M7 4.5v15l12-7.5z"].to_vec ()
+  | i == Stop      = [R 6.0 6.0 12.0 12.0 2.0].to_vec ()
+  | i == Send      = [P "M12 19V5M6 11l6-6 6 6"].to_vec ()
+  | i == At        = [C 12.0 12.0 4.0, P "M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"].to_vec ()
+  | i == Copy      = [R 8.0 8.0 12.0 12.0 2.0, P "M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"].to_vec ()
+  | i == History   = [P "M3 12a9 9 0 1 0 3-6.7L3 8", P "M3 3v5h5M12 7v5l3 2"].to_vec ()
+  | i == LensIcon  = [P "M12 3L2 8l10 5 10-5z", P "M2 13l10 5 10-5"].to_vec ()
+  | i == Star      = [P "M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"].to_vec ()
+  | i == Fit       = [P "M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"].to_vec ()
+  | i == Map       = [P "M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z", P "M9 3v15M15 6v15"].to_vec ()
+  | i == Bell      = [P "M6 16V11a6 6 0 1 1 12 0v5l2 2H4z", P "M10 21h4"].to_vec ()
+  | i == Inbox     = [P "M3 13l3-8h12l3 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z", P "M3 13h5l1.5 3h5L16 13h5"].to_vec ()
+  | i == AtlasIcon = [C 5.0 6.0 2.0, C 19.0 6.0 2.0, C 12.0 18.0 2.5, P "M7 6h10M6 8l4.6 8M18 8l-4.6 8"].to_vec ()
+  | i == Back      = [P "M15 6l-6 6 6 6"].to_vec ()
+  | i == Forward   = [P "M9 6l6 6-6 6"].to_vec ()
+  | i == Plus      = [P "M12 5v14M5 12h14"].to_vec ()
+  | i == Minus     = [P "M5 12h14"].to_vec ()
+  | i == Down      = [P "M6 9l6 6 6-6"].to_vec ()
+  | i == Sidebar   = [R 3.0 4.0 18.0 16.0 2.0, P "M9 4v16"].to_vec ()
+  | i == Close     = [P "M6 6l12 12M18 6L6 18"].to_vec ()
+  | _              = [P "M9 4h6l-1 6 4 4H6l4-4zM12 14v6"].to_vec ()
+
+-- A part as SVG path data, and its dashes (on, off) when it has them.
+pub part_path : &Part -> (String, Option (f64, f64))
+part_path p =
+  | p is P d = (d.to_string (), None)
+  | p is C cx cy r = (circle_d (*cx) (*cy) (*r), None)
+  | p is Dc cx cy r on off = (circle_d (*cx) (*cy) (*r), Some ((*on, *off)))
+  | p is R x y w h rx = (rect_d (*x) (*y) (*w) (*h) (*rx), None)
+
+-- An icon's strokes as path data.
+pub icon_paths : Icon -> Vec (String, Option (f64, f64))
+icon_paths i = ((parts i).iter ().map (\p -> part_path p)).collect ()
+
+-- A circle as two arcs, starting at its left (where SVG's own starts its
+-- dashes: at 3 o'clock; close enough for a 24 px icon).
+pub circle_d : f64 -> f64 -> f64 -> String
+circle_d cx cy r =
+  x0 = cx - r
+  d = 2.0 * r
+  "M{x0} {cy}a{r} {r} 0 1 0 {d} 0a{r} {r} 0 1 0 -{d} 0z"
+
+-- A rounded rectangle, clockwise from its top left corner's end.
+pub rect_d : f64 -> f64 -> f64 -> f64 -> f64 -> String
+rect_d x y w h rx =
+  x1 = x + rx
+  hw = w - 2.0 * rx
+  hh = h - 2.0 * rx
+  "M{x1} {y}h{hw}a{rx} {rx} 0 0 1 {rx} {rx}v{hh}a{rx} {rx} 0 0 1 -{rx} {rx}h-{hw}a{rx} {rx} 0 0 1 -{rx} -{rx}v-{hh}a{rx} {rx} 0 0 1 {rx} -{rx}z"
+
+-- The icon's name in the mockups (`i-NAME`).
+pub icon_name : Icon -> &'static str
+icon_name i =
+  | i == Desktop   = "desktop"
+  | i == Laptop    = "laptop"
+  | i == Server    = "server"
+  | i == Globe     = "globe"
+  | i == SlotIcon  = "slot"
+  | i == Mesh      = "mesh"
+  | i == AgentIcon = "agent"
+  | i == Subagent  = "subagent"
+  | i == User      = "user"
+  | i == Message   = "message"
+  | i == Think     = "think"
+  | i == Todo      = "todo"
+  | i == Usage     = "usage"
+  | i == Read      = "read"
+  | i == Write     = "write"
+  | i == Edit      = "edit"
+  | i == Bash      = "bash"
+  | i == Tool      = "tool"
+  | i == Fetch     = "fetch"
+  | i == Search    = "search"
+  | i == Repo      = "repo"
+  | i == Branch    = "branch"
+  | i == Commit    = "commit"
+  | i == File      = "file"
+  | i == Pr        = "pr"
+  | i == IssueIcon = "issue"
+  | i == Running   = "running"
+  | i == Wait      = "wait"
+  | i == Perm      = "perm"
+  | i == Idle      = "idle"
+  | i == Check     = "check"
+  | i == Deny      = "deny"
+  | i == Offline   = "offline"
+  | i == Failed    = "failed"
+  | i == Fork      = "fork"
+  | i == Retry     = "retry"
+  | i == Resume    = "resume"
+  | i == Stop      = "stop"
+  | i == Send      = "send"
+  | i == At        = "at"
+  | i == Copy      = "copy"
+  | i == History   = "history"
+  | i == LensIcon  = "lens"
+  | i == Star      = "star"
+  | i == Fit       = "fit"
+  | i == Map       = "map"
+  | i == Bell      = "bell"
+  | i == Inbox     = "inbox"
+  | i == AtlasIcon = "atlas"
+  | i == Back      = "back"
+  | i == Forward   = "fwd"
+  | i == Plus      = "plus"
+  | i == Minus     = "minus"
+  | i == Down      = "down"
+  | i == Sidebar   = "sidebar"
+  | i == Close     = "x"
+  | _              = "pin"
+
+-- A host's icon, by its role's first word: desktop, laptop, server.
+pub host_icon : &Node -> Icon
+host_icon n =
+  role = (node_prop n "role").unwrap_or_default ()
+  | role.starts_with "laptop" = Laptop
+  | role.starts_with "server" = Server
+  | _                         = Desktop
+
+-- A kind's icon. Every kind Atlas knows has its own; one it does not is a
+-- generic tool.
+pub kind_icon : &Kind -> Icon
+kind_icon k =
+  | k is Kind::Host              = Desktop
+  | k is Kind::Slot              = SlotIcon
+  | k is Kind::Agent             = AgentIcon
+  | k is Kind::PermissionRequest = Perm
+  | k is Kind::PullRequest       = Pr
+  | k is Kind::Task              = Inbox
+  | k is Kind::Issue             = IssueIcon
+  | k is Kind::Repository        = Repo
+  | k is Kind::Worktree          = Copy
+  | k is Kind::Other name        = other_icon (name.as_str ())
+
+other_icon : &str -> Icon
+other_icon name =
+  | name == "Turn" || name == "Message" || name == "Pending" = Message
+  | name == "Thinking"   = Think
+  | name == "ToolCall"   = Tool
+  | name == "Todo"       = Todo
+  | name == "Usage"      = Usage
+  | name == "Subagent"   = Subagent
+  | name == "Branch"     = Branch
+  | name == "Commit"     = Commit
+  | name == "File"       = File
+  | name == "Person"     = User
+  | _                    = Tool
+
+-- A node's icon: a host's by its role, a subagent's own, else its kind's.
+pub node_icon : &Node -> Icon
+node_icon n =
+  | n.kind == Kind::Host                                 = host_icon n
+  | n.kind == Kind::Agent && (node_prop n "subagent").is_some () = Subagent
+  | _                                                    = kind_icon (&n.kind)
+
+-- A tool call's icon, by the tool's name.
+pub tool_icon : &str -> Icon
+tool_icon tool =
+  | tool == "Read" || tool == "NotebookRead"                                     = Read
+  | tool == "Write"                                                              = Write
+  | tool == "Edit" || tool == "MultiEdit" || tool == "NotebookEdit"              = Edit
+  | tool == "Bash" || tool == "BashOutput" || tool == "KillShell"                = Bash
+  | tool == "Grep" || tool == "Glob" || tool == "WebSearch"                      = Search
+  | tool == "WebFetch"                                                           = Fetch
+  | tool == "Task" || tool == "Agent"                                            = Subagent
+  | tool == "TodoWrite"                                                          = Todo
+  | _                                                                            = Tool
+
+-- A state's icon and colour: running, waiting, permission, idle, done,
+-- failed, denied, offline.
+pub state_icon : &str -> (Icon, Rgba)
+state_icon st =
+  | st == "running" || st == "busy"            = (Running, green ())
+  | st == "waiting"                            = (Wait, amber ())
+  | st == "permission"                         = (Perm, amber ())
+  | st == "done" || st == "green" || st == "passed" = (Check, green ())
+  | st == "failed" || st == "red" || st == "error" = (Failed, red ())
+  | st == "denied"                             = (Deny, red ())
+  | st == "offline"                            = (Offline, faint ())
+  | _                                          = (Idle, mute ())
+
+-- The colour a kind's icon is drawn in (§2.3).
+pub kind_colour : &Kind -> Rgba
+kind_colour k =
+  name = kind_name k
+  | k == &Kind::Host || name == "Elsewhere"                          = accent ()
+  | k == &Kind::Slot                                                  = faint ()
+  | k == &Kind::Issue                                                 = red ()
+  | k == &Kind::PermissionRequest                                     = amber ()
+  | k == &Kind::PullRequest || k == &Kind::Repository || k == &Kind::Worktree || name == "Branch" || name == "File" || name == "Commit" = violet ()
+  | name == "Thinking"                                                = faint ()
+  | name == "ToolCall" || name == "ToolResult"                        = accent ()
+  | _                                                                 = fg ()
+
+@cfg test
+import crate::model::kind_of
+
+test "every icon parses as path data and has strokes"
+  all_icons ().iter ().for_each (\i -> assert! \-> !(parts (*i)).is_empty ())
+  assert_eq! \-> (all_icons ()).len () \-> 57
+  -- Names are unique.
+  names = ((all_icons ()).iter ().map (\i -> icon_name (*i))).collect () : std::collections::BTreeSet (&str)
+  assert_eq! \-> names.len () \-> 57
+
+test "circles and rectangles become paths"
+  assert_eq! \-> circle_d 12.0 12.0 9.0 \-> "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0z"
+  assert_eq! \-> rect_d 2.0 3.0 20.0 14.0 2.0 \-> "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z"
+  assert_eq! \-> (icon_paths Running)[0].1 \-> Some ((4.0, 3.0))
+
+test "every kind, state and tool has an icon of its own"
+  kinds = [Kind::Host, Kind::Slot, Kind::Agent, Kind::PermissionRequest, Kind::PullRequest, Kind::Task, Kind::Issue, Kind::Repository, Kind::Worktree].to_vec ()
+  ks = ((kinds.iter ()).map (\k -> kind_icon k)).collect () : std::collections::BTreeSet Icon
+  assert_eq! \-> ks.len () \-> 9
+  others = ["Thinking", "ToolCall", "Todo", "Usage", "Subagent", "Branch", "Commit", "File"].map (\n -> kind_icon (&kind_of n))
+  assert! \-> others.iter ().all (\i -> !ks.contains (i))
+  states = ["running", "waiting", "permission", "idle", "done", "failed", "denied", "offline"].map (\s -> (state_icon s).0)
+  assert_eq! \-> (states.iter ().collect () : std::collections::BTreeSet (&Icon)).len () \-> 8
+  tools = ["Read", "Write", "Edit", "Bash", "Grep", "WebFetch", "mcp__x", "Task"].map (\t -> tool_icon t)
+  assert_eq! \-> (tools.iter ().collect () : std::collections::BTreeSet (&Icon)).len () \-> 8
+  assert_eq! \-> (state_icon "running").1 \-> green ()
+  assert_eq! \-> (state_icon "waiting").1 \-> amber ()
+
+-- A kind as the shell names it: "Session", "Tool call", "Permission".
+pub kind_label : &Kind -> String
+kind_label k =
+  name = crate::model::kind_name k
+  | name == "Agent"             = "Session".to_string ()
+  | name == "PermissionRequest" = "Permission".to_string ()
+  | name == "ToolCall"          = "Tool call".to_string ()
+  | name == "PullRequest"       = "Pull request".to_string ()
+  | name == "Thinking"          = "Thought".to_string ()
+  | _                           = name.to_string ()
+
+test "kinds are named as people say them"
+  assert_eq! \-> kind_label (&Kind::Agent) \-> "Session"
+  assert_eq! \-> kind_label (&Kind::PermissionRequest) \-> "Permission"

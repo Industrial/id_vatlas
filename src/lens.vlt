@@ -8,7 +8,7 @@
 
 import std::collections::BTreeSet
 
-import crate::model::{Graph, Kind, Node, neighbours, state_of}
+import crate::model::{Graph, Kind, Node, kind_name, neighbours, node_prop, state_of}
 import crate::query::{Saved, parsed, shown_by}
 import crate::model::Kind::{Agent, Host, Issue, PermissionRequest, PullRequest, Slot, Task}
 
@@ -17,20 +17,29 @@ pub data Lens
   = WaitingOnMe
   | Fleet
   | ByTicket
+  -- Sessions running now, where they run, what they touch.
+  | RunningNow
+  -- What changed on the latest day (UTC).
+  | ChangedToday
+  -- Repositories, their branches and PRs, the sessions on them.
+  | ByRepository
   | Everything
   -- A saved lens (Datalog, `query.vlt`), by its place in the saved list.
   | Custom u32
 
 -- The lenses, in the order the left pane lists them.
 pub lenses : Vec Lens
-lenses = [Everything, WaitingOnMe, Fleet, ByTicket].to_vec ()
+lenses = [Everything, WaitingOnMe, RunningNow, ChangedToday, ByRepository, ByTicket].to_vec ()
 
 pub lens_name : Lens -> &'static str
 lens_name l =
   | l is WaitingOnMe = "Waiting on me"
   | l is Fleet       = "Fleet"
   | l is ByTicket    = "By ticket"
-  | l is Everything  = "Everything (no filter)"
+  | l is RunningNow  = "Running now"
+  | l is ChangedToday = "Changed today"
+  | l is ByRepository = "By repository"
+  | l is Everything  = "Everything"
   | _                = "Saved lens"
 
 -- The lens's query, as the store would be asked it (the status line shows it).
@@ -39,6 +48,9 @@ lens_query l =
   | l is WaitingOnMe = "waiting-on-me: PermissionRequest | Agent(state=waiting), 2 hops"
   | l is Fleet       = "fleet: Host, Slot, Agent"
   | l is ByTicket    = "by-ticket: Task, Issue, PullRequest, Agent"
+  | l is RunningNow  = "running-now: Agent(state=running), 1 hop"
+  | l is ChangedToday = "changed-today: since >= today"
+  | l is ByRepository = "by-repository: Repository, Branch, PullRequest, Agent"
   | l is Everything  = "everything"
   | _                = "datalog"
 
@@ -53,9 +65,13 @@ pub data View
 pub needs_me : &Node -> bool
 needs_me n = n.kind == PermissionRequest || (n.kind == Agent && state_of n == "waiting")
 
--- How many nodes need the person (the lens's badge).
+-- How many things need the person (the lens's badge, "1 needs you"): each
+-- waiting request, and each session waiting for a prompt with no request of
+-- its own (a session waiting on a request is that one thing).
 pub waiting_count : &Graph -> usize
-waiting_count g = (g.nodes.values ().filter (\n -> needs_me n)).count ()
+waiting_count g =
+  asked = ((g.nodes.values ().filter (\n -> n.kind == PermissionRequest)).filter_map (\n -> node_prop n "session")).collect () : BTreeSet String
+  (g.nodes.values ().filter (\n -> needs_me n && !(n.kind == Agent && asked.contains (&n.id)))).count ()
 
 -- The nodes within `hops` edges of `seeds`.
 pub reach : &Graph -> BTreeSet String -> u32 -> BTreeSet String
@@ -72,6 +88,9 @@ picked g l =
   | l is WaitingOnMe = reach g (waiting_ids g) 2
   | l is Fleet       = ids_of g (&[Host, Slot, Agent])
   | l is ByTicket    = ids_of g (&[Task, Issue, PullRequest, Agent])
+  | l is RunningNow  = with_places g (reach g (running_ids g) 1)
+  | l is ChangedToday = with_places g (changed_on_last_day g)
+  | l is ByRepository = with_places g (repo_ids g)
   | l is Everything  = g.nodes.keys ().cloned ().collect ()
   | _                = BTreeSet::new ()
 
@@ -83,6 +102,44 @@ picked_with g l saved =
     rules = (parsed (&s.query)).unwrap_or_default ()
     ((shown_by g (&rules)).union (&ids_of g (&[Host, Slot]))).cloned ().collect ()
   | _ = picked g l
+
+running_ids : &Graph -> BTreeSet String
+running_ids g = ((g.nodes.values ().filter (\n -> n.kind == Agent && (state_of n == "running" || state_of n == "busy"))).map (\n -> n.id.clone ())).collect ()
+
+-- The nodes that came or changed on the graph's latest day (UTC).
+changed_on_last_day : &Graph -> BTreeSet String
+changed_on_last_day g =
+  day = 86400000
+  last = ((g.nodes.values ().map (\n -> n.since)).max ()).unwrap_or 0
+  ((g.nodes.values ().filter (\n -> n.since.div_euclid day == last.div_euclid day)).map (\n -> n.id.clone ())).collect ()
+
+-- Ids with the hosts and slots they sit in (every host and slot).
+with_places : &Graph -> BTreeSet String -> BTreeSet String
+with_places g ids = (ids.union (&ids_of g (&[Host, Slot]))).cloned ().collect ()
+
+-- Ids of repositories, branches, PRs and sessions.
+repo_ids : &Graph -> BTreeSet String
+repo_ids g = ((g.nodes.values ().filter (\n -> n.kind == Kind::Repository || n.kind == PullRequest || n.kind == Agent || kind_name (&n.kind) == "Branch")).map (\n -> n.id.clone ())).collect ()
+
+-- How many a lens shows, as its row counts it: sessions for the running
+-- lens, what needs you for the waiting one, repositories and PRs, tickets
+-- and PRs, else nodes.
+pub lens_count : &Graph -> Lens -> usize
+lens_count g l =
+  ids = picked g l
+  | l == RunningNow   = (running_ids g).len ()
+  | l == WaitingOnMe  = waiting_count g
+  | l == ByRepository = (ids.iter ().filter (\id -> (g.nodes.get (id.as_str ())).is_some_and (\n -> n.kind == Kind::Repository || n.kind == PullRequest))).count ()
+  | l == ByTicket     = (ids.iter ().filter (\id -> (g.nodes.get (id.as_str ())).is_some_and (\n -> n.kind == Issue || n.kind == Task || n.kind == PullRequest))).count ()
+  | _                 = ids.len ()
+
+test "the new lenses: running now, changed today, by repository"
+  g = fleet ()
+  assert! \-> (picked (&g) RunningNow).contains ("host:muninn")
+  assert_eq! \-> lens_count (&g) WaitingOnMe \-> 2
+  assert_eq! \-> (lenses ()).len () \-> 6
+  assert! \-> (picked (&g) ChangedToday).contains ("pr:953")
+  assert! \-> (picked (&g) ByRepository).contains ("repo:x")
 
 waiting_ids : &Graph -> BTreeSet String
 waiting_ids g = ((g.nodes.values ().filter (\n -> needs_me n)).map (\n -> n.id.clone ())).collect ()

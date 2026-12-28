@@ -1,7 +1,7 @@
 -- The shell: Dioxus components, rendered by Blitz (Dioxus Native). No
--- webview, no JavaScript. Lenses on the left, the canvas in the middle (our
+-- webview, no JavaScript. The top bar, the lens rail on the left, the canvas (our
 -- own Vello-painted widget, `canvas.vlt`, through Blitz's custom paint hook),
--- the inspector on the right, the timeline and the status line at the bottom.
+-- with the lens and History drawers over it, and the status bar (docs/design/target-ui.md).
 --
 -- The seam (designing-with-id-effect §13): Dioxus owns the event loop. The
 -- window's state is one `Atlas` in a signal, changed only by the pure
@@ -17,26 +17,23 @@ import dioxus_native::{DioxusNativeWindowRenderer, use_wgpu}
 import id_effect::{Exit, HNil, Runtime, Stream}
 
 import crate::actions::{action_label, actions_for, is_primary}
+import crate::icons::Icon
+import crate::theme::{Rgba, accent, amber, css_colour, css_vars, faint, fg, mute}
 import crate::canvas::GraphCanvas
 import crate::commands::{CommandsTool, perform}
-import crate::lens::{Lens, lens_name, lens_query, lenses, waiting_count}
-import crate::model::{Delta, Node, age, clock, edges_of, kind_counts, kind_name, state_of}
-import crate::scene::colour_of
+import crate::lens::{Lens, lens_count, lens_name, lens_query, lenses}
+import crate::model::{Delta, Node, clock, kind_counts}
 import crate::source::{DriverTool, SourceTool}
 import crate::chat::{asked_for, suggestions, to_watch, watched, with_blob, with_partial}
-import crate::state::{Atlas, blobs_wanted, composer_box, hot_command, hot_under, with_chat, toggled_open, zoom_label, chose_lens, dragged, fit, live, needing, pressed, received, released, rewound, select, selected_node, shown, sized, time_at, timeline_at, toggled_expand, with_prompt, with_status, zoomed}
+import crate::state::{Atlas, Drawer, blobs_wanted, composer_box, dragged, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pressed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, with_prompt, with_span, with_status, zoomed}
 
--- The canvas's origin in the window (assets/atlas.css: the left pane's width,
--- the top bar's height).
+-- The canvas's origin in the window: the rail's width, the top bar's height
+-- (theme.vlt, which the CSS reads too).
 pub canvas_left : f64
-canvas_left = 210.0
+canvas_left = crate::theme::rail_w ()
 
 pub canvas_top : f64
-canvas_top = 44.0
-
--- Segments in the timeline: each is a click target for its instant.
-segments : usize
-segments = 48
+canvas_top = crate::theme::top_h ()
 
 pub css : &'static str
 css = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/atlas.css"))
@@ -418,6 +415,7 @@ marked_panel w atlas a = rust
   }
   let acts = crate::nav::batch_actions(a);
   rsx! {
+      div { class: "marked",
       div { class: "h", "Marked · {count}" }
       div { class: "btns",
           for act_now in acts {
@@ -436,6 +434,33 @@ marked_panel w atlas a = rust
               }
           }
           span { class: "btn", onclick: move |_| { let n = crate::nav::cleared_marks(atlas.read().clone()); atlas.set(n); }, "Clear" }
+      }
+      }
+  }
+
+-- An icon in the shell: its outline paths as inline SVG (Blitz renders it
+-- with usvg), stroked in a colour (usvg does not resolve `currentColor`).
+ic : crate::icons::Icon -> Rgba -> f64 -> Element
+ic i colour size = rust
+  let paths = crate::icons::icon_paths(i);
+  let stroke = css_colour(colour);
+  rsx! {
+      svg {
+          class: "ic",
+          "width": "{size}",
+          "height": "{size}",
+          "viewBox": "0 0 24 24",
+          "fill": "none",
+          "stroke": "{stroke}",
+          "stroke-width": "1.7",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+          for (d, dash) in paths {
+              path {
+                  "d": "{d}",
+                  "stroke-dasharray": dash.map(|(on, off)| format!("{on} {off}")).unwrap_or_else(|| "none".to_string()),
+              }
+          }
       }
   }
 
@@ -489,41 +514,49 @@ app = rust
   });
   let a = atlas.read().clone();
   let frame = published(&shared, &a);
-  let g = shown(&a).clone();
   let need = needing(&a);
   let lens_now = a.lens;
-  let level = zoom_label(&a);
+  let pct = format!("{}%", (a.camera.zoom * 100.0).round());
   let rewound_now = a.as_of.is_some();
   let at = a.as_of.unwrap_or(a.latest);
-  let marker = timeline_at(&a);
-  let selected = selected_node(&a);
   let s_down = shared.clone();
   let s_move = shared.clone();
   let s_up = shared.clone();
   let s_zoom_in = shared.clone();
   let s_zoom_out = shared.clone();
   let s_fit = shared.clone();
-  let w_time = wiring.clone();
+  let s_key = shared.clone();
   let w_hot = wiring.clone();
-  let trail = crate::nav::crumbs(&a);
+  let trail = crate::nav::crumb_steps(&a);
   let title = crate::nav::lens_title(&a, lens_now);
-  let text = crate::nav::lens_text(&a, lens_now);
-  let saved = a.saved.clone();
-  let draft = a.draft.clone();
   let can_back = !a.back.is_empty();
   let can_forward = !a.forward.is_empty();
+  let lenses_open = a.drawer == Some(Drawer::Lenses);
+  let history_open = a.drawer == Some(Drawer::History);
+  let hosts = crate::nav::status_hosts(&a);
+  let failed = a.status.contains("failed") || a.status.contains("refused") || a.status.starts_with("no ");
+  let (mute_c, faint_c, accent_c, amber_c, fg_c) = (mute(), faint(), accent(), amber(), fg());
   rsx! {
-      style { {css()} }
+      style { {css_vars()} {css()} }
       div { class: "app",
           tabindex: "0",
           onkeydown: move |e: Event<KeyboardData>| {
               let m = e.modifiers();
               let a0 = atlas.read().clone();
+              let typing = a0.palette.is_some();
               let next = match e.key() {
                   Key::Character(c) if (c == "k" || c == "K") && (m.ctrl() || m.meta()) => Some(crate::nav::opened_palette(a0)),
-                  Key::Escape if a0.palette.is_some() => Some(crate::nav::closed_palette(a0)),
+                  Key::Escape => Some(escaped(a0)),
                   Key::ArrowLeft if m.alt() => Some(crate::nav::went_back(a0)),
                   Key::ArrowRight if m.alt() => Some(crate::nav::went_forward(a0)),
+                  Key::Backspace if !typing && a0.prompt.is_empty() => Some(crate::nav::went_back(a0)),
+                  Key::Character(c) if !typing && a0.prompt.is_empty() && c == "[" => Some(toggled_drawer(a0, Drawer::Lenses)),
+                  Key::Character(c) if !typing && a0.prompt.is_empty() && (c == "h" || c == "H") => Some(toggled_drawer(a0, Drawer::History)),
+                  Key::Character(c) if !typing && a0.prompt.is_empty() && (c == "f" || c == "F") => Some(fit(current(atlas, &s_key))),
+                  Key::Character(c) if !typing && a0.prompt.is_empty() && c.len() == 1 && ("1"..="6").contains(&c.as_str()) => {
+                      let i = c.parse::<usize>().unwrap_or(1) - 1;
+                      lenses().get(i).map(|l| picked_lens(a0, *l))
+                  }
                   _ => None,
               };
               if let Some(n) = next {
@@ -531,65 +564,67 @@ app = rust
               }
           },
           div { class: "top",
-              span { class: "brand", "Atlas" }
-              span { class: if can_back { "btn" } else { "btn off" }, onclick: move |_| { let n = crate::nav::went_back(atlas.read().clone()); atlas.set(n); }, "◀" }
-              span { class: if can_forward { "btn" } else { "btn off" }, onclick: move |_| { let n = crate::nav::went_forward(atlas.read().clone()); atlas.set(n); }, "▶" }
-              span { class: "crumb", b { "{title}" } }
-              for (id, label) in trail {
-                  span {
-                      class: "crumb step",
-                      onclick: move |_| { let n = crate::nav::flown_to(atlas.read().clone(), id.clone()); atlas.set(n); },
-                      "› {label}"
+              div { class: "logo",
+                  span { class: "mark", {ic(Icon::AtlasIcon, accent_c, 14.0)} }
+                  "Atlas"
+              }
+              span { class: if can_back { "btn icon" } else { "btn icon off" }, onclick: move |_| { let n = crate::nav::went_back(atlas.read().clone()); atlas.set(n); }, {ic(Icon::Back, mute_c, 16.0)} }
+              span { class: if can_forward { "btn icon" } else { "btn icon off" }, onclick: move |_| { let n = crate::nav::went_forward(atlas.read().clone()); atlas.set(n); }, {ic(Icon::Forward, mute_c, 16.0)} }
+              div { class: "crumbs",
+                  {ic(crate::nav::lens_icon(lens_now), mute_c, 14.0)}
+                  if trail.is_empty() { b { "{title}" } } else { span { "{title}" } }
+                  for (i, (id, label, icon)) in trail.iter().cloned().enumerate() {
+                      span { class: "sep", "/" }
+                      span {
+                          class: "crumb",
+                          onclick: move |_| { let n = crate::nav::flown_to(atlas.read().clone(), id.clone()); atlas.set(n); },
+                          {ic(icon, mute_c, 14.0)}
+                          if i + 1 == trail.len() { b { "{label}" } } else { span { "{label}" } }
+                      }
                   }
               }
-              if need > 0 {
-                  span { class: "need", "· {need} need you" }
-              }
               span { class: "spacer" }
-              span { class: "query", "{text}" }
-              span { class: "btn", onclick: move |_| { let n = crate::nav::opened_palette(atlas.read().clone()); atlas.set(n); }, "⌘K jump" }
+              div { class: "search", onclick: move |_| { let n = crate::nav::opened_palette(atlas.read().clone()); atlas.set(n); },
+                  {ic(Icon::Search, faint_c, 14.0)}
+                  span { class: "grow", "Search or filter: kind:Session state:waiting" }
+                  span { class: "kbd", "⌘K" }
+              }
+              if need > 0 {
+                  span { class: "pill attn", onclick: move |_| { let n = crate::nav::to_oldest_need(atlas.read().clone()); atlas.set(n); },
+                      {ic(Icon::Bell, amber_c, 14.0)}
+                      if need == 1 { "1 needs you" } else { "{need} need you" }
+                  }
+              }
               div { class: "zoom",
-                  span { class: "level", "{level}" }
-                  span { class: "btn", onclick: move |_| { let n = zoomed(current(atlas, &s_zoom_out), 1.0 / 1.25); atlas.set(n); }, "−" }
-                  span { class: "btn", onclick: move |_| { let n = zoomed(current(atlas, &s_zoom_in), 1.25); atlas.set(n); }, "+" }
-                  span { class: "btn", onclick: move |_| { let n = fit(current(atlas, &s_fit)); atlas.set(n); }, "Fit" }
+                  span { class: "zb", onclick: move |_| { let n = zoomed(current(atlas, &s_zoom_out), 1.0 / 1.25); atlas.set(n); }, {ic(Icon::Minus, mute_c, 14.0)} }
+                  span { class: "pct", "{pct}" }
+                  span { class: "zb", onclick: move |_| { let n = zoomed(current(atlas, &s_zoom_in), 1.25); atlas.set(n); }, {ic(Icon::Plus, mute_c, 14.0)} }
+                  span { class: "zb", onclick: move |_| { let n = fit(current(atlas, &s_fit)); atlas.set(n); }, {ic(Icon::Fit, mute_c, 14.0)} }
+              }
+              span { class: if history_open { "btn on" } else { "btn" }, onclick: move |_| { let n = toggled_drawer(atlas.read().clone(), Drawer::History); atlas.set(n); },
+                  {ic(Icon::History, if history_open { accent_c } else { fg_c }, 14.0)}
+                  "History"
               }
           }
           div { class: "main",
-              div { class: "left",
-                  div { class: "h", "Lenses" }
+              div { class: "rail",
+                  span { class: if lenses_open { "rb on" } else { "rb" }, onclick: move |_| { let n = toggled_drawer(atlas.read().clone(), Drawer::Lenses); atlas.set(n); },
+                      {ic(Icon::Sidebar, if lenses_open { accent_c } else { mute_c }, 16.0)}
+                  }
+                  span { class: "rsep" }
                   for l in lenses() {
-                      div {
-                          class: if l == lens_now { "lens on" } else { "lens" },
-                          onclick: move |_| { let n = chose_lens(atlas.read().clone(), l); atlas.set(n); },
-                          span { "{lens_name(l)}" }
-                          if l == Lens::WaitingOnMe && waiting_count(&g) > 0 {
-                              span { class: "badge", "{waiting_count(&g)}" }
+                      span {
+                          class: if l == lens_now { "rb on" } else { "rb" },
+                          onclick: move |_| { let n = picked_lens(atlas.read().clone(), l); atlas.set(n); },
+                          {ic(crate::nav::lens_icon(l), if l == lens_now { accent_c } else { mute_c }, 16.0)}
+                          if l == Lens::WaitingOnMe && need > 0 {
+                              span { class: "b", "{need}" }
                           }
                       }
                   }
-                  for (i, s) in saved.into_iter().enumerate() {
-                      div {
-                          class: if lens_now == Lens::Custom(i as u32) { "lens on" } else { "lens" },
-                          onclick: move |_| { let n = chose_lens(atlas.read().clone(), Lens::Custom(i as u32)); atlas.set(n); },
-                          span { "{s.name}" }
-                      }
-                  }
-                  input {
-                      class: "prompt",
-                      r#type: "text",
-                      value: "{draft}",
-                      placeholder: "Name = show(X) :- kind(X, \"Agent\").",
-                      oninput: move |e: Event<FormData>| { let n = crate::nav::with_draft(atlas.read().clone(), e.value()); atlas.set(n); },
-                  }
-                  span { class: "btn", onclick: move |_| saved_lens(atlas), "Save lens" }
-                  div { class: "h", "Kinds" }
-                  for (k, n) in kind_counts(&g) {
-                      div { class: "kind",
-                          span { class: "swatch", style: "background: #{colour_of(&k) >> 8:06x};" }
-                          span { "{kind_name(&k)}" }
-                          span { class: "count", "{n}" }
-                      }
+                  span { class: "rsep" }
+                  span { class: "rb", onclick: move |_| { let n = toggled_drawer(atlas.read().clone(), Drawer::Lenses); atlas.set(n); },
+                      {ic(Icon::Star, mute_c, 16.0)}
                   }
               }
               div { class: "canvas", id: "atlas-canvas-box",
@@ -622,7 +657,11 @@ app = rust
                                   return;
                               }
                           }
-                          let n = released(a0.clone(), x, y);
+                          let mut n = released(a0.clone(), x, y);
+                          // A click on the graph closes the lens drawer unless it is pinned.
+                          if click && n.drawer == Some(Drawer::Lenses) && !n.pinned {
+                              n = toggled_drawer(n, Drawer::Lenses);
+                          }
                           atlas.set(n);
                           if let Some(h) = hot {
                               hot_effect(w_hot.clone(), atlas, &a0, h);
@@ -630,161 +669,216 @@ app = rust
                       },
                   }
                   {composer(wiring.clone(), atlas, &a)}
-                  {palette(atlas, &a)}
-              }
-              div { class: "right",
+                  {popover(wiring.clone(), atlas, &a)}
                   {marked_panel(wiring.clone(), atlas, &a)}
-                  {inspector(wiring.clone(), atlas, &a, selected.clone())}
-              }
-          }
-          div { class: "timeline",
-              span { class: "btn", onclick: move |_| { let n = live(atlas.read().clone()); atlas.set(n); }, "Live" }
-              span { "{clock(a.start)}" }
-              div { class: "track",
-                  for i in 0..segments() {
-                      {segment(w_time.clone(), atlas, &a, i, marker)}
-                  }
-              }
-              span { "{clock(a.latest)}" }
-              span { class: if rewound_now { "when rewound" } else { "when" },
-                  if rewound_now { "as of {clock(at)}" } else { "live · {clock(at)}" }
+                  {empty_state(atlas, &a)}
+                  {palette(atlas, &a)}
+                  if lenses_open { {lens_drawer(atlas, &a)} }
+                  if history_open { {history_drawer(wiring.clone(), atlas, &a)} }
               }
           }
           div { class: "status",
-              span { class: if rewound_now { "dot past" } else { "dot" } }
-              span { "source " b { "{wiring.source.0.name()}" } }
-              span { "commands " b { "{wiring.commands.0.name()}" } }
-              span { b { "{g.nodes.len()}" } " nodes · " b { "{g.edges.len()}" } " edges · cursor " b { "{a.graph.cursor}" } }
-              span { "{a.status}" }
-          }
-      }
-  }
-
--- One segment of the timeline: a click rewinds to its instant (the last one
--- goes live).
-segment : Wiring -> Signal Atlas -> &Atlas -> usize -> f64 -> Element
-segment w atlas a i marker = rust
-  let mut atlas = atlas;
-  let n = segments();
-  let frac = (i as f64 + 1.0) / n as f64;
-  let here = ((marker * n as f64).ceil() as usize).max(1) - 1 == i;
-  let class = if here { "seg at" } else if frac <= marker { "seg past" } else { "seg" };
-  let t = time_at(a, frac);
-  let last = i + 1 == n;
-  rsx! {
-      div {
-          class: "{class}",
-          onclick: move |_| {
-              if last {
-                  let next = live(atlas.read().clone());
-                  atlas.set(next);
+              if rewound_now {
+                  span { class: "host past", span { class: "dot past" } "As of {clock(at)}" }
               } else {
-                  rewind(w.clone(), atlas, t);
+                  span { class: "host", span { class: "dot" } "Live" }
               }
-          },
-      }
-  }
-
--- The inspector: the selected node's kind, state, properties and edges, and
--- the actions its kind offers.
-inspector : Wiring -> Signal Atlas -> &Atlas -> Option Node -> Element
-inspector w atlas a selected = rust
-  let mut atlas = atlas;
-  let Some(n) = selected else {
-      return rsx! {
-          div { class: "h", "Inspector" }
-          div { class: "empty", "Click a node to inspect it, click a session again to open its chat. Drag to pan; + and − zoom." }
-      };
-  };
-  let g = shown(a).clone();
-  let st = state_of(&n);
-  let chip = match st.as_str() {
-      "waiting" => "chip wait",
-      "running" | "busy" | "green" => "chip run",
-      "red" | "stopped" => "chip bad",
-      _ => "chip",
-  };
-  let now = a.as_of.unwrap_or(a.latest);
-  let edges = edges_of(&g, &n.id);
-  let actions = if a.as_of.is_some() { Vec::new() } else { actions_for(&n) };
-  let expanded = a.expanded.contains(&n.id);
-  let id = n.id.clone();
-  let open_id = n.id.clone();
-  let is_session = n.kind == crate::model::Kind::Agent;
-  let is_open = a.opened.contains(&n.id);
-  let is_agent = actions.contains(&crate::actions::Action::SendPrompt);
-  let prompt = a.prompt.clone();
-  rsx! {
-      div { class: "h", "Inspector · {kind_name(&n.kind)}" }
-      div { class: "title", "{n.label}" }
-      div { class: "chips",
-          if !st.is_empty() { span { class: "{chip}", "{st}" } }
-          span { class: "chip", "since {clock(n.since)} · {age((now - n.since).max(0))}" }
-      }
-      div { class: "kv",
-          div { class: "row", span { class: "k", "id" } span { class: "v", "{n.id}" } }
-          for (k, v) in n.props.clone() {
-              if k != "state" {
-                  div { class: "row", span { class: "k", "{k}" } span { class: "v", "{v}" } }
+              span { class: "host", {ic(Icon::Mesh, mute_c, 14.0)} "fleet" }
+              for (name, icon, off) in hosts {
+                  span { class: if off { "host off" } else { "host" },
+                      {ic(icon, if off { faint_c } else { mute_c }, 14.0)}
+                      if off { "{name} offline" } else { "{name}" }
+                  }
+              }
+              span { class: "spacer" }
+              if failed {
+                  span { class: "hints err", "{a.status}" }
+              } else {
+                  span { class: "hints", "Space+drag pans · scroll zooms · double-click opens in place · ⌫ goes back" }
               }
           }
       }
-      if is_agent && a.as_of.is_none() {
+  }
+
+-- The lens drawer: the lenses with their counts, the saved ones (and a new
+-- one being written), the kinds with theirs. Over the graph, never moving it.
+lens_drawer : Signal Atlas -> &Atlas -> Element
+lens_drawer atlas a = rust
+  let mut atlas = atlas;
+  let g = shown(a).clone();
+  let lens_now = a.lens;
+  let need = needing(a);
+  let saved = a.saved.clone();
+  let draft = a.draft.clone();
+  let pinned = a.pinned;
+  let (mute_c, accent_c) = (mute(), accent());
+  rsx! {
+      div { class: "drawer",
+          div { class: "dhead",
+              span { "Lenses and kinds" }
+              span { class: if pinned { "btn icon on" } else { "btn icon" }, onclick: move |_| { let n = toggled_pin(atlas.read().clone()); atlas.set(n); }, {ic(Icon::Pin, if pinned { accent_c } else { mute_c }, 14.0)} }
+              span { class: "btn icon", onclick: move |_| { let n = toggled_drawer(atlas.read().clone(), Drawer::Lenses); atlas.set(n); }, {ic(Icon::Close, mute_c, 14.0)} }
+          }
+          for l in lenses() {
+              div {
+                  class: if l == lens_now { "lens on" } else { "lens" },
+                  onclick: move |_| { let n = picked_lens(atlas.read().clone(), l); atlas.set(n); },
+                  {ic(crate::nav::lens_icon(l), if l == lens_now { accent_c } else { mute_c }, 16.0)}
+                  span { class: "grow", "{lens_name(l)}" }
+                  if l == Lens::WaitingOnMe {
+                      if need > 0 { span { class: "badge", "{need}" } }
+                  } else if l == Lens::Everything {
+                      span { class: "n", "no filter" }
+                  } else {
+                      span { class: "n", "{lens_count(&g, l)}" }
+                  }
+              }
+          }
+          div { class: "h", "SAVED" }
+          for (i, s) in saved.into_iter().enumerate() {
+              div {
+                  class: if lens_now == Lens::Custom(i as u32) { "lens on" } else { "lens" },
+                  onclick: move |_| { let n = picked_lens(atlas.read().clone(), Lens::Custom(i as u32)); atlas.set(n); },
+                  {ic(Icon::Star, mute_c, 16.0)}
+                  span { class: "grow", "{s.name}" }
+              }
+          }
           input {
               class: "prompt",
               r#type: "text",
-              value: "{prompt}",
-              placeholder: "a prompt for this session",
-              oninput: move |e: Event<FormData>| { let next = with_prompt(atlas.read().clone(), e.value()); atlas.set(next); },
+              value: "{draft}",
+              placeholder: "Name = show(X) :- kind(X, \"Agent\").",
+              oninput: move |e: Event<FormData>| { let n = crate::nav::with_draft(atlas.read().clone(), e.value()); atlas.set(n); },
           }
-      }
-      div { class: "btns",
-          for act_now in actions {
-              span {
-                  class: if is_primary(act_now) { "btn pri" } else if act_now == crate::actions::Action::Stop || act_now == crate::actions::Action::Deny { "btn warn" } else { "btn" },
-                  onclick: {
-                      let w = w.clone();
-                      let n = n.clone();
-                      move |_| act(w.clone(), atlas, n.clone(), act_now)
-                  },
-                  "{action_label(act_now)}"
+          span { class: "btn small", onclick: move |_| saved_lens(atlas), {ic(Icon::Plus, mute_c, 14.0)} "Save lens" }
+          div { class: "h", "KINDS · ALL SHOWN" }
+          for (k, n) in kind_counts(&g) {
+              div { class: "kind",
+                  {ic(crate::icons::kind_icon(&k), crate::icons::kind_colour(&k), 14.0)}
+                  span { class: "grow", "{crate::icons::kind_label(&k)}" }
+                  span { class: "n", "{n}" }
               }
           }
-          if is_session {
-              span {
-                  class: "btn",
-                  onclick: move |_| { let next = toggled_open(atlas.read().clone(), open_id.clone()); atlas.set(next); },
-                  if is_open { "Close chat" } else { "Open chat" }
-              }
-          }
-          span {
-              class: "btn",
-              onclick: move |_| { let next = toggled_expand(atlas.read().clone(), id.clone()); atlas.set(next); },
-              if expanded { "Collapse" } else { "Expand neighbours" }
-          }
-      }
-      div { class: "h", "Edges · {edges.len()}" }
-      for e in edges {
-          {edge_row(atlas, &g, &n.id, e.clone(), now)}
-      }
-      if a.as_of.is_some() {
-          div { class: "empty", "Rewound: actions are off. Live to act." }
       }
   }
 
-edge_row : Signal Atlas -> &crate::model::Graph -> &str -> crate::model::Edge -> i64 -> Element
-edge_row atlas g here e now = rust
+-- The History drawer: a lane per host over the chosen window, the
+-- playhead where the graph is shown; a click on a lane rewinds there.
+history_drawer : Wiring -> Signal Atlas -> &Atlas -> Element
+history_drawer w atlas a = rust
   let mut atlas = atlas;
-  let outgoing = e.from == here;
-  let other = if outgoing { e.to.clone() } else { e.from.clone() };
-  let label = g.nodes.get(&other).map(|o| o.label.clone()).unwrap_or_else(|| other.clone());
-  let arrow = if outgoing { "→" } else { "←" };
-  let waited = if e.pred == "waits_for" { format!(" · {}", age((now - e.since).max(0))) } else { String::new() };
+  let now = a.latest;
+  let (lo, hi) = crate::history::window(a.span, now);
+  let lanes = crate::history::lanes(&a.log, &a.graph, lo, hi);
+  let axis = crate::history::axis(lo, hi);
+  let shown_at = a.as_of.unwrap_or(hi);
+  let head = crate::history::frac(shown_at, lo, hi);
+  let span_now = a.span;
+  let tip = lanes.iter().flat_map(|l| l.events.iter()).rfind(|e| e.asks).cloned();
+  let width = a.camera.width.max(400.0);
+  let track = (width - 134.0).max(100.0);
+  let (mute_c, accent_c) = (mute(), accent());
+  let w_rewind = w.clone();
   rsx! {
-      div {
-          class: "edge",
-          onclick: move |_| { let next = select(atlas.read().clone(), other.clone()); atlas.set(next); },
-          span { class: "p", "{arrow} {e.pred}{waited}" }
-          span { "{label}" }
+      div { class: "hist",
+          div { class: "hh",
+              {ic(Icon::History, accent_c, 16.0)}
+              b { "History" }
+              span { class: "seg",
+                  for s in crate::history::spans() {
+                      span { class: if s == span_now { "sb on" } else { "sb" }, onclick: move |_| { let n = with_span(atlas.read().clone(), s); atlas.set(n); }, "{crate::history::span_name(s)}" }
+                  }
+              }
+              span { class: "hint", "Drag the line to see the graph as it was. Nothing moves." }
+              span { class: "spacer" }
+              span { class: "btn live", onclick: move |_| { let n = live(atlas.read().clone()); atlas.set(n); }, span { class: "dot" } "Back to live" }
+              span { class: "btn icon", onclick: move |_| { let n = toggled_drawer(atlas.read().clone(), Drawer::History); atlas.set(n); }, {ic(Icon::Close, mute_c, 14.0)} }
+          }
+          div { class: "lanes",
+              for l in lanes {
+                  div { class: "lane",
+                      span { class: "ln", {ic(l.icon, mute_c, 14.0)} "{l.label}" }
+                      for (from, to) in l.spans.clone() {
+                          span { class: "span", style: "left: {from * track}px; width: {(to - from) * track}px;" }
+                      }
+                      for e in l.events.clone() {
+                          span {
+                              class: if e.asks { "ev asks" } else { "ev" },
+                              style: "left: {e.at * track - 8.0}px;",
+                              onclick: {
+                                  let w = w_rewind.clone();
+                                  let t = lo + ((hi - lo) as f64 * e.at) as i64;
+                                  move |_| rewind(w.clone(), atlas, t)
+                              },
+                              {ic(e.icon, e.colour, 11.0)}
+                          }
+                      }
+                  }
+              }
+              div { class: "head", style: "left: {120.0 + head * track}px;" }
+              if let Some(t) = tip {
+                  span { class: "tip", style: if t.at > 0.7 { format!("right: {}px;", 14.0 + (1.0 - t.at) * track) } else { format!("left: {}px;", 120.0 + t.at * track - 10.0) }, "{t.tip}" }
+              }
+          }
+          div { class: "axis",
+              for t in axis {
+                  span { "{t}" }
+              }
+          }
+      }
+  }
+
+-- A selected thing that is not a session (a file, a branch, a PR, a
+-- request): a small card under it with its properties and actions.
+popover : Wiring -> Signal Atlas -> &Atlas -> Element
+popover w atlas a = rust
+  let Some((x, y, n)) = crate::nav::popover_at(a) else {
+      return rsx! {};
+  };
+  let actions = if a.as_of.is_some() { Vec::new() } else { actions_for(&n) };
+  let props: Vec<(String, String)> = n.props.iter().filter(|p| p.0 != "output" && p.0 != "text").take(8).cloned().collect();
+  rsx! {
+      div { class: "popover", style: "left: {x}px; top: {y}px;",
+          div { class: "ptitle", {ic(crate::icons::node_icon(&n), crate::icons::kind_colour(&n.kind), 14.0)} b { "{n.label}" } }
+          for (k, v) in props {
+              div { class: "row", span { class: "k", "{k}" } span { class: "v", "{v}" } }
+          }
+          if !actions.is_empty() {
+              div { class: "btns",
+                  for act_now in actions {
+                      span {
+                          class: if is_primary(act_now) { "btn pri" } else { "btn" },
+                          onclick: {
+                              let w = w.clone();
+                              let n = n.clone();
+                              move |_| act(w.clone(), atlas, n.clone(), act_now)
+                          },
+                          "{action_label(act_now)}"
+                      }
+                  }
+              }
+          }
+      }
+  }
+
+-- Nothing to show: not connected, or a lens that matches nothing (a card in
+-- the canvas's middle, not plain text).
+empty_state : Signal Atlas -> &Atlas -> Element
+empty_state atlas a = rust
+  let mut atlas = atlas;
+  if !a.layout.bodies.is_empty() {
+      return rsx! {};
+  }
+  let nothing = shown(a).nodes.is_empty();
+  let why = a.status.clone();
+  rsx! {
+      div { class: "empty-card",
+          if nothing {
+              b { "Not connected to vpilot" }
+              div { class: "sub", "{why}" }
+          } else {
+              b { "Nothing matches this lens" }
+              span { class: "btn", onclick: move |_| { let n = picked_lens(atlas.read().clone(), Lens::Everything); atlas.set(n); }, "Clear filter" }
+          }
       }
   }

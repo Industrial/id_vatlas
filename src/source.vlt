@@ -59,6 +59,10 @@ scripted_with log = Scripted {
 pub demo_source : Scripted
 demo_source = scripted_with $ demo::history ()
 
+-- A demo scene's source ("fleet", "target").
+pub scene_source : &str -> Scripted
+scene_source name = scripted_with $ demo::scene_history name
+
 -- A copy of the log.
 pub log_of : &Scripted -> Vec Delta
 log_of s = (s.log.lock ().map (\l -> l.clone ())).unwrap_or_default ()

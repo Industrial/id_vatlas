@@ -60,49 +60,95 @@ role_of n =
   | content_kinds ().contains (&k.as_str ()) = Content
   | _                                        = Chip
 
--- Sizes, in world units.
+-- Sizes, in world units (docs/design/target-ui.md §3.4, at 100 %: one world
+-- unit is one pixel).
 pub card_w : f64
-card_w = 232.0
+card_w = 280.0
 
+-- A card with its latest line; without one; with a todo bar too.
 pub card_h : f64
-card_h = 132.0
+card_h = 112.0
+
+card_short : f64
+card_short = 96.0
+
+card_todo : f64
+card_todo = 148.0
+
+-- A subagent beside an open card is narrower (indented under it).
+sub_w : f64
+sub_w = 252.0
 
 pub open_w : f64
-open_w = 476.0
+open_w = 516.0
 
 pub open_h : f64
-open_h = 664.0
+open_h = 680.0
 
 pub chip_w : f64
-chip_w = 228.0
+chip_w = 236.0
 
 pub chip_h : f64
-chip_h = 36.0
+chip_h = 32.0
 
--- A container's padding, its header, the gap between its cards.
+chip_gap : f64
+chip_gap = 16.0
+
+-- A container's padding, the space above its first card, the gap between
+-- its cards.
 pad : f64
 pad = 12.0
 
 head : f64
-head = 28.0
+head = 14.0
 
 gap : f64
-gap = 12.0
+gap = 14.0
 
 -- A region's padding and header.
 rpad : f64
 rpad = 16.0
 
-rhead : f64
-rhead = 40.0
+pub rhead : f64
+rhead = 48.0
 
--- The space between regions.
-rgap : f64
-rgap = 96.0
+-- The space between a region's columns, and the least between two blocks
+-- in a column.
+col_gap : f64
+col_gap = 24.0
 
--- An empty slot's placeholder ("Start a session here").
-empty_h : f64
+row_gap : f64
+row_gap = 20.0
+
+-- The space between regions: beside, and above one another.
+rgap_x : f64
+rgap_x = 80.0
+
+rgap_y : f64
+rgap_y = 20.0
+
+-- An empty slot ("+ Start a session in slot N").
+pub empty_h : f64
 empty_h = 76.0
+
+-- What lives outside every host (a PR, an issue): a small card.
+out_w : f64
+out_w = 304.0
+
+out_h : f64
+out_h = 70.0
+
+-- An open card's chips and subagents sit in the next column, indented so
+-- their edges come in from the left.
+indent : f64
+indent = 40.0
+
+-- A region with nothing in it (an offline host) is still this big.
+region_min_w : f64
+region_min_w = 336.0
+
+region_min_h : f64
+region_min_h = 150.0
 
 -- The synthetic region for what lives outside every host.
 pub elsewhere : String
@@ -240,13 +286,30 @@ laid_out g v opened =
   slot_host = ((slots.iter ()).map (\s -> (s.clone (), host_of_container g (&ix) s))).collect () : BTreeMap String (Option String)
   card_group = ((cards.iter ()).map (\c -> (c.clone (), group_for g (&ix) (&ids) c))).collect () : BTreeMap String String
   chip_place = ((chips.iter ()).map (\c -> (c.clone (), chip_place g (&ix) (&card_group) (&slot_host) (&hosts) c))).collect () : BTreeMap String (String, Option String)
-  regions = ((hosts.clone ().into_iter ()).chain (region_needed (&card_group) (&chip_place))).collect () : Vec String
+  ranked = ranked_hosts g (&hosts) (&card_group) (&slot_host)
+  regions = ((ranked.into_iter ()).chain (region_needed (&card_group) (&chip_place))).collect () : Vec String
   placed = regions.iter ().fold (Vec::new ()) (\acc r -> acc_region acc g (&ix) r (&slots) (&slot_host) (&card_group) (&chip_place) opened)
   shelved = shelf (&placed)
   Layout {
     bodies = shelved.into_iter ().collect (),
     owner = contents,
   }
+
+-- Hosts in the order their regions are shelved: reachable ones first, the
+-- busiest first among them, then by id.
+ranked_hosts : &Graph -> &[String] -> &BTreeMap String String -> &BTreeMap String (Option String) -> Vec String
+ranked_hosts g hosts card_group slot_host =
+  mut out = hosts.to_vec ()
+  out.sort_by_key (\h -> (((g.nodes.get (h.as_str ())).is_some_and (\n -> offline n)), usize::MAX - cards_on card_group slot_host h, h.clone ()))
+  out
+
+-- How many cards a host's slots and own sessions hold.
+cards_on : &BTreeMap String String -> &BTreeMap String (Option String) -> &String -> usize
+cards_on card_group slot_host h = (card_group.values ().filter (\grp -> region_of_group grp slot_host == Some (h.clone ()))).count ()
+
+-- A host that cannot be reached (vpilot or the mesh says so).
+pub offline : &Node -> bool
+offline n = crate::model::state_of n == "offline"
 
 -- A card's container id among what is laid out (elsewhere's own group when
 -- it has no host there).
@@ -292,34 +355,45 @@ region_needed card_group chip_place =
   | _   = Vec::new ()
 
 -- One region's boxes, relative to its top-left corner, appended (with the
--- region's own box first, at the origin).
+-- region's own box first, at the origin). Its content is blocks: each slot
+-- (a dashed container with its cards), the host's own sessions, an open
+-- card's chips and subagents (beside it, not in its slot: the open card
+-- fills that), and what sits in the region on its own (a repository; a PR
+-- or an issue elsewhere). Blocks go top to bottom in columns as tall as the
+-- tallest block, left to right; a shorter column spreads its blocks out.
 acc_region : Vec (String, Body) -> &Graph -> &Index -> &String -> &[String] -> &BTreeMap String (Option String) -> &BTreeMap String String -> &BTreeMap String (String, Option String) -> &BTreeSet String -> Vec (String, Body)
 acc_region acc g ix r slots slot_host card_group chip_place opened =
   mine = ((slots.iter ().filter (\s -> (slot_host.get (s.as_str ())).cloned ().flatten () == Some (r.clone ()))).cloned ()).collect () : Vec String
   own = host_group r
   has_own = card_group.values ().any (\grp -> *grp == own)
-  owns = ([own].into_iter ().filter (\_o -> has_own)).collect () : Vec String
+  owns = ([own.clone ()].into_iter ().filter (\_o -> has_own)).collect () : Vec String
   groups = ((mine.into_iter ()).chain owns).collect () : Vec String
-  cols = groups.iter ().fold (Vec::new ()) (\cs grp -> with_column cs g ix grp card_group chip_place opened rpad rhead r)
-  inner_w = cols_width (&cols)
-  chips_x = rpad + inner_w + either (inner_w > 0.0) 24.0 0.0
-  -- A chip whose session is in one of this region's columns sits beside it
-  -- there; the rest (a host's repositories, what is elsewhere) on the right.
-  placed = ((cols.iter ().flat_map (\c -> c.2.iter ().map (\b -> b.0.clone ()))).collect () : BTreeSet String)
-  wanted_chips = (((chip_place.iter ()).filter (\p -> p.1.0 == *r && !(placed_card (&p.1.1) (&placed)))).map (\p -> (p.0.clone (), p.1.1.clone ()))).collect () : Vec (String, Option String)
-  boxes = (cols.iter ().flat_map (\c -> c.2.clone ())).collect () : Vec (String, Body)
-  outside = *r == elsewhere ()
-  cw =
-    | outside = 340.0
-    | _       = chip_w
-  ch =
-    | outside = 48.0
-    | _       = chip_h
-  chips = wanted_chips.iter ().fold (Vec::new ()) (\cs p -> with_chip cs g (&boxes) p chips_x cw ch rhead r)
-  chips_bottom = (chips.iter ().map (\c -> c.1.y + c.1.h)).fold rhead (\a b -> a.max b)
-  cols_bottom = (cols.iter ().map (\c -> rhead + c.1)).fold rhead (\a b -> a.max b)
-  w = (chips_x + either (chips.is_empty ()) 0.0 cw + rpad).max 220.0
-  h = (cols_bottom.max chips_bottom + rpad).max 120.0
+  here = ((card_group.iter ().filter (\p -> groups.contains (p.1))).map (\p -> p.0.clone ())).collect () : Vec String
+  open_here = ((here.iter ().filter (\c -> opened.contains (c.as_str ()))).cloned ()).collect () : BTreeSet String
+  sat_cards = ((here.iter ().filter (\c -> !opened.contains (c.as_str ()) && (spawned_by g ix c).is_some_and (\s -> open_here.contains (&s)))).cloned ()).collect () : Vec String
+  sat_chips = (((chip_place.iter ()).filter (\p -> p.1.0 == *r && p.1.1.as_ref ().is_some_and (\c -> open_here.contains (c)))).map (\p -> p.0.clone ())).collect () : Vec String
+  away = ((sat_cards.iter ()).chain (sat_chips.iter ())).cloned ().collect () : BTreeSet String
+  containers = ((groups.iter ()).map (\grp -> container_block g ix grp card_group chip_place opened (&away) r)).collect () : Vec (String, Column)
+
+  firsts = ((containers.iter ().filter (\c -> holds_open c opened)).map (\c -> c.1.clone ())).collect () : Vec Column
+  slots_rest = ((containers.iter ().filter (\c -> !holds_open c opened && !c.0.starts_with "group:")).map (\c -> c.1.clone ())).collect () : Vec Column
+  group_rest = ((containers.iter ().filter (\c -> !holds_open c opened && c.0.starts_with "group:")).map (\c -> c.1.clone ())).collect () : Vec Column
+  chips_b = chip_block g (&sat_chips) r
+  subs_b = sub_block g ix (&sat_cards) opened r
+  -- What is in no block: the region's own chips.
+  inside = ((containers.iter ().flat_map (\c -> c.1.2.iter ().map (\b -> b.0.clone ()))).chain (away.iter ().cloned ())).collect () : BTreeSet String
+  mut loose = ((((chip_place.iter ()).filter (\p -> p.1.0 == *r && !inside.contains (p.0))).map (\p -> p.0.clone ())).collect ()) : Vec String
+  loose.sort_by_key (\id -> (loose_rank g id, id.clone ()))
+  loose_b = loose_block g (&loose) (*r == elsewhere ()) r
+  blocks = ((((((firsts.into_iter ()).chain slots_rest).chain chips_b).chain group_rest).chain subs_b).chain loose_b).collect () : Vec Column
+  packed = packed_blocks (&blocks)
+  boxes = moved (&packed.2) rpad rhead
+  w =
+    | blocks.is_empty () = region_min_w
+    | _                  = (rpad + packed.0 + rpad).max region_min_w
+  h =
+    | blocks.is_empty () = region_min_h
+    | _                  = rhead + packed.1 + rpad
   label = ((g.nodes.get (r.as_str ())).map (\n -> n.label.clone ())).unwrap_or ("elsewhere".to_string ())
   region = Body {
     x = 0.0,
@@ -332,12 +406,115 @@ acc_region acc g ix r slots slot_host card_group chip_place opened =
   }
   mut out = acc
   out.push ((r.clone (), region))
-  out.extend ((boxes.into_iter ()).chain chips)
+  out.extend boxes
   out
 
--- Whether a chip's session is among `placed`.
-placed_card : &Option String -> &BTreeSet String -> bool
-placed_card card placed = card.as_ref ().is_some_and (\c -> placed.contains (c))
+-- One container as a block at the origin, without what sits beside an open
+-- card (`away`).
+container_block : &Graph -> &Index -> &String -> &BTreeMap String String -> &BTreeMap String (String, Option String) -> &BTreeSet String -> &BTreeSet String -> &String -> (String, Column)
+container_block g ix grp card_group chip_place opened away r =
+  cg = ((card_group.iter ().filter (\p -> !away.contains (p.0))).map (\p -> (p.0.clone (), p.1.clone ()))).collect () : BTreeMap String String
+  cp = ((chip_place.iter ().filter (\p -> !away.contains (p.0))).map (\p -> (p.0.clone (), p.1.clone ()))).collect () : BTreeMap String (String, Option String)
+  cols = with_column (Vec::new ()) g ix grp (&cg) (&cp) opened 0.0 0.0 r
+  (grp.clone (), (cols.into_iter ().next ()).unwrap_or ((0.0, 0.0, Vec::new ())))
+
+-- An open card's chips, stacked, indented.
+chip_block : &Graph -> &[String] -> &String -> Vec Column
+chip_block g ids r =
+  bodies = ((ids.iter ().enumerate ()).map (\p -> (p.1.clone (), Body {
+    x = indent,
+    y = (p.0 as f64) * (chip_h + chip_gap),
+    w = chip_w,
+    h = chip_h,
+    role = Chip,
+    parent = Some r.clone (),
+    label = ((g.nodes.get (p.1.as_str ())).map (\n -> n.label.clone ())).unwrap_or_default (),
+  }))).collect () : Vec (String, Body)
+  h = (ids.len () as f64) * (chip_h + chip_gap) - chip_gap
+  | ids.is_empty () = Vec::new ()
+  | _               = [(indent + chip_w, h, bodies)].to_vec ()
+
+-- An open card's subagents, stacked, indented and narrower.
+sub_block : &Graph -> &Index -> &[String] -> &BTreeSet String -> &String -> Vec Column
+sub_block g ix ids opened r =
+  sizes = ((ids.iter ()).map (\c -> (c.clone (), (sub_w, (size_of g ix c opened true).1)))).collect () : Vec (String, (f64, f64))
+  bodies = sizes.iter ().fold (Vec::new ()) (\acc s -> with_card acc s (indent - pad) 0.0 r)
+  h = (bodies.last ().map (\b -> b.1.y + b.1.h)).unwrap_or 0.0
+  _ix = ix
+  | ids.is_empty () = Vec::new ()
+  | _               = [(indent + sub_w, h, bodies)].to_vec ()
+
+-- What sits in a region on its own: chips, or (elsewhere) small cards.
+loose_block : &Graph -> &[String] -> bool -> &String -> Vec Column
+loose_block g ids outside r =
+  w =
+    | outside = out_w
+    | _       = chip_w
+  bh =
+    | outside = out_h
+    | _       = chip_h
+  step = bh + gap
+  bodies = ((ids.iter ().enumerate ()).map (\p -> (p.1.clone (), Body {
+    x = 0.0,
+    y = (p.0 as f64) * step,
+    w,
+    h = bh,
+    role = Chip,
+    parent = Some r.clone (),
+    label = ((g.nodes.get (p.1.as_str ())).map (\n -> n.label.clone ())).unwrap_or_default (),
+  }))).collect () : Vec (String, Body)
+  | ids.is_empty () = Vec::new ()
+  | _               = [(w, (ids.len () as f64) * step - gap, bodies)].to_vec ()
+
+-- PRs before issues before tasks before the rest.
+loose_rank : &Graph -> &String -> u8
+loose_rank g id =
+  k = (g.nodes.get (id.as_str ())).map (\n -> n.kind.clone ())
+  | k == Some Kind::PullRequest = 0
+  | k == Some Kind::Issue       = 1
+  | k == Some Kind::Task        = 2
+  | _                           = 3
+
+-- Blocks in columns: (width, height, boxes) of the whole. A column is as
+-- tall as the tallest block; when everything fits in under twice that, one
+-- column holds it all.
+packed_blocks : &[Column] -> Column
+packed_blocks blocks =
+  tallest = (blocks.iter ().map (\b -> b.1)).fold zero (\a b -> a.max b)
+  total = (blocks.iter ().map (\b -> b.1 + row_gap)).fold zero (\a b -> a + b) - row_gap
+  tall =
+    | total <= 1.8 * tallest = total
+    | _                      = tallest
+  cols = blocks.iter ().fold (Vec::new ()) (\cs b -> with_block cs b tall)
+  placed = cols.iter ().fold ((zero, zero, Vec::new ())) (\acc col -> with_col acc col tall)
+  (placed.0 - col_gap, placed.1, placed.2)
+
+-- A block into the last column while it fits under `tall`, else a new one.
+with_block : Vec (Vec Column) -> &Column -> f64 -> Vec (Vec Column)
+with_block cs b tall =
+  used = (cs.last ().map (\c -> (c.iter ().map (\x -> x.1 + row_gap)).fold zero (\a v -> a + v))).unwrap_or 0.0
+  fits = cs.last ().is_some () && used + b.1 <= tall + 0.5
+  mut out = cs
+  | fits =
+    last = out.len () - 1
+    out[last].push (b.clone ())
+  | _ =
+    out.push ([b.clone ()].to_vec ())
+  out
+
+-- A column at x = acc.0, its blocks spread over `tall`: (next x, height,
+-- boxes so far).
+with_col : Column -> &Vec Column -> f64 -> Column
+with_col acc col tall =
+  sum = (col.iter ().map (\b -> b.1)).fold zero (\a v -> a + v)
+  k = col.len () as f64
+  spread =
+    | k > 1.5 = ((tall - sum) / (k - 0.5)).max row_gap
+    | _       = row_gap
+  w = (col.iter ().map (\b -> b.0)).fold zero (\a v -> a.max v)
+  laid = col.iter ().fold ((zero, Vec::new ())) (\a b -> (a.0 + b.1 + spread, ((a.1.into_iter ()).chain (moved (&b.2) acc.0 a.0)).collect ()))
+  h = laid.0 - spread
+  (acc.0 + w + col_gap, acc.1.max h, ((acc.2.into_iter ()).chain laid.1).collect ())
 
 -- `a` when `test`, else `b`.
 pub either : bool -> f64 -> f64 -> f64
@@ -369,16 +546,16 @@ with_column cs g ix grp card_group chip_place opened left y r =
   members = ((everyone.iter ().filter (\c -> !branches.contains (c))).cloned ()).collect () : Vec String
   tops = ((members.iter ().filter (\c -> !is_sub_in g ix c (&members))).cloned ()).collect () : Vec String
   ordered = (tops.iter ().flat_map (\t -> with_subs g ix t (&members))).collect () : Vec String
-  sized = ((ordered.iter ()).map (\c -> (c.clone (), size_of c opened (is_sub_in g ix c (&members))))).collect () : Vec (String, (f64, f64))
+  sized = ((ordered.iter ()).map (\c -> (c.clone (), size_of g ix c opened (is_sub_in g ix c (&members))))).collect () : Vec (String, (f64, f64))
   inner = (sized.iter ().map (\s -> s.1.0)).fold card_w (\a b -> a.max b)
   column = sized.iter ().fold (Vec::new ()) (\acc s -> with_card acc s x (y + head) grp)
   -- Heights first; the branches' x once the chips' column is known.
-  placed = branches.iter ().fold (Vec::new ()) (\acc c -> with_branch acc g ix (&column) c (size_of c opened false) 0.0 (y + head) grp)
+  placed = branches.iter ().fold (Vec::new ()) (\acc c -> with_branch acc g ix (&column) c (size_of g ix c opened false) 0.0 (y + head) grp)
   side_w = (placed.iter ().map (\b -> b.1.w + 16.0)).fold zero (\a b -> a.max b)
   laid = (column.iter ().chain (placed.iter ())).cloned ().collect () : Vec (String, Body)
   -- The chips of these sessions, in a column right of the cards, each at its
   -- session's height: their edges never cross another card.
-  mine = ((chip_place.iter ().filter (\p -> p.1.1.as_ref ().is_some_and (\c -> members.contains (c)))).map (\p -> (p.0.clone (), p.1.1.clone ()))).collect () : Vec (String, Option String)
+  mine = ((chip_place.iter ().filter (\p -> p.1.0 == *r && p.1.1.as_ref ().is_some_and (\c -> members.contains (c)))).map (\p -> (p.0.clone (), p.1.1.clone ()))).collect () : Vec (String, Option String)
   chip_x = x + pad + inner + 16.0
   chips = mine.iter ().fold (Vec::new ()) (\cs p -> with_chip cs g (&laid) p chip_x chip_w chip_h (y + head) grp)
   -- Branches right of the chips: no chip's edge crosses a branch.
@@ -391,7 +568,7 @@ with_column cs g ix grp card_group chip_place opened left y r =
   w = inner + 2.0 * pad + side_w + either (chips.is_empty ()) 0.0 (chip_w + 16.0)
   bottom = ((cards.iter ()).chain (chips.iter ())).map (\c -> c.1.y + c.1.h - y)
   body_h =
-    | cards.is_empty () = empty_h + gap
+    | cards.is_empty () = empty_h - head
     | _                 = bottom.fold zero (\a b -> a.max b) - head + gap
   h = head + body_h
   label = container_label g grp
@@ -415,14 +592,18 @@ container_label g grp =
   | n is Some n = slot_label n
   | _ = grp.clone ()
 
--- "slot 2 · microVM", "slot 2 · free".
+-- "slot 2 · microVM 10.233.2.2 · 4 vCPU", "slot 2 · free": what vpilot says
+-- of it, the parts it does not know left out.
 pub slot_label : &Node -> String
 slot_label n =
   num = ((node_prop n "slot").or (node_prop n "number")).unwrap_or ((n.label.trim_start_matches "agent-").to_string ())
   vm = node_prop n "vm"
+  ip = (vm.clone ()).filter (\v -> v.contains ('.'))
+  cpus = (node_prop n "vcpu").map (\k -> " · {k} vCPU")
   free = (node_prop n "state").as_deref () == Some "idle"
   | free          = "slot {num} · free"
-  | vm.is_some () = "slot {num} · microVM"
+  | ip is Some a  = "slot {num} · microVM {a}{cpus.unwrap_or_default ()}"
+  | vm.is_some () = "slot {num} · microVM{cpus.unwrap_or_default ()}"
   | _             = "slot {num}"
 
 is_sub_in : &Graph -> &Index -> &String -> &[String] -> bool
@@ -433,11 +614,23 @@ with_subs g ix t members =
   subs = ((members.iter ().filter (\c -> spawner_of g ix c == Some (t.clone ()))).cloned ()).collect () : Vec String
   ([t.clone ()].into_iter ().chain subs).collect ()
 
-size_of : &String -> &BTreeSet String -> bool -> (f64, f64)
-size_of c opened sub =
+-- A card's size: open, or by what it shows (a latest line, a todo bar).
+size_of : &Graph -> &Index -> &String -> &BTreeSet String -> bool -> (f64, f64)
+size_of g ix c opened sub =
+  n = g.nodes.get (c.as_str ())
+  has_todo = n.is_some_and (\n -> (node_prop n "todo").is_some ())
+  latest = n.is_some_and (\n -> (node_prop n "last").is_some ()) || (ins_of ix c).iter ().any (\e -> e.pred == "part_of" || e.pred == "session")
+  h =
+    | has_todo = card_todo
+    | latest = card_h
+    | _      = card_short
+  _sub = sub
   | opened.contains (c) = (open_w, open_h)
-  | sub                 = (card_w, 120.0)
-  | _                   = (card_w, card_h)
+  | _                   = (card_w, h)
+
+-- Whether a block holds an open card.
+holds_open : &(String, Column) -> &BTreeSet String -> bool
+holds_open c opened = c.1.2.iter ().any (\b -> opened.contains (b.0.as_str ()))
 
 with_card : Vec (String, Body) -> &(String, (f64, f64)) -> f64 -> f64 -> &String -> Vec (String, Body)
 with_card acc s x y grp =
@@ -496,8 +689,9 @@ with_chip acc g boxes p x w h start r =
   out
 
 -- Regions on shelves: the first at the origin, the next ones stacked in a
--- column beside it while they fit its height, then the next column. Each
--- region's boxes move with it.
+-- column beside it while they fit its height, then the next column. The
+-- regions of a column are as wide as its widest. Each region's boxes move
+-- with it.
 shelf : &[(String, Body)] -> Vec (String, Body)
 shelf placed =
   starts = (((placed.iter ().enumerate ()).filter (\p -> p.1.1.role == Region)).map (\p -> p.0)).collect () : Vec usize
@@ -506,7 +700,7 @@ shelf placed =
   -- about sqrt(n) - 1 columns, whichever is taller: a few hosts make two
   -- columns, thousands a square.
   first_h = (spans.first ().map (\s -> placed[s.0].1.h)).unwrap_or 0.0
-  rest_h = ((spans.iter ().skip 1).map (\s -> placed[s.0].1.h + rgap)).fold zero (\a b -> a + b)
+  rest_h = ((spans.iter ().skip 1).map (\s -> placed[s.0].1.h + rgap_y)).fold zero (\a b -> a + b)
   cols = (((spans.len () as f64).sqrt ()).ceil () - 1.0).max 1.0
   tall = first_h.max (rest_h / cols)
   start = Shelf {
@@ -516,7 +710,20 @@ shelf placed =
     origins = Vec::new (),
   }
   done = spans.iter ().fold start (\acc s -> shelved acc (&placed[s.0].1) tall)
-  ((spans.iter ().zip (done.origins.iter ())).flat_map (\p -> moved (&placed[p.0.0..p.0.1]) p.1.0 p.1.1)).collect ()
+  widths = ((spans.iter ().zip (done.origins.iter ())).map (\p -> (p.1.0, placed[p.0.0].1.w))).collect () : Vec (f64, f64)
+  ((spans.iter ().zip (done.origins.iter ())).flat_map (\p -> widened (moved (&placed[p.0.0..p.0.1]) p.1.0 p.1.1) (col_width (&widths) p.1.0))).collect ()
+
+-- The widest region whose column starts at x.
+col_width : &[(f64, f64)] -> f64 -> f64
+col_width ws x = ((ws.iter ().filter (\w -> (w.0 - x).abs () < 0.5)).map (\w -> w.1)).fold zero (\a b -> a.max b)
+
+-- A region (its own box first) at a column's width.
+widened : Vec (String, Body) -> f64 -> Vec (String, Body)
+widened bs w =
+  mut out = bs
+  | !out.is_empty () =
+    out[0].1.w := out[0].1.w.max w
+  out
 
 data Shelf
   col_x   f64
@@ -531,7 +738,7 @@ shelved s b tall =
   | first = Shelf {
     col_x = 0.0,
     col_w = b.w,
-    next_y = tall + rgap,
+    next_y = tall + rgap_y,
     origins = [(0.0, 0.0)].to_vec (),
   }
   | fits =
@@ -540,17 +747,17 @@ shelved s b tall =
     Shelf {
       col_x = s.col_x,
       col_w = s.col_w.max b.w,
-      next_y = s.next_y + b.h + rgap,
+      next_y = s.next_y + b.h + rgap_y,
       origins = os,
     }
   | _ =
-    x = s.col_x + s.col_w + rgap
+    x = s.col_x + s.col_w + rgap_x
     mut os = s.origins
     os.push ((x, 0.0))
     Shelf {
       col_x = x,
       col_w = b.w,
-      next_y = b.h + rgap,
+      next_y = b.h + rgap_y,
       origins = os,
     }
 

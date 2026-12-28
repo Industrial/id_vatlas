@@ -243,20 +243,20 @@ minimap_frame l c =
   miny = (regions.iter ().map (\b -> b.y)).fold f64::MAX (\m v -> m.min v)
   maxx = (regions.iter ().map (\b -> b.x + b.w)).fold f64::MIN (\m v -> m.max v)
   maxy = (regions.iter ().map (\b -> b.y + b.h)).fold f64::MIN (\m v -> m.max v)
-  bw = 180.0
-  bh = 120.0
-  scale = ((bw - 12.0) / ((maxx - minx).max 1.0)).min ((bh - 12.0) / ((maxy - miny).max 1.0))
-  w = (maxx - minx) * scale + 12.0
-  h = (maxy - miny) * scale + 12.0
+  bw = 168.0
+  bh = 104.0
+  scale = ((bw - 16.0) / ((maxx - minx).max 1.0)).min ((bh - 16.0) / ((maxy - miny).max 1.0))
+  w = bw
+  h = bh
   | regions.is_empty () || c.width < 400.0 = None
-  | _ = Some ((c.width - w - 12.0, c.height - h - 12.0, w, h, minx, miny, scale))
+  | _ = Some ((c.width - w - 14.0, c.height - h - 14.0, w, h, minx, miny, scale))
 
 -- A click on the minimap centres the camera on that point of the world.
 pub minimap_jump : Atlas -> f64 -> f64 -> Atlas
 minimap_jump a x y =
   | minimap_frame (&a.layout) (&a.camera) is Some f =
-    wx = f.4 + (x - f.0 - 6.0) / f.6
-    wy = f.5 + (y - f.1 - 6.0) / f.6
+    wx = f.4 + (x - f.0 - 8.0) / f.6
+    wy = f.5 + (y - f.1 - 8.0) / f.6
     z = a.camera.zoom
     b = visited a
     Atlas {
@@ -336,6 +336,66 @@ lens_called a name =
   | _             = at.map (\i -> Lens::Custom (i as u32))
 
 -- A lens's name, saved ones by theirs.
+
+-- The breadcrumb's steps with their icons: a host, "slot 2", a session's
+-- title.
+pub crumb_steps : &Atlas -> Vec (String, String, crate::icons::Icon)
+crumb_steps a = ((crumbs a).iter ().map (\c -> crumb_step a (&c.0) (&c.1))).collect ()
+
+crumb_step : &Atlas -> &String -> &String -> (String, String, crate::icons::Icon)
+crumb_step a id label =
+  node = (shown a).nodes.get (id.as_str ())
+  slot = (node.filter (\n -> n.kind == crate::model::Kind::Slot)).and_then (\n -> crate::model::node_prop n "slot")
+  title = node.and_then (\n -> crate::model::node_prop n "title")
+  icon =
+    | node is Some n && n.kind == crate::model::Kind::Host = crate::icons::host_icon n
+    | node is Some n = crate::icons::node_icon n
+    | *id == crate::layout::elsewhere () = crate::icons::Icon::Globe
+    | _ = crate::icons::Icon::SlotIcon
+  | slot is Some k = (id.clone (), "slot {k}", icon)
+  | title is Some t = (id.clone (), t, icon)
+  | _ = (id.clone (), label.clone (), icon)
+
+-- A lens's icon on the rail.
+pub lens_icon : Lens -> crate::icons::Icon
+lens_icon l =
+  | l == Lens::Everything   = crate::icons::Icon::LensIcon
+  | l == Lens::WaitingOnMe  = crate::icons::Icon::Wait
+  | l == Lens::RunningNow   = crate::icons::Icon::Running
+  | l == Lens::ChangedToday = crate::icons::Icon::History
+  | l == Lens::ByRepository = crate::icons::Icon::Repo
+  | l == Lens::ByTicket     = crate::icons::Icon::IssueIcon
+  | l == Lens::Fleet        = crate::icons::Icon::Mesh
+  | _                       = crate::icons::Icon::Star
+
+-- What needs the person longest: the oldest waiting request (else waiting
+-- session), opened (its session) and flown to.
+pub to_oldest_need : Atlas -> Atlas
+to_oldest_need a =
+  mut need = (((shown (&a)).nodes.values ()).filter (\n -> needs_me n)).cloned ().collect () : Vec Node
+  need.sort_by_key (\n -> (n.kind != crate::model::Kind::PermissionRequest, n.since, n.id.clone ()))
+  target = (need.first ()).map (\n -> ((crate::model::node_prop n "session")).unwrap_or (n.id.clone ()))
+  | target is Some id && !a.opened.contains (&id) = flown_to (crate::state::toggled_open a (id.clone ())) id
+  | target is Some id = flown_to a id
+  | _ = a
+
+-- The hosts for the status bar: name, icon, offline.
+pub status_hosts : &Atlas -> Vec (String, crate::icons::Icon, bool)
+status_hosts a =
+  mut hs = ((((shown a).nodes.values ()).filter (\n -> n.kind == crate::model::Kind::Host)).map (\n -> (n.label.clone (), crate::icons::host_icon n, crate::layout::offline n))).collect () : Vec (String, crate::icons::Icon, bool)
+  hs.sort_by_key (\h -> (h.2, h.0.clone ()))
+  hs
+
+-- Where a selected node that is not a session sits on screen: the
+-- popover's place under it (x, y in canvas pixels), when it is in view.
+pub popover_at : &Atlas -> Option (f64, f64, Node)
+popover_at a =
+  sel = (a.selected.as_ref ()).and_then (\id -> ((shown a).nodes.get (id.as_str ())).cloned ())
+  | sel is Some n && n.kind != crate::model::Kind::Agent && a.layout.bodies.get (n.id.as_str ()) is Some b =
+    p = crate::view::to_screen (&a.camera) b.x (b.y + b.h)
+    | p.0 > -200.0 && p.1 > 0.0 && p.0 < a.camera.width && p.1 < a.camera.height - 40.0 = Some ((p.0.max 8.0, p.1 + 8.0, n))
+    | _ = None
+  | _ = None
 pub lens_title : &Atlas -> Lens -> String
 lens_title a l =
   | l is Lens::Custom i && a.saved.get (i as usize) is Some s = s.name.clone ()

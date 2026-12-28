@@ -15,6 +15,10 @@ stream, commands) run on id_effect's runtime, started from the shell.
 
 | Path | What |
 |------|------|
+| `src/theme.vlt` | The colour tokens and the shell's fixed sizes (the canvas reads them, the CSS gets them as custom properties) |
+| `src/icons.vlt` | The outline icons (24-unit SVG paths) and which one a kind, state, tool or action gets |
+| `src/metrics.vlt` | Inter's advance widths, so the pure core measures text the way the painter draws it |
+| `src/history.vlt` | The History drawer's lanes, spans, events and axis, from the log |
 | `src/model.vlt` | Nodes, edges, kinds, deltas; applying them; `as_of` over a log |
 | `src/lens.vlt` | The lenses and the view (node and edge ids) each one picks |
 | `src/layout.vlt` | The containment layout: host regions, slot containers, session cards, artifact chips; a session's turns and tool calls are its content |
@@ -31,7 +35,7 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/commands.vlt` | `AtlasCommands` and the scripted vpilot |
 | `src/vpilot.vlt` | vpilot's local API as source (polled `list` → facts) and as commands |
 | `src/graph.vlt` | id_effect_graph's Graph service as source (watch with resume, as_of), commands through vpilot |
-| `src/demo.vlt` | The demo fleet's history and live script |
+| `src/demo.vlt` | The demo fleet's history and live script; the target morning (`--demo target`, docs/mockups/target) |
 | `src/ui.vlt` | The Dioxus components (`rsx!`) and the wiring to the effects |
 | `src/cpu.vlt` | The window's renderer: the CPU (default) or `--gpu`; on the CPU one vello_cpu scene for the shell and the canvas (the canvas's custom fill painted as our marks), shown through softbuffer |
 | `src/canvas.vlt` | The Blitz custom paint source for `--gpu`: our Vello renderer into a wgpu texture |
@@ -40,6 +44,7 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/app.vlt` | `main_code`: the window or a screenshot |
 | `assets/` | The shell's CSS, the Inter and JetBrains Mono fonts and their licences |
 | `docs/decisions/` | Decisions and their spikes (0001: the chat is drawn by Vello, its composer is the DOM) |
+| `docs/design/target-ui.md`, `docs/mockups/target/` | The target UI's spec and its pictures: what a screenshot is compared with |
 | `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust, and the entry point |
 | `build.rs` | Compiles `src/*.vlt` into `OUT_DIR` with `voltaic-driver` |
 | `nix/package.nix` | The package, from `Cargo.lock` alone, wrapped with the dlopen'd libraries |
@@ -82,7 +87,8 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
 - Never attach `onwheel` or read element coordinates: Blitz 0.2 leaves wheel
   data and `element_coordinates` unimplemented (they panic). Pointer positions
   are client coordinates minus the canvas origin (`canvas_left`/`canvas_top`
-  in `src/ui.vlt`, the pane sizes in `assets/atlas.css`): change both together.
+  in `src/ui.vlt`, read from `src/theme.vlt`'s `rail_w` and `top_h`, which the
+  CSS gets as `--rail-w`/`--top-h`): change sizes in `theme.vlt` only.
 - Voltaic, id_effect, Dioxus and the Blitz/anyrender/vello crates are pinned
   exactly (`=x.y.z`): they move together. Bump deliberately, run the full gate
   and look at a screenshot.
