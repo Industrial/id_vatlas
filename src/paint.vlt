@@ -212,10 +212,10 @@ span scene f r x y size c boxed at =
     ring = RoundedRect::new (x + 0.5) (y - size * 0.72 + 0.5) (x + w - 0.5) (y + size * 0.72 - 0.5) 3.5
     filled scene (&patch) (crate::theme::raised ()) at
     outlined scene (&ring) (crate::theme::line ()) 1.0 false at
-    text_mark scene f (r.0.as_str ()) (x + 5.0) y cs (crate::theme::fg ()) (crate::scene::mono ()) Align::Start at
+    text_on scene f (r.0.as_str ()) (x + 5.0) y cs (crate::theme::fg ()) (crate::scene::mono ()) Align::Start true at
     x + w
   | r.1 =
-    text_mark scene f (r.0.as_str ()) x y size c (crate::scene::mono ()) Align::Start at
+    text_on scene f (r.0.as_str ()) x y size c (crate::scene::mono ()) Align::Start true at
     x + measured f (r.0.as_str ()) size (crate::scene::mono ())
   | _ =
     text_mark scene f (r.0.as_str ()) x y size c 400 Align::Start at
@@ -255,8 +255,9 @@ inset x y w h r sw =
 -- Where a line's glyph box starts, for text centred on y with a line box
 -- h high: a browser puts the glyphs on a whole-pixel baseline, rounding
 -- down the half of the leading above them (the top goes to the next
--- pixel), and the mono face's glyphs sit 0.14 em lower in the target than
--- its own line box (a code run beside Inter, a tool row's argument).
+-- pixel), and a code run beside Inter sits 0.14 em lower than its own line
+-- box (on Inter's baseline). Mono text on a line of its own (a tool row's
+-- argument and result, a chip, a command) is centred as it is.
 glyph_top : f64 -> f64 -> f64 -> bool -> f64
 glyph_top y h size mono = (y - h / 2.0 + either_f mono (0.14 * size) 0.0).ceil ()
 
@@ -274,7 +275,11 @@ stroke_of w dashed =
 -- Text at (x, y): starting at, centred on or ending at x; vertically centred
 -- on y; at a weight (400 regular, 600 semibold, 700 bold).
 text_mark : PaintScene s => &mut s -> &mut Fonts -> &str -> f64 -> f64 -> f64 -> u32 -> u16 -> Align -> Affine -> ()
-text_mark scene f text x y size c weight align at =
+text_mark scene f text x y size c weight align at = text_on scene f text x y size c weight align false at
+
+-- Text as `text_mark`; `inline` when it is a code run on an Inter line.
+text_on : PaintScene s => &mut s -> &mut Fonts -> &str -> f64 -> f64 -> f64 -> u32 -> u16 -> Align -> bool -> Affine -> ()
+text_on scene f text x y size c weight align inline at =
   l = weighted f text (size as f32) weight
   w = f64::from (l.width ())
   h = f64::from (l.height ())
@@ -282,7 +287,7 @@ text_mark scene f text x y size c weight align at =
     | align == Align::Centre = x - w / 2.0
     | align == Align::End    = x - w
     | _                      = x
-  origin = at * (Affine::translate ((ox, glyph_top y h size (weight == crate::scene::mono ()))))
+  origin = at * (Affine::translate ((ox, glyph_top y h size (inline && weight == crate::scene::mono ()))))
   brush = colour c
   (l.lines ()).for_each (\line -> (line.items ()).for_each (\item -> glyphs_of scene (&item) origin brush))
   ()
