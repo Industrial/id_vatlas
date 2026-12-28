@@ -1120,15 +1120,15 @@ bubble_at out text x y w z dashed =
   lines = spans_wrapped text (inner + 1.0) size
   widest = (lines.iter ().map (\l -> spans_width l size)).fold (0.0 as f64) (\a b -> a.max b)
   -- A CSS box: content (max 84 % of the thread, as wide as that once it
-  -- wraps), 12/9 padding, a 1 px border.
-  bw = crate::layout::either (lines.len () > 1) inner widest + 24.0 * z + 2.0
-  bh = (lines.len () as f64) * lh + 18.0 * z + 2.0
-  bx = x + w - bw
+  -- wraps), 12/9 padding, a 1 px border. A browser snaps the box to whole pixels.
+  bw = (crate::layout::either (lines.len () > 1) inner widest + 24.0 * z + 2.0).round ()
+  bh = ((lines.len () as f64) * lh + 18.0 * z + 2.0).round ()
+  bx = (x + w).floor () - bw
   | dashed =
     out.push (Rect bx y bw bh (12.0 * z) 0x00000000 (accentline ()) 1.2 true)
   | _ =
     out.push (Corners bx y bw bh ((12.0 * z, 12.0 * z, 4.0 * z, 12.0 * z)) (accentbg ()) (accentline ()) 1.0)
-  (lines.iter ().enumerate ()).for_each (\p -> spans_at out (bx + 13.0 * z) (y + 10.0 * z + lh * ((p.0 as f64) + 0.5)) size (fg ()) p.1 true)
+  (lines.iter ().enumerate ()).for_each (\p -> spans_at out (bx + 13.4 * z) (y + 10.0 * z + lh * ((p.0 as f64) + 0.5)) size (fg ()) p.1 true)
   y + bh + step z
 
 -- A prompt's bubble, with fork, retry and edit beside it (left of the
