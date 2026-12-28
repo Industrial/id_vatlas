@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
-M6, the fleet over the mesh: Atlas shows other hosts' vpilot daemons beside
-its own, live, and acts on them.
+M6, the fleet over the mesh (#35): Atlas shows other hosts' vpilot
+daemons beside its own, live, and acts on them.
 
 - `--remote NAME=HOST[:PORT]` (repeatable; port 7818) adds another host's
   vpilot 0.8 daemon over id_effect's mesh. `--mesh-dir DIR` and `--key FILE`
