@@ -417,9 +417,7 @@ container_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Cam
 container_marks out g l id b c d =
   bare = !(l.bodies.values ().any (\x -> x.parent.as_deref () == Some (id.as_str ())))
   z = c.zoom
-  -- A slot that is no microVM holding a card is not drawn: the card is it.
-  hidden = !bare && (g.nodes.get (id.as_str ())).is_some_and (\n -> crate::layout::plain_slot n)
-  | d >= Hosts && !id.starts_with "group:" && !hidden =
+  | d >= Hosts && !id.starts_with "group:" =
     s = screen_box b c
     out.push (Rect s.0 s.1 s.2 s.3 (11.0 * z) 0x00000000 (line2 ()) 1.0 true)
     | bare && d >= Glance =
