@@ -739,7 +739,6 @@ app = rust
       }
   }
 
-
 -- The lens drawer: the lenses with their counts, the saved ones (and a new
 -- one being written), the kinds with theirs. Over the graph, never moving it.
 lens_drawer : Signal Atlas -> &Atlas -> Element
