@@ -1535,8 +1535,9 @@ tool_row out m results chat dir x y w z deep =
   | !note.is_empty () =
     diff_mono out (&note) (x + w - 10.0 * z) cy (11.5 * z)
   output = (((node_prop m "output").filter (\o -> !o.is_empty ())).or (crate::chat::text_of m "output" chat)).or (result.and_then (\r -> crate::chat::text_of r "text" chat))
-  | deep && output is Some text = output_marks out (&text) x (y + h) w z
-  | _                           = y + h + step z
+  unfolded = deep || chat.unfolded.contains (&m.id)
+  | unfolded && output is Some text = output_marks out (&text) x (y + h) w z
+  | _                               = y + h + step z
 
 -- A tool row's result in mono: additions and passes green, removals red,
 -- the rest muted, ending at x.

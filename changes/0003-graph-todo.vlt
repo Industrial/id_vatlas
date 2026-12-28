@@ -1,0 +1,10 @@
+-- A session's todo list from vpilot's graph (a Todo part_of the Session) was
+-- laid out as the session's content but drawn nowhere: the glance card draws
+-- the bar from the session's `todo`, which only the demo sets, and the thread
+-- draws no Todo item. The graph's Session now carries its Todo's DONE/TOTAL
+-- as `todo` (src/graph.vlt, with_todo), so the card shows "todo 1 / 2".
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0003-graph-todo" "A graph session's todo list shows on its card" "With the graph as source a session's TodoWrite list never showed: the card's todo bar read a property only the demo sets.") (&["cards/graph/todo"])

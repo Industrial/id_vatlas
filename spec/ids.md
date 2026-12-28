@@ -114,6 +114,7 @@ Lens slugs: `all`, `waiting`, `running`, `today`, `repo`, `ticket`, `fleet`,
 |----|-----|------|
 | `node:{graph id}` | `node` | a laid-out thing: host region, slot, session card, artifact chip, a turn or tool call in an open card. Classes: its role (`region`, `container`, `card`, `chip`, `content`), its kind (`agent`, `host`, `slot`, `file` …), its state (`waiting`, `running`, `idle`, `stopped` …), `selected`, `open`. Text: its label |
 | `hot:{action}` | `hot` | a clickable part of the canvas. Class: its verb (the part before `:`) |
+| `canvas-text` | `text` | every line of text the canvas draws on screen, one a line (a card's title and latest line, a chat's prompts, replies, rows, folds): what `contains` reads |
 
 Graph ids are the source's: `agent:s2` (demo), `agent:v…` (vpilot),
 `file:src/x.vlt`, `perm:s2/2`. Hot verbs:

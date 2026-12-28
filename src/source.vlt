@@ -16,10 +16,10 @@
 -- that crate does (ADR 0022, target id_effect 0.14).
 
 import std::sync::{Arc, Mutex}
-import std::time::Duration
 
-import id_effect::{Effect, HNil, Never, Queue, Stream, effect, fail, sleep, succeed, suspend}
+import id_effect::{Effect, HNil, Never, Queue, Stream, effect, fail, succeed, suspend}
 
+import crate::clock::ClockTool
 import crate::common::SourceError
 import crate::demo
 import crate::model::{Change, Delta, Graph, as_of}
@@ -167,7 +167,7 @@ partials (it Scripted) _id = Stream::from_vec (Vec::new ())
 -- Something a source needs running while the window is open (the scripted
 -- source: its live script), run on id_effect's runtime.
 pub class Driver
-  drive : &Self -> Effect () Never HNil
+  drive : &Self -> ClockTool -> Effect () Never HNil
 
 pub newtype DriverTool = DriverTool (pub Arc (dyn Driver + Send + Sync))
 
@@ -175,7 +175,7 @@ instance Clone DriverTool
   clone : &Self -> Self
   clone it = DriverTool $ Arc::clone $ &it.0
 
-drive (it Scripted) = play $ it.clone ()
+drive (it Scripted) clock = play (it.clone ()) clock
 
 -- One host's part of the fleet demo: its scripted source, playing its part
 -- of the live script.
@@ -184,21 +184,22 @@ pub data Part
   pub host   String
   pub source Scripted
 
-drive (it Part) = part_played $ it.clone ()
+drive (it Part) clock = part_played (it.clone ()) clock
 
-part_played : Part -> Effect () Never HNil
-part_played p =
+part_played : Part -> ClockTool -> Effect () Never HNil
+part_played p clock =
   src = p.source.clone ()
-  (Stream::from_vec $ demo::fleet_live (&p.host)).run_for_each_effect (move \step -> played (src.clone ()) step)
+  (Stream::from_vec $ demo::fleet_live (&p.host)).run_for_each_effect (move \step -> played (src.clone ()) (clock.clone ()) step)
 
--- The demo's live script, on the executor's clock: each step waits its pause,
--- then appends its change.
-pub play : Scripted -> Effect () Never HNil
-play s = (Stream::from_vec $ demo::live ()).run_for_each_effect (move \step -> played (s.clone ()) step)
+-- The demo's live script, on the wiring's clock (the test clock under the
+-- driver, which `advance` steps): each step waits its pause, then appends
+-- its change.
+pub play : Scripted -> ClockTool -> Effect () Never HNil
+play s clock = (Stream::from_vec $ demo::live ()).run_for_each_effect (move \step -> played (s.clone ()) (clock.clone ()) step)
 
-played : Scripted -> (u64, i64, Change) -> Effect () Never HNil
-played s step = effect!
-  ~sleep::<Never, HNil>(Duration::from_millis(step.0));
+played : Scripted -> ClockTool -> (u64, i64, Change) -> Effect () Never HNil
+played s clock step = effect!
+  ~clock.0.sleep(step.0);
   ~append(&s, step.1, vec![step.2]);
   ()
 
@@ -230,7 +231,7 @@ test "appended changes reach a subscriber in log order, with the next cursors"
 
 test "the live script plays on the executor's clock"
   s = demo_source ()
-  run_test $ play $ s.clone ()
+  run_test $ play (s.clone ()) (crate::clock::real_clock ())
   assert_eq! \-> (log_of (&s)).len () \-> demo::history ().len () + demo::live ().len ()
   g = apply_all empty (&log_of (&s))
   assert! \-> g.nodes.contains_key ("repo:id_vgateway")

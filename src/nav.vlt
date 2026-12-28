@@ -84,8 +84,12 @@ box_of l id =
 pub crumbs : &Atlas -> Vec (String, String)
 crumbs a =
   start = (a.selected.as_ref ()).and_then (\id -> box_of (&a.layout) id)
-  mut chain = (start.map (\id -> up_from (&a.layout) (&id) 8)).unwrap_or_default ()
+  mut chain = ((start.clone ()).map (\id -> up_from (&a.layout) (&id) 8)).unwrap_or_default ()
   chain.reverse ()
+  -- A selected part of a session (a tool call in its open chat) ends the
+  -- breadcrumbs, after its session.
+  | (a.selected.clone ()).filter (\id -> start.as_ref () != Some id) is Some id && start.is_some () = chain.push id
+  | _ = ()
   ((chain.iter ()).map (\id -> (id.clone (), crumb_label a id))).collect ()
 
 up_from : &Layout -> &String -> u32 -> Vec String
@@ -480,7 +484,8 @@ test "breadcrumbs run from the host down to the selection"
   a = select (demo ()) ("perm:s2/2".to_string ())
   cs = ((crumbs (&a)).iter ().map (\c -> c.0.clone ())).collect () : Vec String
   assert_eq! \-> cs.first () \-> Some (&"host:drakkar".to_string ())
-  assert_eq! \-> cs.last () \-> Some (&"agent:s2".to_string ())
+  assert_eq! \-> cs.last () \-> Some (&"perm:s2/2".to_string ())
+  assert_eq! \-> cs.get (cs.len () - 2) \-> Some (&"agent:s2".to_string ())
 
 test "the palette finds messages by their words and flies to their session, opened"
   a = demo ()

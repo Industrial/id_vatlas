@@ -136,8 +136,34 @@ canvas_probes a left top =
   cam = crate::state::camera_now a
   g = crate::state::shown a
   bodies = (a.layout.bodies.iter ().map (\p -> body_probe a g (&cam) p.0 p.1 left top)).collect () : Vec Probe
-  hots = ((crate::state::marks_of a).iter ().filter_map (\m -> hot_probe m (&cam) left top)).collect () : Vec Probe
-  ((bodies.into_iter ()).chain hots).collect ()
+  ms = crate::state::marks_of a
+  hots = (ms.iter ().filter_map (\m -> hot_probe m (&cam) left top)).collect () : Vec Probe
+  mut out = ((bodies.into_iter ()).chain hots).collect () : Vec Probe
+  out.push (text_probe (&ms) (&cam) left top)
+  out
+
+-- Every line of text the canvas draws (on screen: the marks are culled), one
+-- a line, as one node `canvas-text` (tag `text`): what a chat says, a card's
+-- title, a fold's label, so a test can ask for it (Vello draws it, no DOM).
+pub text_probe : &[Mark] -> &Camera -> f64 -> f64 -> Probe
+text_probe ms cam left top =
+  lines = (ms.iter ().filter_map (\m -> mark_text m)).collect () : Vec String
+  Probe {
+    id = "canvas-text".to_string (),
+    tag = "text".to_string (),
+    classes = Vec::new (),
+    text = lines.join "\n",
+    area = (left, top, cam.width, cam.height),
+    visible = true,
+    anim = String::new (),
+  }
+
+mark_text : &Mark -> Option String
+mark_text m =
+  | m is Mark::Text _ _ _ _ t _ _ = Some t.clone ()
+  | m is Mark::Spans _ _ _ _ runs _ = Some (crate::scene::joined runs)
+  | m is Mark::Label _ _ _ _ t _ = Some t.clone ()
+  | _ = None
 
 body_probe : &Atlas -> &Graph -> &Camera -> &String -> &Body -> f64 -> f64 -> Probe
 body_probe a g cam id b left top =
@@ -785,6 +811,18 @@ test "commands are parsed from their lines, and a bad line is refused with a rea
   assert! \-> (command_of "{{\"advance\":{{\"ms\":-3}}}}").is_err ()
   assert! \-> (command_of "nope").is_err ()
   assert! \-> (command_of "{{\"dump\":{{}},\"click\":{{}}}}").is_err ()
+
+test "the canvas's text is one node, a line for each text mark, spans joined"
+  ms = [
+    Mark::Text 1.0 2.0 12.0 0 ("Created probe.txt.".to_string ()) 400 crate::scene::Align::Start,
+    Mark::Hot 0.0 0.0 5.0 5.0 ("think:t".to_string ()),
+    Mark::Spans 1.0 2.0 12.0 0 ([("run".to_string (), false), ("ls".to_string (), true)].to_vec ()) true,
+    Mark::Label 1.0 2.0 12.0 0 ("drakkar".to_string ()) false,
+  ].to_vec ()
+  p = text_probe (&ms) (&crate::view::camera 800.0 600.0) 56.0 52.0
+  assert_eq! \-> p.id \-> "canvas-text"
+  assert_eq! \-> p.text \-> "Created probe.txt.\nrun ls\ndrakkar"
+  assert_eq! \-> p.area \-> (56.0, 52.0, 800.0, 600.0)
 
 @cfg test
 probe_of : &str -> &str -> &[&str] -> bool -> Probe

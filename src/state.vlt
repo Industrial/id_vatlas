@@ -270,6 +270,13 @@ hotted a h x y =
     chat = toggled_thought (a.chat.clone ()) (id.to_string ()),
     ...a
   }
+  -- A tool call's row selects the call (its breadcrumb shows) and folds or
+  -- unfolds its output.
+  | (h.strip_prefix "row:") is Some id = Atlas {
+    selected = Some (id.to_string ()),
+    chat = toggled_thought (a.chat.clone ()) (id.to_string ()),
+    ...(visited a)
+  }
   | (h.strip_prefix "up:") is Some id = Atlas {
     chat = scrolled (a.chat.clone ()) (id.to_string ()) 240.0,
     ...a
@@ -945,6 +952,21 @@ test "clicking a thought unfolds it; an answer's hotspot is a command for the re
   assert_eq! \-> (allow.map (\c -> (c.0.id, c.1))) \-> Some (("perm:s2/2".to_string (), Action::Allow))
   assert_eq! \-> ((hot_command (&a) "always:perm:s2/2").map (\c -> c.1)) \-> Some (Action::AllowAlways)
   assert! \-> (hot_command (&a) "think:x").is_none ()
+
+test "a tool call's row selects the call, its breadcrumbs end at it, and it unfolds its output; again folds it"
+  a = opened_demo ()
+  p = hot_spot (&a) "row:tool:s2/1"
+  b = clicked (a.clone ()) p.0 p.1
+  assert_eq! \-> b.selected \-> Some ("tool:s2/1".to_string ())
+  assert! \-> b.chat.unfolded.contains ("tool:s2/1")
+  assert! \-> b.opened.contains ("agent:s2")
+  crumbs = crate::nav::crumbs (&b)
+  assert_eq! \-> (crumbs.last ()).map (\c -> c.0.clone ()) \-> Some ("tool:s2/1".to_string ())
+  assert! \-> crumbs.iter ().any (\c -> c.0 == "agent:s2")
+  q = hot_spot (&b) "row:tool:s2/1"
+  c = clicked b q.0 q.1
+  assert! \-> !c.chat.unfolded.contains ("tool:s2/1")
+  assert_eq! \-> c.selected \-> Some ("tool:s2/1".to_string ())
 
 test "Deny with a reason opens a one-line reason field instead of denying; Esc closes it first"
   a = opened_demo ()

@@ -1,0 +1,20 @@
+#!/bin/sh
+# A stand-in for `vagent` (Industrial/id_vagent), for the BDD Driver
+# (spec/driver.vlt): a microVM that comes up and sits at Claude Code's input
+# box until it is hung up (`vpilot stop`). Nothing runs in it: a VM session's
+# slot is busy while it lives, and idle once it is gone. It logs its command
+# line to VPILOT_PLAY_LOG and names the slot's share (VPILOT_PLAY_DIR/share)
+# in --info, as vagent does.
+info=""
+slot=1
+prev=""
+for a in "$@"; do
+  [ "$prev" = "--info" ] && info=$a
+  [ "$prev" = "--slot" ] && slot=$a
+  prev=$a
+done
+printf 'vagent %s\n' "$*" >> "$VPILOT_PLAY_LOG"
+mkdir -p "$VPILOT_PLAY_DIR/share"
+[ -n "$info" ] && printf '{"id":"bdd","slot":%s,"work":"%s"}' "$slot" "$VPILOT_PLAY_DIR/share" > "$info"
+printf '\033[2J\033[H Claude stand-in (slot %s)\r\n────────────────\r\n❯ \r\n────────────────\r\n' "$slot"
+exec cat > /dev/null

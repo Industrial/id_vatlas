@@ -756,7 +756,7 @@ screenshot o path =
 fleet_snapshot : &Options -> Vec Member -> f64 -> f64 -> Wiring
 fleet_snapshot o members width height =
   f = fleet_of members
-  settled (crate::fleet::driven (f.clone ())) 8
+  settled (crate::fleet::driven (f.clone ()) (crate::clock::real_clock ())) 8
   now = now_ms ()
   a0 = received (begun o (now - 60000) now width height) (log_of (&f.store))
   a1 =
@@ -870,7 +870,7 @@ act_now w on a text = rust
       .catch(|why: String| succeed::<(bool, String), Never, HNil>((false, why)));
   let all = match w.driver.clone() {
       Some(d) => d.0
-          .drive()
+          .drive(w.clock.clone())
           .flat_map(|()| sleep::<Never, HNil>(Duration::from_secs(3600)))
           .map(|()| (false, "the sources stopped".to_string()))
           .race(acted),
@@ -903,7 +903,8 @@ ran o =
 
 -- `--test-driver`: the window's wiring on a test clock, driven over JSON
 -- lines (src/driver.vlt), headless or (`--window`) in the CPU window. The
--- demo stays still: its live script would move on the wall clock.
+-- demo's live script plays on the test clock too: its steps come as
+-- `advance` reaches them (the evening's first at 2.5 s).
 driver_code : &Options -> std::process::ExitCode
 driver_code o =
   w = wiring_for o
@@ -912,14 +913,8 @@ driver_code o =
     std::process::ExitCode::from 2
   | w is Ok wiring =
     clock = crate::clock::test_clock ()
-    still =
-      | o.demo = Wiring {
-        driver = None,
-        ...wiring
-      }
-      | _ = wiring
     ctx = crate::driver::Ctx {
-      wiring = crate::driver::driven still (&clock) o.width o.height,
+      wiring = crate::driver::driven wiring (&clock) o.width o.height,
       clock,
     }
     | o.window = driven_window ctx o.width o.height

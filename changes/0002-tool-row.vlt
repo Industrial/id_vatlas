@@ -1,8 +1,9 @@
 -- A tool call's row in an open chat (src/scene.vlt, tool_row: `hot row`)
--- takes the click and changes nothing (A3's model: chat.tool-row). It should
--- select the call, so its breadcrumb shows and its output unfolds.
+-- took the click and changed nothing (A3's model: chat.tool-row). Now it
+-- selects the call, so its breadcrumb shows, and folds or unfolds its output
+-- (src/state.vlt, hotted; src/nav.vlt, crumbs).
 
-import id_vbdd::change::{Change, adds, proposed}
+import id_vbdd::change::{Change, adds, implemented}
 
 pub change : Change
-change = adds (proposed "0002-tool-row" "A click on a tool call's row selects the call" "The row is a hotspot that swallows the click: nothing is selected and nothing unfolds, so a tool call cannot be reached or inspected from the chat.") (&["cards/tool-row/select"])
+change = adds (implemented "0002-tool-row" "A click on a tool call's row selects the call" "The row is a hotspot that swallowed the click: nothing was selected and nothing unfolded, so a tool call could not be reached or inspected from the chat.") (&["cards/tool-row/select", "cards/tool-row/result"])
