@@ -223,14 +223,30 @@ instance AtlasCommands FleetCommands
   edit : &Self -> String -> String -> String -> Effect () CommandError HNil
   edit it session turn text = via (routed (&it.fleet) (&session)) (move \c -> c.0.edit (session.clone ()) (turn.clone ()) (text.clone ()))
 
--- The demo's two hosts as a fleet: drakkar here and muninn "over the mesh",
+-- The demo's hosts as a fleet: drakkar here and muninn "over the mesh",
 -- each its own scripted source and scripted vpilot, playing its part of the
--- live script.
+-- live script; and mimir over the mesh, never reached (what a mesh source
+-- shows then: its stand-in host, offline, with why).
 pub demo_parts : Vec Scripted
-demo_parts = ((demo_hosts ().iter ()).map (\h -> scripted_with (crate::demo::fleet_history h))).collect ()
+demo_parts = ((demo_hosts ().iter ()).map (\h -> scripted_with (member_history h))).collect ()
 
 pub demo_hosts : Vec (&'static str)
-demo_hosts = ["drakkar", "muninn"].to_vec ()
+demo_hosts = ["drakkar", "muninn", "mimir"].to_vec ()
+
+-- A demo member's history: mimir's is the offline stand-in.
+member_history : &str -> Vec Delta
+member_history host =
+  timed = (((unreached host).into_iter ()).map (\c -> (1, c))).collect () : Vec (i64, Change)
+  | host == "mimir" = crate::demo::numbered timed 1
+  | _ = crate::demo::fleet_history host
+
+-- What a mesh source that never reached `host` asserts.
+pub unreached : &str -> Vec Change
+unreached host = (crate::graph::relinked_changes (&empty ()) host "server · over the mesh" (&crate::graph::link_down (&crate::graph::Link::default ()) "timed out")).0
+
+-- Whether a demo member plays a part of the live script.
+plays : &str -> bool
+plays host = host != "mimir"
 
 pub demo_fleet_with : Vec Scripted -> Fleet
 demo_fleet_with parts = fleet_of $ ((demo_hosts ().iter ().zip (parts.iter ())).map (\p -> demo_member p.0 p.1)).collect ()
@@ -245,11 +261,16 @@ demo_member host src = Member {
   commands = CommandsTool $ Arc::new $ crate::commands::ScriptedCommands {
     source = src.clone (),
   },
-  driver = Some $ DriverTool $ Arc::new $ crate::source::Part {
+  driver = driver_for host src,
+}
+
+driver_for : &str -> &Scripted -> Option DriverTool
+driver_for host src =
+  | plays host = Some $ DriverTool $ Arc::new $ crate::source::Part {
     host = host.to_string (),
     source = src.clone (),
-  },
-}
+  }
+  | _ = None
 
 -- The demo fleet's log, merged as the fleet merges it (for a screenshot,
 -- with nothing running).
@@ -257,7 +278,8 @@ pub demo_fleet_log : Vec Delta
 demo_fleet_log =
   r0 = merged (BTreeMap::new ()) 0 (&crate::demo::fleet_history "drakkar")
   r1 = merged r0.0 1 (&crate::demo::fleet_history "muninn")
-  mut all = ((r0.1.into_iter ()).chain r1.1).collect () : Vec (i64, Change)
+  r2 = merged r1.0 2 (&member_history "mimir")
+  mut all = (((r0.1.into_iter ()).chain r1.1).chain r2.1).collect () : Vec (i64, Change)
   all.sort_by_key (\p -> p.0)
   crate::demo::numbered all 1
 
@@ -316,13 +338,19 @@ test "a clashing id stays with its first member; another member's retraction of 
   assert_eq! \-> r2.1.len () \-> 1
   assert! \-> !r2.0.contains_key ("x")
 
-test "the demo fleet is two hosts, merged as the screenshot's log is"
+test "the demo fleet is three hosts, mimir never reached, merged as the screenshot's log is"
   f = demo_fleet ()
   forwarded_once (f.clone ()) 0
   forwarded_once (f.clone ()) 1
+  forwarded_once (f.clone ()) 2
   g = fleet_now (&f)
   hosts = (g.nodes.values ().filter (\n -> n.kind == Kind::Host)).count ()
-  assert_eq! \-> hosts \-> 2
+  assert_eq! \-> hosts \-> 3
+  sid = crate::graph::standin_id "mimir"
+  mimir = &g.nodes[sid.as_str ()]
+  assert! \-> crate::layout::offline mimir
+  assert_eq! \-> node_prop mimir "role" \-> Some ("server · over the mesh".to_string ())
+  assert! \-> f.members[2].driver.is_none ()
   assert_eq! \-> owner_of (&f) "agent:stig" \-> Some 1
   assert_eq! \-> owner_of (&f) "agent:s2" \-> Some 0
   assert_eq! \-> (apply_all empty (&demo_fleet_log ())).nodes.len () \-> g.nodes.len ()
