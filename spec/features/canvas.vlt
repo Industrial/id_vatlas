@@ -1,7 +1,334 @@
--- Area: canvas. The canvas: pan, zoom, select, open, the minimap.
--- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+-- Area: canvas. The canvas: pan, zoom, select, open, the minimap; what the
+-- source sends it (nodes, edges, retractions, the subscription's end), live
+-- or held while History has rewound it.
+--
+-- The evening demo is still under the driver (no live script), so its
+-- camera, zoom and layout are the same every run: the fit is 65 %, and a
+-- click on s2 twice (the camera settled between) opens it at 100 %. Facts
+-- that arrive while a scenario runs come from a throwaway vpilot (the
+-- `graph` fixture: its session $S waits on a Bash permission prompt), acted
+-- on with its CLI.
+--
+-- Acts id_vbdd has no action for go to vatlas's driver as they are
+-- (`inject`, spec/ids.md): a Shift-click, a pointer move, a touchpad's
+-- scroll, a pinch, and `cut` (the source's subscription ends or fails).
 
-import id_vbdd::tree::{Feature, feature}
+import id_vbdd::tree::{Feature, Scenario, Step, click, contains, count, drag, feature, given_act, given_fixture, hidden, inject, rule, scenario, text, wheel}
+
+import crate::spec::steps::{act, clicks, has, lacks_node, sees, settle, shows, vpilot_act, vpilot_says}
+
+-- A raw driver line, exercising these model ids.
+injects : &[&str] -> &str -> Step
+injects ids line = act ids (inject line)
+
+-- A Shift-click on `sel`.
+shift_click : &str -> String
+shift_click sel = "{{\"click\":{{\"sel\":\"{sel}\",\"mods\":[\"shift\"]}}}}"
+
+-- The pointer moved over `sel`, no button held.
+move_to : &str -> String
+move_to sel = "{{\"move\":{{\"sel\":\"{sel}\"}}}}"
+
+-- The zoom control reads `pct`.
+zoom_reads : &str -> Step
+zoom_reads pct = shows (text "#zoom-pct" pct)
+
+-- The evening demo, its camera settled on the fit.
+fitted : Vec Step
+fitted = [given_fixture "evening", settle 300, sees "#node:agent:s2", zoom_reads "65%"].to_vec ()
+
+-- The evening demo with s2 open in place (its camera settled).
+opened_s2 : Vec Step
+opened_s2 =
+  mut s = fitted ()
+  s.extend ([given_act (click "#node:agent:s2"), settle 300, given_act (click "#node:agent:s2"), settle 400, has "#hot:allow:perm:s2/2"].to_vec ())
+  s
+
+-- s2 open, its details and its thought unfolded: its thread is longer than
+-- its card, so it scrolls (▲ earlier shows).
+scrolling_s2 : Vec Step
+scrolling_s2 =
+  mut s = opened_s2 ()
+  s.extend ([given_act (click "#hot:think:details:agent:s2"), given_act (click "#hot:think:think:s2/2"), settle 400, has "#hot:up:agent:s2", lacks_node "#hot:down:agent:s2"].to_vec ())
+  s
+
+joined : Vec Step -> Vec Step -> Vec Step
+joined base more =
+  mut s = base
+  s.extend more
+  s
+
+-- Zoom: the buttons, the wheel, a touchpad, a pinch.
+
+buttons : Scenario
+buttons = scenario "buttons" "+ zooms in by 1.25, − out by as much, fit goes back to the whole graph" (joined (fitted ()) ([
+    clicks (&["zoom.in"]) "#zoom-in",
+    zoom_reads "82%",
+    settle 300,
+    clicks (&["zoom.out"]) "#zoom-out",
+    zoom_reads "65%",
+    settle 300,
+    given_act (click "#zoom-in"),
+    given_act (click "#zoom-in"),
+    settle 300,
+    zoom_reads "102%",
+    clicks (&["zoom.fit"]) "#zoom-fit",
+    zoom_reads "65%",
+  ].to_vec ()))
+
+wheel_zooms : Scenario
+wheel_zooms = scenario "wheel" "a wheel notch up over the graph zooms in, one down zooms out" (joined (fitted ()) ([
+    act (&["canvas.wheel@=zooms"]) (wheel "#canvas" (-1) false),
+    zoom_reads "72%",
+    act (&["canvas.wheel@=zooms"]) (wheel "#canvas" 1 false),
+    zoom_reads "65%",
+  ].to_vec ()))
+
+wheel_ctrl : Scenario
+wheel_ctrl = scenario "ctrl-wheel" "with Ctrl held the wheel zooms even over a chat that scrolls" (joined (scrolling_s2 ()) ([
+    act (&["canvas.wheel@=ctrl-zooms"]) (wheel "#hot:allow:perm:s2/2" (-1) true),
+    zoom_reads "110%",
+    lacks_node "#hot:down:agent:s2",
+  ].to_vec ()))
+
+wheel_scrolls : Scenario
+wheel_scrolls = scenario "wheel-scrolls" "over an open chat that scrolls the wheel scrolls its thread; the zoom stays" (joined (scrolling_s2 ()) ([
+    act (&["canvas.wheel@scrolls"]) (wheel "#hot:allow:perm:s2/2" (-3) false),
+    has "#hot:down:agent:s2",
+    zoom_reads "100%",
+  ].to_vec ()))
+
+touchpad_zooms : Scenario
+touchpad_zooms = scenario "touchpad" "a touchpad's scroll zooms, 40 px a notch" (joined (fitted ()) ([
+    injects (&["canvas.touchpad@=zooms"]) "{{\"touchpad\":{{\"sel\":\"#canvas\",\"dy\":-80}}}}",
+    zoom_reads "79%",
+  ].to_vec ()))
+
+touchpad_scrolls : Scenario
+touchpad_scrolls = scenario "touchpad-scrolls" "over an open chat that scrolls a touchpad scrolls its thread" (joined (scrolling_s2 ()) ([
+    injects (&["canvas.touchpad@scrolls"]) "{{\"touchpad\":{{\"sel\":\"#hot:allow:perm:s2/2\",\"dy\":-120}}}}",
+    has "#hot:down:agent:s2",
+    zoom_reads "100%",
+  ].to_vec ()))
+
+pinched : Scenario
+pinched = scenario "pinch" "fingers spread zoom in about the pointer; closed, out" (joined (fitted ()) ([
+    injects (&["canvas.pinch"]) "{{\"pinch\":{{\"sel\":\"#canvas\",\"delta\":0.25}}}}",
+    zoom_reads "82%",
+    injects (&["canvas.pinch"]) "{{\"pinch\":{{\"sel\":\"#canvas\",\"delta\":-0.2}}}}",
+    zoom_reads "65%",
+  ].to_vec ()))
+
+-- The camera: pan, a press, the minimap, a chip.
+
+panned : Scenario
+panned = scenario "pan" "a drag on the graph pans the camera with it" (joined (fitted ()) ([
+    sees "#node:agent:s1",
+    act (&["canvas.press@live", "canvas.pan"]) (drag "#node:host:mimir" "#node:agent:s1"),
+    shows (hidden "#node:agent:s1"),
+    sees "#node:host:mimir",
+    zoom_reads "65%",
+  ].to_vec ()))
+
+press_stops : Scenario
+press_stops = scenario "press" "a press stops the camera's flight where it is" (joined (fitted ()) ([
+    given_act (click "#zoom-in"),
+    zoom_reads "82%",
+    settle 64,
+    injects (&["canvas.press@live", "canvas.mark@=unmarked"]) (&shift_click "#node:agent:s1"),
+    settle 400,
+    zoom_reads "66%",
+  ].to_vec ()))
+
+minimap : Scenario
+minimap = scenario "minimap" "a click on the minimap moves the camera there" (joined (fitted ()) ([
+    sees "#node:host:mimir",
+    clicks (&["canvas.minimap"]) "#hot:minimap",
+    settle 300,
+    shows (hidden "#node:host:mimir"),
+    zoom_reads "65%",
+  ].to_vec ()))
+
+chip : Scenario
+chip = scenario "chip" "a grabbed chip follows the pointer: the camera does not pan" (joined (fitted ()) ([
+    sees "#node:agent:s1",
+    act (&["canvas.press@live", "canvas.chip-drag@chip"]) (drag "#node:file:src/proxy.vlt" "#node:agent:s1"),
+    sees "#node:agent:s1",
+    sees "#node:host:mimir",
+  ].to_vec ()))
+
+-- Selecting, opening, the breadcrumbs, the hover, marks.
+
+crumb_selected : Scenario
+crumb_selected = scenario "crumb-selected" "a breadcrumb of the selection selects that ancestor" (joined (fitted ()) ([
+    clicks (&["canvas.click@live"]) "#node:agent:s2",
+    settle 300,
+    has "#crumb-agent:s2",
+    clicks (&["top.crumb@selected"]) "#crumb-host:drakkar",
+    settle 300,
+    lacks_node "#crumb-agent:s2",
+    has "#crumb-host:drakkar",
+  ].to_vec ()))
+
+crumb_open : Scenario
+crumb_open = scenario "crumb-open" "a breadcrumb above an open session flies there; the session stays open" (joined (opened_s2 ()) ([
+    has "#crumb-agent:s2",
+    clicks (&["top.crumb@open"]) "#crumb-slot:drakkar/agent-2",
+    settle 300,
+    lacks_node "#crumb-agent:s2",
+    has "#crumb-slot:drakkar/agent-2",
+    has ".card.agent.open",
+  ].to_vec ()))
+
+-- The open card's header, brought into view by a pan (its middle is the chat's hotspots).
+closed : Scenario
+closed = scenario "close" "a click on an open session closes it" (joined (opened_s2 ()) ([
+    given_act (drag "#hot:stop:agent:s2" "#hot:minimap"),
+    has ".card.agent.open",
+    clicks (&["canvas.open@open"]) "#node:agent:s2",
+    settle 300,
+    lacks_node ".card.agent.open",
+    lacks_node "#hot:stop:agent:s2",
+    has "#crumb-agent:s2",
+  ].to_vec ()))
+
+hovered : Scenario
+hovered = scenario "hover" "the pointer over a prompt shows its fork, retry and edit; elsewhere they hide" (joined (opened_s2 ()) ([
+    lacks_node "#hot:retry:turn:s2/1",
+    injects (&["canvas.hover@open"]) (&move_to "#hot:hover:turn:s2/1"),
+    sees "#hot:retry:turn:s2/1",
+    sees "#hot:edit:turn:s2/1",
+    sees "#hot:fork:turn:s2/1",
+    injects (&["canvas.hover@hovered"]) (&move_to "#hot:allow:perm:s2/2"),
+    lacks_node "#hot:retry:turn:s2/1",
+    lacks_node "#hot:fork:turn:s2/1",
+  ].to_vec ()))
+
+marked : Scenario
+marked = scenario "mark" "Shift-click marks a node, and again unmarks it" (joined (fitted ()) ([
+    lacks_node "#marked",
+    injects (&["canvas.mark@=unmarked"]) (&shift_click "#node:agent:s1"),
+    sees "#marked",
+    shows (contains "Marked · 1"),
+    injects (&["canvas.mark@marked"]) (&shift_click "#node:agent:s2"),
+    shows (contains "Marked · 2"),
+    injects (&["canvas.mark@marked"]) (&shift_click "#node:agent:s1"),
+    shows (contains "Marked · 1"),
+    injects (&["canvas.mark@marked"]) (&shift_click "#node:agent:s2"),
+    lacks_node "#marked",
+  ].to_vec ()))
+
+-- History rewound: the canvas shows the graph as it was.
+
+-- The evening demo rewound to 20:10 (the History drawer open, an event on
+-- drakkar's lane clicked).
+rewound_evening : Vec Step
+rewound_evening = joined (fitted ()) ([
+    given_act (click "#history-toggle"),
+    settle 300,
+    given_act (click "#ev-0-3"),
+    settle 300,
+    has ".host.past",
+    sees "#node:agent:stig",
+  ].to_vec ())
+
+rewound_select : Scenario
+rewound_select = scenario "select-pan" "rewound, a click still selects and a drag still pans" (joined (rewound_evening ()) ([
+    clicks (&["canvas.click@rewound"]) "#node:agent:s2",
+    settle 300,
+    has "#crumb-agent:s2",
+    has ".host.past",
+    sees "#node:agent:s1",
+    act (&["canvas.press@rewound", "canvas.pan"]) (drag "#node:agent:stig" "#node:agent:s1"),
+    shows (hidden "#node:agent:s1"),
+  ].to_vec ()))
+
+-- changes/0003-rewound-no-actions: the past offers nothing to act on.
+rewound_no_actions : Scenario
+rewound_no_actions = scenario "no-actions" "a session opened in the past offers no actions: no Stop, Fork, composer or Start" (joined (rewound_evening ()) ([
+    clicks (&["canvas.click@rewound"]) "#node:agent:s2",
+    settle 300,
+    clicks (&["canvas.open@selected"]) "#node:agent:s2",
+    settle 400,
+    has ".card.agent.open",
+    lacks_node "#composer-agent:s2",
+    lacks_node "#hot:stop:agent:s2",
+    lacks_node "#hot:fork:agent:s2",
+    lacks_node "#hot:compose:agent:s2",
+    lacks_node "#hot:send:agent:s2",
+    lacks_node ".start",
+  ].to_vec ()))
+
+-- What the source sends.
+
+-- The graph fixture's session, waiting on its Bash permission prompt.
+waiting_graph : Vec Step
+waiting_graph = [given_fixture "graph", sees ".card.agent", has ".card.agent.waiting", has "#needs"].to_vec ()
+
+facts_live : Scenario
+facts_live = scenario "live" "an answer's facts (the request retracted, the tool's result, the session's state) reach the canvas" (joined (waiting_graph ()) ([
+    given_act (click ".card.agent"),
+    settle 300,
+    given_act (click ".card.agent"),
+    settle 400,
+    has ".allow",
+    vpilot_act (&["change.node-up@live", "change.edge-up@live", "change.gone@live", "source.subscribe@=batch"]) (&["answer", "$S", "allow"]),
+    lacks_node ".allow",
+    lacks_node "#needs",
+    vpilot_says (&["ls"]) (contains "\tidle\t"),
+  ].to_vec ()))
+
+facts_rewound : Scenario
+facts_rewound = scenario "rewound" "facts that arrive while History has rewound are held until it goes back to live" (joined (waiting_graph ()) ([
+    given_act (click "#history-toggle"),
+    settle 300,
+    given_act (click "#lane-0"),
+    settle 300,
+    has ".host.past",
+    lacks_node ".card.agent",
+    vpilot_act (&["change.node-up@rewound", "change.edge-up@rewound", "change.gone@rewound"]) (&["answer", "$S", "allow"]),
+    vpilot_says (&["ls"]) (contains "\tidle\t"),
+    has ".host.past",
+    lacks_node ".card.agent",
+    given_act (click "#history-live"),
+    lacks_node ".host.past",
+    sees ".card.agent",
+    lacks_node "#needs",
+  ].to_vec ()))
+
+gone_selected : Scenario
+gone_selected = scenario "gone-selected" "the selected session retracted (stopped, ended): its card and breadcrumb go" (joined (waiting_graph ()) ([
+    clicks (&["canvas.click@live"]) ".card.agent",
+    settle 300,
+    shows (count ".crumb" 3),
+    vpilot_act (&["change.gone@selected", "change.gone@live"]) (&["stop", "$S"]),
+    lacks_node ".card.agent",
+    lacks_node ".crumb",
+  ].to_vec ()))
+
+closed_subscription : Scenario
+closed_subscription = scenario "closed" "the source closing the subscription says so in the status bar" (joined (fitted ()) ([
+    injects (&["source.subscribe@=closed"]) "{{\"cut\":{{}}}}",
+    has ".hints.err",
+    shows (text "#status-hint" "no more facts: the source closed the subscription"),
+    sees "#node:agent:s2",
+  ].to_vec ()))
+
+failed_subscription : Scenario
+failed_subscription = scenario "failed" "the subscription failing says why in the status bar, as an error" (joined (fitted ()) ([
+    injects (&["source.subscribe@=failed"]) "{{\"cut\":{{\"fail\":\"the socket went away\"}}}}",
+    has ".hints.err",
+    shows (text "#status-hint" "subscription failed: Fail(Unreachable(\"the socket went away\"))"),
+    sees "#node:agent:s2",
+  ].to_vec ()))
 
 pub area : Feature
-area = feature "canvas" "The canvas: pan, zoom, select, open, the minimap" (Vec::new ())
+area =
+  rules = [
+    rule "zoom" "The zoom control, the wheel, a touchpad and a pinch zoom the camera; over a chat that scrolls they scroll it" ([buttons (), wheel_zooms (), wheel_ctrl (), wheel_scrolls (), touchpad_zooms (), touchpad_scrolls (), pinched ()].to_vec ()),
+    rule "camera" "A drag pans, a press stops a flight, the minimap moves the camera, a chip is dragged alone" ([panned (), press_stops (), minimap (), chip ()].to_vec ()),
+    rule "select" "Clicks select and open; the breadcrumbs go back up; the hover shows a prompt's actions; Shift-click marks" ([crumb_selected (), crumb_open (), closed (), hovered (), marked ()].to_vec ()),
+    rule "rewound" "History rewound: the canvas shows the past, still to look at, not to act on" ([rewound_select (), rewound_no_actions ()].to_vec ()),
+    rule "facts" "What the source sends: nodes, edges, retractions; held while rewound; its end or failure" ([facts_live (), facts_rewound (), gone_selected (), closed_subscription (), failed_subscription ()].to_vec ()),
+  ].to_vec ()
+  feature "canvas" "The canvas: pan, zoom, select, open, the minimap; what the source sends it" rules
