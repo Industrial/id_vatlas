@@ -223,6 +223,27 @@ axis lo hi =
   marks = ((0..n).map (\i -> clock (lo + i * every))).collect () : Vec String
   ((marks.into_iter ()).chain ([("now {clock hi}")])).collect ()
 
+-- The event the playhead's tooltip names, with its lane: while rewound to
+-- `head` (0–1), the latest event at or before it; while live, the latest
+-- that asks for you.
+pub tip_for : &[Lane] -> Option f64 -> Option (usize, Event)
+tip_for ls head =
+  all = ((ls.iter ().enumerate ()).flat_map (\p -> (p.1.events.iter ()).map (move \e -> (p.0, e.clone ())))).collect () : Vec (usize, Event)
+  picked = (all.into_iter ()).filter (\p -> (head.is_some_and (\h -> p.1.at <= h + 0.0001)) || (head.is_none () && p.1.asks))
+  picked.fold None (\best p -> later best p)
+
+later : Option (usize, Event) -> (usize, Event) -> Option (usize, Event)
+later best p =
+  | best is Some b && b.1.at > p.1.at = Some b
+  | _                                 = Some p
+
+-- A place on the track (0–1) snapped to an event's time when it is on that
+-- event's marker (within `tol` after its left edge).
+pub snapped : &[Lane] -> f64 -> f64 -> f64
+snapped ls f tol =
+  hit = ((ls.iter ()).flat_map (\l -> l.events.iter ())).find (\e -> f >= e.at && f <= e.at + tol)
+  (hit.map (\e -> e.at)).unwrap_or f
+
 @cfg test
 import crate::model::{apply_all, empty}
 
@@ -240,3 +261,17 @@ test "the target morning's history: drakkar's sessions, its request for you, git
   assert! \-> ls[2].events.iter ().any (\e -> e.icon == Icon::Pr || e.icon == Icon::Check)
   assert_eq! \-> (axis w.0 w.1).last ().cloned () \-> Some ("now 13:06".to_string ())
   assert_eq! \-> (axis w.0 w.1).get 1 \-> Some (&"08:00".to_string ())
+
+test "the tooltip names what asked for you while live, the event before the playhead while rewound; a click on a marker snaps to it"
+  log = crate::demo::target ()
+  g = apply_all empty (&log)
+  w = window Span::SixHours (crate::demo::target_now ())
+  ls = lanes (&log) (&g) w.0 w.1
+  live_tip = (tip_for (&ls) None).expect "a tip"
+  assert_eq! \-> live_tip.0 \-> 0
+  assert! \-> live_tip.1.asks
+  first = ls[0].events[0].clone ()
+  back = (tip_for (&ls) (Some (first.at + 0.001))).expect "a tip"
+  assert_eq! \-> back.1.at \-> first.at
+  assert_eq! \-> snapped (&ls) (first.at + 0.005) 0.014 \-> first.at
+  assert_eq! \-> snapped (&ls) 0.0001 0.0 \-> 0.0001
