@@ -269,9 +269,41 @@ target_changes =
   , (tat 365 0, ns "agent:s1" Agent "s1 · transcript facts" (&s1_props "6" "3/5") (tat 20 0))
   ].to_vec ()
 
+-- When History (Target-History.png) shows the target's sessions, branch,
+-- checks and request: spread over the six hours, not all at the end. Only
+-- the time a fact was recorded moves; what it says, and its `since` (the
+-- card's "waiting · 2m"), stays.
+history_time : i64 -> i64
+history_time t =
+  | t == tat 5 0   = tat 29 0
+  | t == tat 20 0  = tat 190 0
+  | t == tat 180 0 = tat 200 0
+  | t == tat 330 0 = tat 234 0
+  | t == tat 335 0 = tat 190 0
+  | t == tat 335 1 = tat 110 0
+  | t == tat 350 0 = tat 260 0
+  | t == tat 360 0 = tat 289 0
+  | t == tat 364 0 = tat 315 0
+  | _              = t
+
+-- What History also shows: the .dotfiles session's last word (its run bar
+-- ends there) and PR #2 opened before its checks passed.
+history_extra : Vec (i64, Change)
+history_extra =
+  [ (tat 102 0, n "agent:dotfiles" Agent ".dotfiles · host" (&[("state", "idle"), ("title", ".dotfiles · you, on the host"), ("turns", "41"), ("model", "opus"), ("last", "Last: “drakkar first” · 3m ago"), ("session", "v1-1")]) (tat 5 0))
+  , (tat 80 0, n "pr:2" PullRequest "PR #2  credential may be Claude Code’s login" (&[("state", "open"), ("owner", "Industrial"), ("forge", "github")]) (tat 80 0))
+  ].to_vec ()
+
+target_timed : Vec (i64, Change)
+target_timed =
+  moved = ((target_changes ()).into_iter ().map (\p -> (history_time p.0, p.1))).collect () : Vec (i64, Change)
+  mut all = ((moved.into_iter ()).chain (history_extra ())).collect () : Vec (i64, Change)
+  all.sort_by_key (\p -> p.0)
+  all
+
 -- The target picture's history, with cursors 1, 2, ….
 pub target : Vec Delta
-target = numbered (target_changes ()) 1
+target = numbered (target_timed ()) 1
 
 test "the target morning: one thing needs you, s2 waits on git push"
   g = apply_all empty (&target ())
@@ -280,6 +312,22 @@ test "the target morning: one thing needs you, s2 waits on git push"
   assert! \-> !g.nodes.contains_key ("perm:s1/1")
   h = target ()
   assert! \-> (h.windows 2).all (\w -> w[0].at <= w[1].at)
+
+-- The target's saved lenses (Target-Lenses.png).
+pub target_saved : Vec crate::query::Saved
+target_saved =
+  [ crate::query::Saved { name = "vgateway work".to_string (), query = "show(X) :- prop(X, repo, id_vgateway).".to_string () }
+  , crate::query::Saved { name = "#402 agent VMs".to_string (), query = "show(X) :- kind(X, \"Issue\").".to_string () }
+  ].to_vec ()
+
+-- A demo scene's saved lenses (none but the target's).
+pub scene_saved : &str -> Vec crate::query::Saved
+scene_saved name =
+  | name == "target" = target_saved ()
+  | _                = Vec::new ()
+
+test "the target's saved lenses parse"
+  assert! \-> (target_saved ()).iter ().all (\l -> (crate::query::parsed (&l.query)).is_ok ())
 
 -- A demo scene by name: its history, its start and its "now".
 pub scene_history : &str -> Vec Delta

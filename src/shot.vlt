@@ -210,7 +210,7 @@ pub scene_wiring : &str -> crate::lens::Lens -> Option String -> f64 -> f64 -> W
 scene_wiring name lens selected width height =
   src = crate::source::scene_source name
   base = crate::state::atlas (crate::demo::scene_t0 name) (crate::demo::scene_now name) width height
-  a0 = crate::state::received (crate::state::chose_lens base lens) (crate::demo::scene_history name)
+  a0 = crate::nav::with_saved (crate::state::received (crate::state::chose_lens base lens) (crate::demo::scene_history name)) (crate::demo::scene_saved name)
   a1 =
     | selected is Some id = crate::state::select a0 id
     | _                   = a0
