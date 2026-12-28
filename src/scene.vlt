@@ -1613,3 +1613,82 @@ region_drawn_as g0 l b c s st =
   assert! \-> (texts (&out)).iter ().any (\t -> t.contains "reconnecting.")
   assert_eq! \-> (texts (&out)).contains (&"reconnecting".to_string ()) \-> (*st == "reconnecting")
   ()
+
+@cfg test
+fleet_regions : f64 -> (Graph, Layout, Camera, Vec (String, Body))
+fleet_regions z =
+  gvl = design ()
+  c = crate::view::Camera {
+    zoom = z,
+    ...fitted (camera 1440.0 900.0) (&gvl.2)
+  }
+  regions = ((((gvl.2.bodies.iter ()).filter (\kv -> kv.1.role == Role::Region)).map (\kv -> (kv.0.clone (), kv.1.clone ())))).collect () : Vec (String, Body)
+  (gvl.0, gvl.2, c, regions)
+
+@cfg test
+fleet_texts : &Graph -> &Layout -> &Camera -> &String -> &Body -> Vec (f64, f64, f64, f64)
+fleet_texts g l c id b =
+  mut out = Vec::new ()
+  region_marks (&mut out) g l id b c Fleet
+  (out.iter ().filter_map (\m -> text_box m)).collect ()
+
+-- A text mark's box: from its start, as wide as it is drawn, a size high
+-- above its y.
+@cfg test
+text_box : &Mark -> Option (f64, f64, f64, f64)
+text_box m =
+  | m is Text x y size _ t weight _ = Some (*x, *y - *size, tw (t.as_str ()) (*size) (*weight), *size)
+  | _ = None
+
+@cfg test
+within : (f64, f64, f64, f64) -> (f64, f64, f64, f64) -> bool
+within t s = t.0 >= s.0 && t.1 >= s.1 && t.0 + t.2 <= s.0 + s.2 && t.1 + t.3 <= s.1 + s.3
+
+@cfg test
+crosses : (f64, f64, f64, f64) -> (f64, f64, f64, f64) -> bool
+crosses t s = t.0 < s.0 + s.2 && s.0 < t.0 + t.2 && t.1 < s.1 + s.3 && s.1 < t.1 + t.3
+
+test "far out a region's name and counts sit inside its own box, across no other region (FL05)"
+  f = fleet_regions 0.25
+  assert! \-> f.3.len () >= 3
+  assert_eq! \-> detail_at 0.25 \-> Fleet
+  boxes = (f.3.iter ().map (\r -> screen_box (&r.1) (&f.2))).collect () : Vec (f64, f64, f64, f64)
+  f.3.iter ().enumerate ().for_each (\p -> label_inside (&f.0) (&f.1) (&f.2) p.0 (p.1) (&boxes))
+
+@cfg test
+label_inside : &Graph -> &Layout -> &Camera -> usize -> &(String, Body) -> &[(f64, f64, f64, f64)] -> ()
+label_inside g l c i r boxes =
+  ts = fleet_texts g l c (&r.0) (&r.1)
+  assert! \-> !ts.is_empty ()
+  ts.iter ().for_each (\t -> assert! \-> within (*t) (boxes[i]))
+  ts.iter ().for_each (\t -> assert! \-> !(boxes.iter ().enumerate ().any (\o -> o.0 != i && crosses (*t) (*o.1))))
+  ()
+
+test "far out a region too small to hold its name has it above the box"
+  f = fleet_regions 0.25
+  r = (f.3.iter ().find (\r -> r.0 == "host:drakkar")).unwrap ()
+  small = Body {
+    w = 200.0,
+    h = 80.0,
+    ...r.1.clone ()
+  }
+  s = screen_box (&small) (&f.2)
+  assert! \-> s.2 < 60.0 && s.3 < 30.0
+  ts = fleet_texts (&f.0) (&f.1) (&f.2) (&r.0) (&small)
+  assert_eq! \-> ts.len () \-> 1
+  assert! \-> ts[0].1 + ts[0].3 <= s.1
+
+test "far out a region's counts are drawn whole or not at all"
+  f = fleet_regions 0.25
+  r = (((f.3.iter ()).filter (\r -> !(state_counts (&f.0) (&f.1) (&r.0)).is_empty ())).max_by (\a b -> a.1.w.total_cmp (&b.1.w))).unwrap ()
+  counts = state_counts (&f.0) (&f.1) (&r.0)
+  wide = fleet_texts (&f.0) (&f.1) (&f.2) (&r.0) (&r.1)
+  assert_eq! \-> wide.len () \-> 2
+  mut out = Vec::new ()
+  narrow = Body {
+    w = 60.0 / f.2.zoom + 40.0 / f.2.zoom,
+    ...r.1.clone ()
+  }
+  region_marks (&mut out) (&f.0) (&f.1) (&r.0) (&narrow) (&f.2) Fleet
+  assert! \-> !((texts (&out)).contains (&counts))
+  assert_eq! \-> (out.iter ().filter_map (\m -> text_box m)).count () \-> 1
