@@ -174,7 +174,9 @@ marks g v l c selected opened now chat =
 grid_marks : &mut Vec Mark -> &Camera -> ()
 grid_marks out c =
   step = spacing (24.0 * c.zoom)
-  o = to_screen c 0.0 0.0
+  -- World (-8, -6) is a dot: with drakkar's region at the target's (20, 18)
+  -- the dots fall where its CSS tiles put them, 12 px into the canvas.
+  o = to_screen c (-8.0) (-6.0)
   out.push (Dots (o.0.rem_euclid step) (o.1.rem_euclid step) step 1.0 (crate::theme::grid ()) c.width c.height)
   ()
 

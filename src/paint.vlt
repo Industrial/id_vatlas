@@ -160,15 +160,24 @@ icon_path scene d dash place brush =
     scene.stroke (&st) place brush None (&path)
   ()
 
--- The dot grid over the canvas, from its first dot at (x0, y0).
+-- The dot grid over the canvas, from its first dot at (x0, y0): each dot
+-- the 2r square of whole pixels round its point, solid as the CSS grid's
+-- 1 px radial dot (a circle would smear over four half-lit pixels).
 dots : PaintScene s => &mut s -> f64 -> f64 -> f64 -> f64 -> u32 -> f64 -> f64 -> Affine -> ()
 dots scene x0 y0 step r c w h at =
   cols = (w / step).ceil () as usize + 1
   rows = (h / step).ceil () as usize + 1
   mut p = BezPath::new ()
-  (0..rows).for_each (\j -> (0..cols).for_each (\i -> p.extend (kurbo::Shape::path_elements (&Circle::new (Point::new (x0 + (i as f64) * step) (y0 + (j as f64) * step)) r) 0.1)))
+  (0..rows).for_each (\j -> (0..cols).for_each (\i -> p.extend (kurbo::Shape::path_elements (&dot_at (x0 + (i as f64) * step) (y0 + (j as f64) * step) r) 0.1)))
   scene.fill Fill::NonZero at (colour c) None (&p)
   ()
+
+dot_at : f64 -> f64 -> f64 -> kurbo::Rect
+dot_at x y r =
+  cx = x.round ()
+  cy = y.round ()
+  k = r.round ().max 1.0
+  kurbo::Rect::new (cx - k) (cy - k) (cx + k) (cy + k)
 
 -- A line of runs: plain text, and code in the mono face (on a raised patch
 -- when `boxed`). Neighbouring plain words are shaped as one text and every
