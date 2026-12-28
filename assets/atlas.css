@@ -17,7 +17,7 @@ b { font-weight: 600; }
 /* Top bar */
 /* The extra 1 px at the top keeps the centred boxes and text on whole pixels (the target's browser snaps them; Blitz does not). */
 .top { height: var(--top-h); flex: 0 0 var(--top-h); display: flex; align-items: center; gap: 10px; padding: 1px 14px 0; background: var(--panel); border-bottom: 1px solid var(--line); }
-.logo { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; margin-right: 6px; }
+.logo { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; letter-spacing: -0.01em; margin-right: 6px; }
 .logo .mark { width: 22px; height: 22px; border-radius: 6px; background: var(--accentbg); display: flex; align-items: center; justify-content: center; }
 .btn { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--raised); color: var(--fg); font-size: 12.5px; flex: none; }
 .btn.icon { width: 30px; padding: 0; justify-content: center; }
@@ -59,16 +59,18 @@ b { font-weight: 600; }
 .drawer { box-sizing: content-box; position: absolute; left: 0; top: 0; bottom: 0; width: var(--drawer-w); z-index: 5; background: var(--panel); border-right: 1px solid var(--line); padding: 16px 12px; display: flex; flex-direction: column; gap: 18px; overflow: hidden; box-shadow: 16px 0 40px rgba(0,0,0,0.45); }
 .dhead { display: flex; align-items: center; gap: 8px; padding: 0 4px 0 8px; font-weight: 600; flex: none; }
 .dbtns { display: flex; gap: 4px; }
+.dhead .grow { padding-top: 2px; }
 .sec { display: flex; flex-direction: column; flex: none; }
-.h { display: flex; align-items: center; font-size: 10.5px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--faint); font-weight: 600; padding: 0 8px 6px; }
+.h { display: flex; align-items: center; font-size: 10.5px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--faint); font-weight: 600; padding: 1px 8px 5px; }
 .h .add { display: none; width: 16px; height: 16px; border-radius: 4px; align-items: center; justify-content: center; }
 .sec:hover .add { display: flex; }
 .sec .prompt { margin-top: 4px; }
-.lens { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border-radius: 7px; color: var(--mute); flex: none; }
+/* Rows are padded 2 px at the top: Blitz sets a line of text 1 px higher than the target's browser. */
+.lens { display: flex; align-items: center; gap: 10px; height: 32px; padding: 2px 8px 0; border-radius: 7px; color: var(--mute); flex: none; }
 .lens.on { background: var(--accentbg); color: var(--fg); }
 .lens .n, .kind .n { font-size: 11.5px; color: var(--faint); }
 .lens .badge { background: var(--amber); color: var(--amberink); font-size: 11px; font-weight: 700; border-radius: 9px; padding: 1px 7px; }
-.kind { display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 8px; color: var(--mute); font-size: 12.5px; flex: none; }
+.kind { display: flex; align-items: center; gap: 10px; height: 26px; padding: 2px 8px 0; color: var(--mute); font-size: 12.5px; flex: none; }
 .prompt { width: 100%; font-size: 12px; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
 
 /* History drawer */
