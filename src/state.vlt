@@ -4,7 +4,7 @@
 -- a signal and calls these; the canvas draws `marks_of` it. So everything the
 -- person can do is tested here, without a window.
 
-import std::collections::BTreeSet
+import std::collections::{BTreeMap, BTreeSet}
 
 import crate::layout::{Layout, laid_out}
 import crate::lens::{Lens, View, view_with, waiting_count}
@@ -43,7 +43,9 @@ pub data Atlas
   -- Whether the camera follows the layout (until the person pans or zooms).
   pub follow   bool
   pub status   String
-  pub prompt   String
+  -- What the person has typed in each session's composer (by the session's
+  -- card id), kept while they look elsewhere.
+  pub replies  (BTreeMap String String)
   -- Where the pointer went down, and where a drag last was, in canvas pixels.
   pub press    (Option (f64, f64))
   pub drag     (Option (f64, f64))
@@ -84,7 +86,7 @@ atlas start latest width height = Atlas {
   latest,
   follow = true,
   status = "connecting".to_string (),
-  prompt = String::new (),
+  replies = BTreeMap::new (),
   press = None,
   drag = None,
   grabbed = None,
@@ -316,11 +318,9 @@ released a x y =
   onto = (composer_box (&a)).filter (\b -> x >= b.1 && x <= b.1 + b.3 && y >= b.2 && y <= b.2 + b.4)
   dropped = (a.grabbed.as_ref ()).and_then (\id -> ((shown (&a)).nodes.get (id.as_str ())).cloned ())
   | was_click = clicked up x y
-  | onto.is_some () && dropped is Some n = Atlas {
-    prompt = mentioned (&up.prompt) (&n),
-    status = "mentioned {n.label}",
-    ...up
-  }
+  | onto is Some b && dropped is Some n =
+    text = mentioned (&reply_of (&up) (&b.0)) (&n)
+    with_status (with_reply up (b.0.clone ()) text) "mentioned {n.label}"
   | _         = up
 
 -- Zoom about the canvas centre.
@@ -381,11 +381,22 @@ timeline_at a =
 pub time_at : &Atlas -> f64 -> i64
 time_at a frac = a.start + ((((a.latest - a.start) as f64) * frac.clamp 0.0 1.0) as i64)
 
-pub with_prompt : Atlas -> String -> Atlas
-with_prompt a text = Atlas {
-  prompt = text,
-  ...a
-}
+-- A session's composer draft (empty when there is none).
+pub reply_of : &Atlas -> &str -> String
+reply_of a card = ((a.replies.get (card)).cloned ()).unwrap_or_default ()
+
+-- A session's composer draft written (an empty one is forgotten).
+pub with_reply : Atlas -> String -> String -> Atlas
+with_reply a card text =
+  mut rs = a.replies.clone ()
+  | text.is_empty () =
+    rs.remove (&card)
+  | _ =
+    rs.insert card text
+  Atlas {
+    replies = rs,
+    ...a
+  }
 
 pub with_status : Atlas -> String -> Atlas
 with_status a text = Atlas {
@@ -500,6 +511,19 @@ with_span a s = Atlas {
   ...a
 }
 
+-- The session Esc interrupts: the focused one (the composer's, else the
+-- selected open session) while it runs and nothing is over it (the
+-- palette, a drawer that Esc would close). Otherwise Esc is `escaped`.
+pub esc_interrupts : &Atlas -> Option String -> Option String
+esc_interrupts a focus =
+  over = a.palette.is_some () || (a.drawer.is_some () && !(a.drawer == Some Drawer::Lenses && a.pinned))
+  open_sel = (a.selected.clone ()).filter (\id -> a.opened.contains (id))
+  session = focus.or open_sel
+  running = ((session.as_ref ()).and_then (\id -> (shown a).nodes.get (id.as_str ()))).is_some_and (\n -> crate::model::state_of n == "running")
+  | over    = None
+  | running = session
+  | _       = None
+
 -- Esc, in order: the palette, a drawer, the open card, the selection.
 pub escaped : Atlas -> Atlas
 escaped a =
@@ -526,6 +550,24 @@ test "drawers: [ and H toggle, Esc closes, a pinned lens drawer stays"
   h = toggled_drawer a Drawer::History
   assert_eq! \-> (escaped (h.clone ())).drawer \-> None
   assert_eq! \-> (toggled_drawer h Drawer::History).drawer \-> None
+
+test "a composer's draft belongs to its session"
+  a = with_reply (demo ()) ("agent:s2".to_string ()) ("kvpilot".to_string ())
+  assert_eq! \-> reply_of (&a) "agent:s2" \-> "kvpilot"
+  assert_eq! \-> reply_of (&a) "agent:s1" \-> ""
+  assert! \-> (with_reply a ("agent:s2".to_string ()) (String::new ())).replies.is_empty ()
+
+test "Esc: the palette and drawers first, then a running session is interrupted, else the card closes"
+  a = toggled_open (demo ()) ("agent:s1".to_string ())
+  assert_eq! \-> crate::model::state_of (&a.graph.nodes["agent:s1"]) \-> "running"
+  assert_eq! \-> esc_interrupts (&a) None \-> Some ("agent:s1".to_string ())
+  assert_eq! \-> esc_interrupts (&(crate::nav::opened_palette (a.clone ()))) None \-> None
+  assert_eq! \-> esc_interrupts (&(toggled_drawer (a.clone ()) Drawer::History)) None \-> None
+  pinned = toggled_pin (toggled_drawer (a.clone ()) Drawer::Lenses)
+  assert_eq! \-> esc_interrupts (&pinned) None \-> Some ("agent:s1".to_string ())
+  assert_eq! \-> esc_interrupts (&a) (Some ("host:drakkar".to_string ())) \-> None
+  shut = escaped a
+  assert! \-> !shut.opened.contains ("agent:s1")
 
 test "the log keeps what arrived, for History"
   a = demo ()
@@ -663,7 +705,7 @@ test "a chip dragged onto the composer is mentioned in the prompt, and the camer
   moving = dragged down (t.1 + 10.0) (t.2 + 10.0)
   assert_eq! \-> moving.camera \-> a.camera
   up = released moving (t.1 + 10.0) (t.2 + 10.0)
-  assert! \-> up.prompt.contains ("@src/credential.vlt")
+  assert! \-> (reply_of (&up) (&t.0)).contains ("@src/credential.vlt")
   assert_eq! \-> up.grabbed \-> None
 
 test "a prompt's fork, retry and edit go to the session whose card holds the turn"

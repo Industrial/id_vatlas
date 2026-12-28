@@ -43,7 +43,8 @@ softbuffer_window_renderer = "=0.1.0"
 blitz-shell = { version = "=0.2.3", default-features = false }
 winit = { version = "=0.30.13", default-features = false }
 vello = "=0.6.0"
-blitz-dom = { version = "=0.2.4", default-features = false, features = ["system_fonts", "svg"] }
+# autofocus: the jump palette's input takes focus when it opens.
+blitz-dom = { version = "=0.2.4", default-features = false, features = ["system_fonts", "svg", "autofocus"] }
 blitz-paint = { version = "=0.2.1", default-features = false, features = ["svg"] }
 blitz-traits = "=0.2.0"
 parley = { version = "=0.6.0", default-features = false, features = ["std", "system"] }

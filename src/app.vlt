@@ -360,6 +360,40 @@ rust
       proxy: EventLoopProxy<blitz_shell::BlitzShellEvent>,
   }
 
+  /// A text input (or text in one) that is still in the document.
+  fn text_input_in(doc: &blitz_dom::BaseDocument, id: usize) -> bool {
+      let input = |n: usize| doc.get_node(n).and_then(|n| n.element_data()).is_some_and(|e| e.text_input_data().is_some());
+      let parent = doc.get_node(id).and_then(|n| n.parent);
+      if !(input(id) || parent.is_some_and(input)) {
+          return false;
+      }
+      let root = doc.root_node().id;
+      let mut at = Some(id);
+      while let Some(n) = at {
+          if n == root {
+              return true;
+          }
+          at = doc.get_node(n).and_then(|n| n.parent);
+      }
+      false
+  }
+
+  /// Focus the app root (`#atlas-app`) when no live text input has focus, or
+  /// on a press that is not on a text input.
+  fn focus_kept(doc: &mut blitz_dom::BaseDocument, press: bool) {
+      let Some(app) = doc.get_element_by_id("atlas-app") else {
+          return;
+      };
+      let keep = if press {
+          doc.get_hover_node_id().is_some_and(|h| text_input_in(doc, h))
+      } else {
+          doc.get_focussed_node_id().is_some_and(|f| f == app || text_input_in(doc, f))
+      };
+      if !keep && doc.get_focussed_node_id() != Some(app) {
+          doc.set_focus_to(app);
+      }
+  }
+
   impl ApplicationHandler<blitz_shell::BlitzShellEvent> for CpuWindow {
       fn resumed(&mut self, event_loop: &ActiveEventLoop) {
           if let Some(config) = self.pending.take() {
@@ -381,6 +415,18 @@ rust
       }
 
       fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+          // Blitz sends keys to the focused node only, and focuses nothing
+          // but text inputs: keep the app root focused (src/ui.vlt's shortcuts
+          // live there) unless a text input that is still in the document has
+          // focus, and give it back on a press outside text inputs (a click on
+          // the canvas).
+          let key = matches!(event, WindowEvent::KeyboardInput { .. });
+          let press = matches!(event, WindowEvent::MouseInput { state: winit::event::ElementState::Pressed, .. });
+          if key || press {
+              if let Some(view) = self.inner.windows.get_mut(&id) {
+                  focus_kept(view.downcast_doc_mut::<dioxus_native::DioxusDocument>(), press);
+              }
+          }
           self.inner.window_event(event_loop, id, event);
       }
 
