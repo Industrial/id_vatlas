@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.9.3
+
 ### Idle and memory, Stop
 
 0.9.2 still used about two cores and grew about 4.5 MB/s with nothing
@@ -26,6 +28,11 @@ window, against vpilot here and another over the mesh: 190 % CPU and
   9 px text.
 - A file or a commit left behind by a session that went is no longer drawn
   in an *elsewhere* region with no host.
+
+### Fixes and other changes
+
+- chore(deps): bump id_vpilot to v0.8.3 (#50) (6f0f6ad)
+- fix: an idle window is idle (0 % CPU, flat memory); Stop asks first (#48) (ef2304d)
 
 ## 0.9.2
 
