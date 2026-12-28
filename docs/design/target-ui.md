@@ -226,6 +226,12 @@ branch, PR) shows a small popover under it with its properties and actions.
 
 ## 5. Plan (smallest number of steps, each one PR, each ends with a screenshot compared to the target)
 
+**Status (0.9.0): done.** Steps 0-3 shipped in 0.7.0 (#32). Step 4 and the
+1:1 pass shipped in 0.9.0 (#34): motion, the needs-you jump, errors in the
+status bar, the Details row, and a live test in a real window against the
+real vpilot. What still differs, and why, is in
+[target-remaining.md](target-remaining.md).
+
 **Step 0: the target scene as demo data (S).**
 `atlas --demo target` loads exactly the mockup's content (drakkar with slot 2
 waiting on `git push`, slot 1 running, the host session, the subagent, muninn,

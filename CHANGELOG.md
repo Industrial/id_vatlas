@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.9.0
+
+1:1 with the target design (#34, docs/design/target-ui.md). The three boards
+of `--demo target` at 1440x900 now differ from the target pictures in 0.31 %
+(main), 0.27 % (lenses) and 0.43 % (history) of their pixels (ΔE00 > 5;
+SSIM 0.964, 0.971, 0.966). What is left is listed with its reason in
+docs/design/target-remaining.md. The README shows each board beside its
+target, with a heat map.
+
+- **The look, to the pixel**: strokes on whole pixels, the dot grid in the
+  target's phase, scene text on the target's baselines, the open card's
+  bubble, thread, tool rows and permission block on the target's rows, edges
+  as S-curves with their labels in the bends, and the shell's top bar,
+  breadcrumbs, drawers, status bar and History lanes on the target's
+  measurements. A prompt's fork, retry and edit show on hover only.
+- **Keyboard**: the shortcuts (`[`, `H`, `1`–`6`, ⌘K, BackSpace) work with
+  nothing focused, each handled once, innermost first. In the composer they
+  are text. Esc closes the palette, then a drawer, then interrupts a running
+  turn, then closes the selected card. The palette takes typing as soon as
+  it opens. Each session keeps its own composer draft, and *Deny with a
+  reason* opens its field with the focus in it.
+- **Motion**: drawers slide 160 ms ease-out, the camera flies 220 ms on
+  open, back and fit (a resize carries the flight), and the minimap's dot
+  pulses once on a new event. A screenshot has no motion.
+- **Needs you**: counts only pending permissions and questions. A session
+  that waits for your next prompt stays *waiting* without counting. The pill
+  flies to the oldest request and opens it.
+- **Details row**: an open card's thread ends with a folded *Details* row
+  holding the properties the inspector used to show (spec §4.6).
+- **Fleet look**: the right column as the target draws it (muninn's card
+  without a slot outline, regions and cards on the target's columns, github
+  under mimir). A reconnecting host is drawn offline. A remote host's
+  subtitle says only where it lives, and far out a region's name stays
+  inside its box. `--demo fleet` shows mimir over the mesh, never reached.
+- **History**: `--drawer history --demo target` opens rewound to s2's push
+  request, as a click on its marker would, with the playhead's tooltip and
+  the status bar's amber *As of*. Events spread over the six hours as in the
+  target.
+- **Errors**: an error replaces the status-bar hints in red for 6 s, then
+  goes to History's log; the same failure twice is shown twice.
+- **Window**: it opens framed as the target. A resize keeps the canvas's
+  top-left corner where it was.
+- Fixes from the live test against vpilot: Stop, the deny reason, the
+  transcript of a session in vpilot's own worktree (titled by its
+  repository), markdown in replies.
+- The package's source holds the target pictures, so `nix flake check` runs
+  the tests that compare with them.
+
 ## 0.8.0
 
 M6, the fleet over the mesh (#35): Atlas shows other hosts' vpilot
