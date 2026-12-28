@@ -313,13 +313,20 @@ region_marks out g l id b c d =
   sub =
     | outside = region_owner g l id
     | _       = (n.and_then (\n -> node_prop n "role")).unwrap_or_default ()
+  | d == Fleet && s.2 >= 60.0 && s.3 >= 30.0 =
+    -- Far out the name goes in the region's top-left corner, above the
+    -- dots: never across another region's border.
+    icon_at out icon (s.0 + 6.0) (s.1 + 5.0) 12.0 icol
+    text_at out (s.0 + 22.0) (s.1 + 11.0) 11.0 name_col (&label) 600 (s.2 - 28.0)
+    counts = state_counts g l id
+    cx = s.0 + 28.0 + tw (&label) 11.0 600
+    -- The counts only whole: cut, they would say the wrong number.
+    | !counts.is_empty () && cx + tw (&counts) 10.5 400 <= s.0 + s.2 - 6.0 =
+      out.push (Text cx (s.1 + 11.0) 10.5 (faint ()) counts 400 Align::Start)
   | d == Fleet =
-    -- Far out the name goes above the region, where the dots are not.
+    -- Too small to hold it: the name goes above the region.
     icon_at out icon s.0 (s.1 - 20.0) 14.0 icol
     out.push (Text (s.0 + 19.0) (s.1 - 13.0) 11.0 name_col label.clone () 600 Align::Start)
-    counts = state_counts g l id
-    | !counts.is_empty () =
-      out.push (Text (s.0 + 25.0 + tw (&label) 11.0 600) (s.1 - 13.0) 10.5 (faint ()) counts 400 Align::Start)
   | s.2 > 40.0 =
     size = (13.0 * z).max 11.0
     hy = s.1 + 19.0 * z.max 0.6
