@@ -238,6 +238,16 @@ snapped ls f tol =
   hit = ((ls.iter ()).flat_map (\l -> l.events.iter ())).find (\e -> f >= e.at && f <= e.at + tol)
   (hit.map (\e -> e.at)).unwrap_or f
 
+-- When the latest request for you (a permission request) was recorded: the
+-- time a click on its marker rewinds to.
+pub last_ask : &[Delta] -> Option i64
+last_ask log = ((log.iter ()).filter (\d -> asks_at d)).fold None (\m d -> Some ((m.unwrap_or d.at).max d.at))
+
+asks_at : &Delta -> bool
+asks_at d =
+  | (&d.change) is Change::NodeUp n = n.kind == Kind::PermissionRequest
+  | _ = false
+
 -- A marker's left edge on a track `track` px wide: at its time, but never
 -- past the track's end (a marker is 18 px: an event "now" stays whole).
 pub marker_left : f64 -> f64 -> f64
@@ -324,3 +334,10 @@ test "a rewind answered after a newer ask, or after going live, is dropped"
 @cfg test
 near : f64 -> f64 -> bool
 near x y = (x - y).abs () < 0.006
+
+test "the target's last request for you is s2's push at 12:15; rewound there the graph is the morning's"
+  log = crate::demo::target ()
+  t = (last_ask (&log)).expect "a request"
+  assert_eq! \-> clock t \-> "12:15"
+  assert_eq! \-> (crate::model::as_of (&log) t).nodes \-> (apply_all empty (&log)).nodes
+  assert_eq! \-> last_ask (&[]) \-> None

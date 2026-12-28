@@ -463,7 +463,15 @@ framed o a = drawn o (extras o (targeted o (camera_for o (lensed o a))))
 drawn : &Options -> Atlas -> Atlas
 drawn o a =
   | o.drawer.as_deref () == Some "lenses"  = crate::state::toggled_drawer a crate::state::Drawer::Lenses
-  | o.drawer.as_deref () == Some "history" = crate::state::toggled_drawer a crate::state::Drawer::History
+  | o.drawer.as_deref () == Some "history" = asked_back o (crate::state::toggled_drawer a crate::state::Drawer::History)
+  | _ = a
+
+-- The target's History picture is rewound: the playhead on the last request
+-- for you (s2 asking to push), as a click on its marker leaves it.
+asked_back : &Options -> Atlas -> Atlas
+asked_back o a =
+  t = crate::history::last_ask (&a.log)
+  | o.demo && o.scene == "target" && t is Some at = crate::state::rewound (a.clone ()) at (crate::model::as_of (&a.log) at)
   | _ = a
 
 -- The saved lenses (a screenshot's state starts without them) and the one

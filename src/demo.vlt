@@ -299,15 +299,18 @@ history_time t =
   | t == tat 360 0 = tat 289 0
   | t == tat 362 0 = tat 300 0
   | t == tat 364 0 = tat 315 0
-  | t == tat 365 0 = tat 358 40
+  | t == tat 365 0 = tat 310 0
   | _              = t
 
 -- What History also shows: the .dotfiles session's last word (its run bar
 -- ends there), PR #2 opened before its checks passed, the STIG check's
--- latest turn (its bar ends there).
+-- latest turn (its bar ends there), s1 still on turn 6 (its bar ends there;
+-- turn 6 itself is recorded before s2 asks, so the view rewound to that
+-- request, Target-History.png, shows the morning as it is now).
 history_extra : Vec (i64, Change)
 history_extra =
-  [ (tat 102 0, n "agent:dotfiles" Agent ".dotfiles · host" (&[("state", "idle"), ("title", ".dotfiles · you, on the host"), ("turns", "41"), ("model", "opus"), ("last", "Last: “drakkar first” · 3m ago"), ("session", "v1-1")]) (tat 5 0))
+  [ (tat 358 40, ns "agent:s1" Agent "s1 · transcript facts" (&s1_props "6" "3/5") (tat 20 0))
+  , (tat 102 0,n "agent:dotfiles" Agent ".dotfiles · host" (&[("state", "idle"), ("title", ".dotfiles · you, on the host"), ("turns", "41"), ("model", "opus"), ("last", "Last: “drakkar first” · 3m ago"), ("session", "v1-1")]) (tat 5 0))
   , (tat 80 0, n "pr:2" PullRequest "PR #2  credential may be Claude Code’s login" (&[("state", "open"), ("owner", "Industrial"), ("forge", "github")]) (tat 80 0))
   , (tat 358 40, n "agent:stig" Agent "STIG check" (&[("state", "running"), ("title", "STIG check: agent-vm hardening"), ("turns", "2"), ("model", "sonnet"), ("session", "v1-4")]) (tat 330 0))
   ].to_vec ()
