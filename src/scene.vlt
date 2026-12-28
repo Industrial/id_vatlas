@@ -1331,14 +1331,16 @@ permission out m x y w z =
   tool = (node_prop m "tool").unwrap_or ("A tool".to_string ())
   what = ((node_prop m "command").or (node_prop m "what")).unwrap_or (m.label.clone ())
   cmd_lines = ((wrapped_mono (&what) (w - 24.0 * z) (12.0 * z)).into_iter ().take 4).collect () : Vec String
-  ch = (cmd_lines.len ().max 1) as f64 * 17.0 * z
-  h = 10.0 * z + 18.0 * z + 8.0 * z + ch + 8.0 * z + 28.0 * z + 10.0 * z
+  -- The question row is 17 high, a command line 16 (JetBrains Mono 12's
+  -- normal line height), 8 apart (the target's `.perm` flex gap).
+  ch = (cmd_lines.len ().max 1) as f64 * 16.0 * z
+  h = 10.0 * z + 17.0 * z + 8.0 * z + ch + 8.0 * z + 28.0 * z + 11.0 * z
   out.push (Rect x y w h (10.0 * z) (amberbg ()) (amberline ()) 1.0 false)
   qy = y + 10.0 * z + 9.0 * z
   icon_at out Icon::Perm (x + 12.0 * z) (qy - 7.0 * z) (14.0 * z) (amber ())
   out.push (Text (x + 33.0 * z) qy (13.0 * z) (amber ()) "{tool} wants to run" 600 Align::Start)
-  cy = qy + 9.0 * z + 8.0 * z
-  (cmd_lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 12.0 * z) (cy + (6.5 + 17.0 * (p.0 as f64)) * z) (12.0 * z) (fg ()) p.1.clone () mono Align::Start))
+  cy = qy + 8.0 * z + 8.0 * z
+  (cmd_lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 12.0 * z) (cy + (8.5 + 16.0 * (p.0 as f64)) * z) (12.0 * z) (fg ()) p.1.clone () mono Align::Start))
   by = cy + ch + 8.0 * z
   rule = always_rule (&what)
   x1 = hot_button out (x + 12.0 * z) by z "Allow once" true (&"allow:{m.id}")
