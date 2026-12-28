@@ -51,11 +51,17 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `assets/` | The shell's CSS, the Inter and JetBrains Mono fonts and their licences |
 | `docs/decisions/` | Decisions and their spikes (0001: the chat is drawn by Vello, its composer is the DOM) |
 | `docs/design/target-ui.md`, `docs/mockups/target/` | The target UI's spec and its pictures: what a screenshot is compared with |
-| `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust (`spec::` too), and the entry point |
-| `spec/model.vlt` | The interaction model: every handler, event, timer, animation and CLI option, each with a stable id, its source, states (and keyframes); the denominator of e2e coverage |
+| `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust, and the entry point |
+| `spec/model.vlt` | The interaction model, as id_vbdd's `Model`: every handler, event, timer, animation and CLI option, each with a stable id, its source, states (and keyframes); the denominator of e2e coverage |
 | `spec/lint.vlt` | Its lint (a test): every way into the app in `src/*.vlt` must be in the model, and every entry must still exist |
+| `spec/driver.vlt` | The vatlas Driver (id_vbdd's `Driver`): `vatlas --test-driver` over its JSON lines, on a fixture (the demos; a throwaway vpilot daemon whose claude is a stand-in, as source by socket or by Graph service; none); headless, or `--window` on an Xvfb of its own |
+| `spec/steps.vlt`, `spec/suite.vlt` | Step helpers; the suite (model, one line per area, every change) and its judgement |
+| `spec/features/AREA.vlt` | The scenarios, one file per area (canvas, cards, composer, permissions, session-acts, lenses, history, fleet, keyboard, animations, cli) |
+| `spec/play/`, `spec/standin/claude` | The stand-in claude (id_vpilot's, A4's) and the scripts it plays for the vpilot fixtures |
+| `changes/NNNN-slug.vlt` | Change files: the scenarios a change adds run expected-fail until it is `implemented` |
+| `tests/spec.rs`, `tests/vbdd.rs` | The spec's own tests (lint, driver, suite); the scenario runner (`devenv shell -- bdd`) |
 | `spec/ids.md` | The element ids scenarios select, and the model entries each drives |
-| `build.rs` | Compiles `src/*.vlt` into `OUT_DIR`, `spec/*.vlt` into `OUT_DIR/spec`, with `voltaic-driver` |
+| `build.rs` | Compiles `src/*.vlt` into `OUT_DIR`, `spec/*.vlt`, `spec/features/*.vlt` and `changes/*.vlt` beside it (a `mod.rs` listing the last two), with `voltaic-driver` |
 | `nix/package.nix` | The package, from `Cargo.lock` alone, wrapped with the dlopen'd libraries |
 | `devenv.nix` | The development environment; `flake.nix` never imports it |
 
@@ -70,6 +76,8 @@ devenv shell -- check-nix   # alejandra, nix flake check (the package with its t
 devenv test                 # both: the CI gate
 devenv shell -- cargo run -- --screenshot /tmp/vatlas.png   # look at it
 devenv shell -- cargo run -- --test-driver --demo evening  # drive it (spec/ids.md)
+devenv shell -- bdd         # the BDD scenarios (id_vbdd): report, coverage; fails on FAIL or XPASS
+devenv shell -- bdd run --filter permissions [--mode window]   # some of them; `bdd tree`, `bdd change new SLUG`
 ```
 
 Line coverage is gated (`bin/coverage`, the CI job `coverage`): the gate is the
@@ -130,9 +138,16 @@ in `bin/coverage` when tests lift the total; never lower it.
   `--renderer=pixman` (README).
 - A new handler, key, hotspot, graph kind or edge, timer, animation or CLI
   option needs its entry in `spec/model.vlt` in the same change (and a
-  removed one loses it): the model lint (`cargo test --lib spec::`) fails
+  removed one loses it): the model lint (`cargo test --test spec`) fails
   otherwise and prints each missing or stale one. `spec/lint.vlt`'s only
   Rust is reading `src/*.vlt` in its test.
+- Scenarios go in `spec/features/AREA.vlt` (an area is one line in
+  `spec/suite.vlt`; keep shared files to that line). Every `when` names the
+  model ids its act exercises. New work starts with a change file
+  (`changes/NNNN-slug.vlt`, `bdd change new SLUG`) and its scenarios, red
+  (expected-fail) until the change is `implemented`. The Driver keeps every
+  process in a scratch root of its own: never the person's vpilot, fleet
+  file, lenses, D-Bus or display (the window mode runs its own Xvfb).
 - Every animation and timer reads `Wiring.clock` (`src/clock.vlt`), never
   `Instant::now` or a bare sleep, so the test driver can step it. Interactive
   elements get a stable `id`; list a new one in `spec/ids.md`.

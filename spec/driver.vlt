@@ -1,0 +1,808 @@
+-- The vatlas Driver (DESIGN §2, §3), an implementation of id_vbdd's Driver
+-- capability: the built `vatlas --test-driver`, spoken to in its JSON lines
+-- (id_vbdd's protocol: commands out, answers and dumps back), on a fixture.
+-- Every process lives under one scratch root of its own: its config, state
+-- and runtime directories (never the person's fleet file, lenses or vpilot),
+-- no D-Bus (no desktop notification reaches anyone), no display unless the
+-- window mode's own Xvfb.
+--
+-- Fixtures (`given_fixture NAME`; "default" is the evening demo):
+--
+--   evening, fleet, target   `--demo NAME`: the scripted demo, a replayed
+--                            graph whose commands append the facts vpilot would
+--   vpilot[:PLAY]            a throwaway vpilot daemon (its own sockets, graph
+--                            port and directories) whose claude is a stand-in
+--                            playing spec/play/PLAY.play (default
+--                            `permission`), with one session ($S) in the
+--                            state the play leads to (permission: waiting on a
+--                            Bash permission prompt; idle: at its input box);
+--                            vatlas on `--vpilot SOCKET`
+--   graph[:PLAY]             the same daemon; vatlas on its Graph service
+--                            (`--graph ws://…/rpc/ws --graph-token FILE`)
+--   none                     no vatlas running: only CLI acts
+--
+-- In the window mode (`vbdd run --mode window`) vatlas runs `--test-driver
+-- --window` on an Xvfb of its own (`DISPLAY=:N`, never the person's), and the
+-- same commands go to the real window.
+--
+--   act (Click, Key, Type, Wheel, Drag, Advance, Snapshot)
+--                            the command; it fails when vatlas answers ok:false
+--   act (Cli ARGS)           `vatlas ARGS`, or with ARGS[0] = "vpilot" `vpilot
+--                            --socket … ARGS[1..]` on the fixture's daemon; it
+--                            fails when the program does. ARGS starting with
+--                            "!" is a refusal: it must fail. `vpilot start`
+--                            binds $S to the new session's id
+--   query Dump               the document: every node, the canvas's things too
+--   query Output             the last CLI act's output and exit code
+--   query (Run ARGS)         a CLI run now, as for `act (Cli …)`, its answer
+--   query (Graph WHAT)       `vpilot graph WHAT` on the fixture's daemon
+--   advance MS, snapshot P   the test clock; the pixels
+--
+-- In selectors and arguments $S (the fixture's session id), $ROOT and $WORK
+-- are replaced: `#node:agent:$S`, `#hot:allow:perm:$S`.
+--
+-- Facts from the source arrive in real time (the demo's script, vpilot's
+-- poll), so the factory's patience has the runner ask a failing `then` again.
+
+import std::collections::BTreeMap
+import std::sync::{Arc, Mutex}
+import std::time::Duration
+
+import id_effect::{Effect, Schedule, fail, succeed, suspend}
+import id_vbdd::driver::{Answer, Drive, Driver, DriverError, DriverFactory, Drivers, Fixture, Mode, driver_error, nodes_answer}
+import id_vbdd::protocol::{DUMP_COMMAND, advance_command, answer_of, command_of, nodes_of}
+import id_vbdd::tree::{Action, Query}
+
+-- What a fixture starts: vatlas's source, and the daemon's play (if any).
+@derive Debug Clone PartialEq Eq
+pub data Setup
+  -- vatlas's own arguments after `--test-driver` (empty: no vatlas).
+  pub source (Vec String)
+  -- The stand-in's script, when a vpilot daemon runs.
+  pub play   (Option String)
+  -- The source is the daemon's Graph service (else its socket).
+  pub graph  bool
+  -- vatlas runs at all.
+  pub vatlas bool
+
+-- What a fixture name sets up, or why there is no such fixture.
+pub setup_of : &str -> Result Setup String
+setup_of name =
+  (base, play) = (name.split_once ':').unwrap_or ((name, ""))
+  | !play.is_empty () && base != "vpilot" && base != "graph" = Err "fixture {name}: only vpilot and graph take a play"
+  | base == "default" || base == "evening" = Ok $ demo_setup "evening"
+  | base == "fleet" || base == "target"    = Ok $ demo_setup base
+  | base == "vpilot"                       = daemon_setup play false
+  | base == "graph"                        = daemon_setup play true
+  | base == "none"                         = Ok $ Setup {
+    source = Vec::new (),
+    play = None,
+    graph = false,
+    vatlas = false,
+  }
+  | _                                      = Err "no fixture {name} (evening, fleet, target, vpilot[:PLAY], graph[:PLAY], none)"
+
+demo_setup : &str -> Setup
+demo_setup d = Setup {
+  source = ["--demo".to_string (), d.to_string ()].to_vec (),
+  play = None,
+  graph = false,
+  vatlas = true,
+}
+
+-- A daemon playing `play` (empty: the permission play).
+daemon_setup : &str -> bool -> Result Setup String
+daemon_setup play graph =
+  name =
+    | play.is_empty () = "permission".to_string ()
+    | _                = play.to_string ()
+  | (play_of (&name)).is_none () = Err "no play {name} (spec/play/NAME.play)"
+  | _ = Ok $ Setup {
+    source = Vec::new (),
+    play = Some name,
+    graph,
+    vatlas = true,
+  }
+
+-- A stand-in's script, by name (spec/play/NAME.play).
+pub play_of : &str -> Option String
+play_of name = rust
+  macro_rules! play {
+      ($p:literal) => {
+          include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/spec/play/", $p, ".play")).to_string()
+      };
+  }
+  match name {
+      "idle" => Some(play!("idle")),
+      "permission" => Some(play!("permission")),
+      _ => None,
+  }
+
+-- The prompt the permission play expects (spec/play/permission.play).
+pub const PROMPT : &str = "Use the Bash tool to run: touch probe.txt"
+
+-- The stand-in claude, its first line pointing at `shell`.
+pub standin : &str -> String
+standin shell = rust
+  let text = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/spec/standin/claude"));
+  let body = text.split_once('\n').map(|(_, rest)| rest).unwrap_or("");
+  format!("#!{shell}\n{body}")
+
+-- The bash on PATH (the stand-in reads keys one at a time), else /bin/sh.
+pub shell_on_path : String
+shell_on_path = rust
+  std::env::var_os("PATH")
+      .and_then(|p| std::env::split_paths(&p).map(|d| d.join("bash")).find(|b| b.is_file()))
+      .map(|b| b.to_string_lossy().to_string())
+      .unwrap_or_else(|| "/bin/sh".to_string())
+
+-- `text` with the variables replaced, the longest name first.
+pub substituted : &BTreeMap String String -> &str -> String
+substituted vars text = rust
+  let mut names: Vec<&String> = vars.keys().collect();
+  names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+  names.iter().fold(text.to_string(), |acc, n| acc.replace(&format!("${n}"), &vars[*n]))
+
+-- `text` with the variables' values written as their names, the longest
+-- value first ($WORK before $ROOT): the fixture's own ids, symbolically.
+pub symbolic : &BTreeMap String String -> &str -> String
+symbolic vars text = rust
+  let mut pairs: Vec<(&String, &String)> = vars.iter().filter(|(_, v)| !v.is_empty()).collect();
+  pairs.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
+  pairs.iter().fold(text.to_string(), |acc, (n, v)| acc.replace(v.as_str(), &format!("${n}")))
+
+-- An answer with its texts and node ids written symbolically.
+pub symbolic_answer : &BTreeMap String String -> Answer -> Answer
+symbolic_answer vars a = rust
+  let mut a = a;
+  a.text = symbolic(vars, &a.text);
+  for n in a.nodes.iter_mut() {
+      n.id = symbolic(vars, &n.id);
+      n.text = symbolic(vars, &n.text);
+  }
+  a
+
+-- An action with the variables replaced in its selectors and text.
+pub action_with : &BTreeMap String String -> &Action -> Action
+action_with vars a =
+  | a is Action::Click sel      = Action::Click $ substituted vars sel
+  | a is Action::Type t         = Action::Type $ substituted vars t
+  | a is Action::Wheel sel dy c = Action::Wheel (substituted vars sel) (*dy) (*c)
+  | a is Action::Drag f t       = Action::Drag (substituted vars f) (substituted vars t)
+  | a is Action::Drop sel p     = Action::Drop (substituted vars sel) (substituted vars p)
+  | a is Action::Cli args       = Action::Cli $ (args.iter ().map (\x -> substituted vars x)).collect ()
+  | a is Action::Snapshot p     = Action::Snapshot $ substituted vars p
+  | _                           = a.clone ()
+
+-- The fixture's state while it runs.
+pub data Lab
+  pub root   String
+  pub setup  Setup
+  pub vatlas (Option std::process::Child)
+  pub input  (Option std::process::ChildStdin)
+  pub output (Option (std::io::BufReader std::process::ChildStdout))
+  pub daemon (Option std::process::Child)
+  pub xvfb   (Option std::process::Child)
+  pub display String
+  pub graph  String
+  pub vars   (BTreeMap String String)
+  -- The last CLI act's output and exit code (`query Output`).
+  pub last   Answer
+
+-- The Driver: the two binaries, and the fixture it is running.
+@derive Clone
+pub data Atlas
+  pub vatlas String
+  pub vpilot String
+  pub lab    (Arc (Mutex Lab))
+
+pub atlas : String -> String -> Atlas
+atlas vatlas vpilot = Atlas {
+  vatlas,
+  vpilot,
+  lab = Arc::new (Mutex::new (Lab {
+    root = String::new (),
+    setup = Setup {
+      source = Vec::new (),
+      play = None,
+      graph = false,
+      vatlas = false,
+    },
+    vatlas = None,
+    input = None,
+    output = None,
+    daemon = None,
+    xvfb = None,
+    display = String::new (),
+    graph = String::new (),
+    vars = BTreeMap::new (),
+    last = Answer::default (),
+  })),
+}
+
+-- How long a process gets to come up, and to go once asked; how long an
+-- answer may take.
+pub const READY_MS : u64 = 20000
+pub const GONE_MS : u64 = 10000
+pub const ANSWER_MS : i32 = 30000
+
+-- How long a failing `then` is asked again, and how many scenarios (each its
+-- own vatlas, and daemon) run at once.
+pub const PATIENCE_MS : u64 = 15000
+pub const PARALLEL : usize = 4
+
+-- The window's size, as for `--screenshot`.
+pub const SIZE : &str = "1400x900"
+
+-- vatlas's command line for a setup.
+pub vatlas_args : &Setup -> &str -> &str -> bool -> Vec String
+vatlas_args s root graph window =
+  mut args = ["--test-driver".to_string (), "--size".to_string (), SIZE.to_string ()].to_vec ()
+  | window = args.push ("--window".to_string ())
+  args.extend (s.source.iter ().cloned ())
+  | s.play.is_some () && s.graph =
+    args.extend ([
+      "--graph".to_string (),
+      "ws://{graph}/rpc/ws",
+      "--graph-token".to_string (),
+      "{root}run/graph.token",
+    ].to_vec ())
+  | s.play.is_some () = args.extend (["--vpilot".to_string (), "{root}run/api.sock"].to_vec ())
+  args
+
+-- The scratch environment every program of a fixture runs in.
+scratched : &mut std::process::Command -> &str -> &str -> ()
+scratched cmd root display = rust
+  cmd.env("XDG_CONFIG_HOME", format!("{root}config"))
+      .env("XDG_STATE_HOME", format!("{root}state-home"))
+      .env("XDG_RUNTIME_DIR", format!("{root}xdg"))
+      .env("HOME", format!("{root}home"))
+      .env_remove("DBUS_SESSION_BUS_ADDRESS")
+      .env_remove("WAYLAND_DISPLAY")
+      .env_remove("WAYLAND_SOCKET");
+  if display.is_empty() {
+      cmd.env_remove("DISPLAY");
+  } else {
+      cmd.env("DISPLAY", display);
+  }
+
+-- A free loopback TCP port (the daemon's graph).
+free_port : Result u16 String
+free_port = rust
+  std::net::TcpListener::bind("127.0.0.1:0").and_then(|s| s.local_addr()).map(|a| a.port()).map_err(|e| format!("a free TCP port: {e}"))
+
+-- A free X display number: no socket, no lock.
+free_display : Result u32 String
+free_display = rust
+  (90..200)
+      .find(|n| !std::path::Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() && !std::path::Path::new(&format!("/tmp/.X{n}-lock")).exists())
+      .ok_or_else(|| "no free X display between :90 and :199".to_string())
+
+-- The scratch root made (directories, the stand-in, the play), and what the
+-- fixture needs before vatlas started: Xvfb, the daemon.
+prepared : &Atlas -> &str -> Mode -> Result () String
+prepared p fixture mode = rust
+  use std::os::unix::fs::PermissionsExt;
+  let setup = setup_of(fixture)?;
+  let mut lab = p.lab.lock().map_err(|_| "the lab's lock".to_string())?;
+  static ROOTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+  let n = ROOTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+  // cargo's temporary directory for this test, else $TMPDIR, else /tmp:
+  // whichever first keeps the sockets' paths within 108 bytes.
+  let name = format!("vatlas-bdd-{}-{n}", std::process::id());
+  let bases: Vec<std::path::PathBuf> = option_env!("CARGO_TARGET_TMPDIR").map(std::path::PathBuf::from).into_iter().chain([std::env::temp_dir(), std::path::PathBuf::from("/tmp")]).collect();
+  let root = bases
+      .iter()
+      .map(|b| b.join(&name))
+      .find(|r| r.join("run/hook.sock").to_string_lossy().len() <= 100)
+      .ok_or_else(|| format!("no directory short enough for the daemon's sockets among {bases:?}"))?;
+  let _ = std::fs::remove_dir_all(&root);
+  let root_s = format!("{}/", root.to_string_lossy());
+  let at = |rel: &str| format!("{root_s}{rel}");
+  for d in ["bin", "run", "state", "work", "play", "config", "state-home", "xdg", "home"] {
+      std::fs::create_dir_all(root.join(d)).map_err(|e| format!("{}: {e}", at(d)))?;
+  }
+  for d in ["run", "xdg"] {
+      std::fs::set_permissions(root.join(d), std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", at(d)))?;
+  }
+  lab.root = root_s.clone();
+  lab.setup = setup.clone();
+  lab.vars = BTreeMap::from([("ROOT".to_string(), root_s.clone()), ("WORK".to_string(), at("work"))]);
+  lab.last = Answer::default();
+  if mode == Mode::Window && setup.vatlas {
+      let n = free_display()?;
+      let log = std::fs::File::create(root.join("xvfb.log")).map_err(|e| format!("xvfb's log: {e}"))?;
+      let child = std::process::Command::new("Xvfb")
+          .args([format!(":{n}"), "-screen".into(), "0".into(), "1600x1000x24".into(), "-nolisten".into(), "tcp".into()])
+          .stdin(std::process::Stdio::null())
+          .stdout(log.try_clone().map_err(|e| format!("xvfb's log: {e}"))?)
+          .stderr(log)
+          .spawn()
+          .map_err(|e| format!("starting Xvfb: {e}"))?;
+      lab.xvfb = Some(child);
+      lab.display = format!(":{n}");
+  }
+  if let Some(play) = setup.play.as_ref().and_then(|p| play_of(p)) {
+      let path = root.join("bin/claude");
+      std::fs::write(&path, standin(&shell_on_path())).map_err(|e| format!("{}: {e}", path.display()))?;
+      std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{}: {e}", path.display()))?;
+      std::fs::write(root.join("play/script"), play).map_err(|e| format!("the script: {e}"))?;
+      std::fs::write(root.join("play/log"), "").map_err(|e| format!("the play log: {e}"))?;
+      let graph = format!("127.0.0.1:{}", free_port()?);
+      let args: Vec<String> = [
+          "daemon", "--socket", &at("run/api.sock"), "--hook-socket", &at("run/hook.sock"),
+          "--claude", &at("bin/claude"), "--vagent", "/nonexistent/vagent",
+          "--state-dir", &at("state"), "--runtime-dir", &at("run"), "--facts", &at("state/facts.jsonl"),
+          "--graph", &at("state/graph"), "--graph-listen", &graph, "--graph-token", &at("run/graph.token"),
+          "--host", "bdd", "--mesh-listen", "off",
+      ].iter().map(|s| s.to_string()).collect();
+      let log = std::fs::File::create(root.join("daemon.log")).map_err(|e| format!("the daemon's log: {e}"))?;
+      let mut cmd = std::process::Command::new(&p.vpilot);
+      cmd.args(&args)
+          .env("VPILOT_PLAY", at("play/script"))
+          .env("VPILOT_PLAY_LOG", at("play/log"))
+          .env("VPILOT_PLAY_DIR", at("play"))
+          .stdin(std::process::Stdio::null())
+          .stdout(log.try_clone().map_err(|e| format!("the daemon's log: {e}"))?)
+          .stderr(log);
+      scratched(&mut cmd, &root_s, "");
+      lab.daemon = Some(cmd.spawn().map_err(|e| format!("starting the daemon ({}): {e}", p.vpilot))?);
+      lab.graph = graph;
+  }
+  Ok(())
+
+-- Whether what `prepared` started is up: Xvfb's socket, the daemon's socket
+-- and its graph's token.
+helpers_ready : &Atlas -> Result () String
+helpers_ready p = rust
+  let mut lab = p.lab.lock().map_err(|_| "the lab's lock".to_string())?;
+  let root = lab.root.clone();
+  if let Some(child) = lab.xvfb.as_mut() {
+      if let Ok(Some(status)) = child.try_wait() {
+          return Err(format!("Xvfb exited ({status}): {}", std::fs::read_to_string(format!("{root}xvfb.log")).unwrap_or_default()));
+      }
+      let n = lab.display.trim_start_matches(':');
+      if !std::path::Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() {
+          return Err("Xvfb is not up yet".to_string());
+      }
+  }
+  if let Some(child) = lab.daemon.as_mut() {
+      if let Ok(Some(status)) = child.try_wait() {
+          return Err(format!("the daemon exited ({status}): {}", std::fs::read_to_string(format!("{root}daemon.log")).unwrap_or_default()));
+      }
+      std::os::unix::net::UnixStream::connect(format!("{root}run/api.sock")).map_err(|e| format!("the daemon's socket: {e}"))?;
+      if std::fs::read_to_string(format!("{root}run/graph.token")).unwrap_or_default().trim().is_empty() {
+          return Err("the daemon's graph token is not written yet".to_string());
+      }
+  }
+  Ok(())
+
+-- `PROGRAM ARGS` run to its end in the scratch environment: its output
+-- (stdout, and stderr after it when it failed) and its exit code.
+pub ran : &str -> &[String] -> &str -> &str -> Result Answer String
+ran exe args root display = rust
+  let mut cmd = std::process::Command::new(exe);
+  cmd.args(args).stdin(std::process::Stdio::null());
+  if !root.is_empty() {
+      scratched(&mut cmd, root, display);
+  }
+  let out = cmd.output().map_err(|e| format!("running {exe}: {e}"))?;
+  let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+  if !out.status.success() {
+      text.push_str(&String::from_utf8_lossy(&out.stderr));
+  }
+  Ok(Answer { text, nodes: Vec::new(), exit: Some(out.status.code().unwrap_or(-1)) })
+
+-- A CLI command line: `vpilot --socket …` on the fixture's daemon (ARGS[0] =
+-- "vpilot"), else vatlas; the variables replaced.
+pub command_line : &Atlas -> &[String] -> Result (String, Vec String) String
+command_line p args = rust
+  let lab = p.lab.lock().map_err(|_| "the lab's lock".to_string())?;
+  let args: Vec<String> = args.iter().map(|a| substituted(&lab.vars, a)).collect();
+  match args.split_first() {
+      Some((first, rest)) if first == "vpilot" => {
+          if lab.daemon.is_none() {
+              return Err("vpilot: this fixture runs no daemon (vpilot[:PLAY], graph[:PLAY])".to_string());
+          }
+          let root = &lab.root;
+          let mut out: Vec<String> = vec!["--socket".into(), format!("{root}run/api.sock"), "--graph-listen".into(), lab.graph.clone(), "--graph-token".into(), format!("{root}run/graph.token")];
+          out.extend(rest.iter().cloned());
+          Ok((p.vpilot.clone(), out))
+      }
+      _ => Ok((p.vatlas.clone(), args)),
+  }
+
+-- A CLI run on the fixture, as an answer.
+pub asked : &Atlas -> &[String] -> Result Answer String
+asked p args = rust
+  let (exe, full) = command_line(p, args)?;
+  let (root, display) = p.lab.lock().map(|l| (l.root.clone(), l.display.clone())).map_err(|_| "the lab's lock".to_string())?;
+  let root = if root.is_empty() { std::env::temp_dir().join("vatlas-bdd-none").to_string_lossy().to_string() + "/" } else { root };
+  ran(&exe, &full, &root, &display)
+
+-- A started session's id bound: $S, and $S1, $S2, … in order.
+bound : &Atlas -> &[String] -> &str -> ()
+bound p args out = rust
+  if args.first().map(String::as_str) != Some("vpilot") || args.get(1).map(String::as_str) != Some("start") {
+      return;
+  }
+  let id = serde_json::from_str::<serde_json::Value>(out.trim()).ok().and_then(|v| v["id"].as_str().map(str::to_string));
+  if let (Some(id), Ok(mut lab)) = (id, p.lab.lock()) {
+      let n = lab.vars.keys().filter(|k| k.starts_with('S')).count();
+      lab.vars.insert(format!("S{}", n.max(1)), id.clone());
+      lab.vars.insert("S".to_string(), id);
+  }
+
+-- A CLI act: it must succeed (or, after "!", must fail); kept for `query Output`.
+pub cli_acted : &Atlas -> &[String] -> Result () String
+cli_acted p args = rust
+  let (refusal, args) = match args.split_first() {
+      Some((bang, rest)) if bang == "!" => (true, rest),
+      _ => (false, args),
+  };
+  let answer = asked(p, args)?;
+  let ok = answer.exit == Some(0);
+  if ok {
+      bound(p, args, &answer.text);
+  }
+  let said = format!("{}: exit {:?}: {}", args.join(" "), answer.exit, answer.text.trim());
+  if let Ok(mut lab) = p.lab.lock() {
+      lab.last = answer;
+  }
+  match (refusal, ok) {
+      (false, false) => Err(said),
+      (true, true) => Err(format!("expected a refusal, but it succeeded: {said}")),
+      _ => Ok(()),
+  }
+
+-- The fixture's session, before vatlas starts: started (`vpilot start
+-- $WORK`, $S bound) for a play that needs one.
+session_started : &Atlas -> Result () String
+session_started p = rust
+  let has_play = p.lab.lock().map(|l| l.setup.play.is_some()).map_err(|_| "the lab's lock".to_string())?;
+  if !has_play {
+      return Ok(());
+  }
+  cli_acted(p, &["vpilot".into(), "start".into(), "$WORK".into(), "--backend".into(), "host".into()])
+
+-- Whether the fixture's session shows `state` in `vpilot ls`.
+session_in : &Atlas -> &str -> Result () String
+session_in p state = rust
+  let has_play = p.lab.lock().map(|l| l.setup.play.is_some()).map_err(|_| "the lab's lock".to_string())?;
+  if !has_play {
+      return Ok(());
+  }
+  let ls = asked(p, &["vpilot".into(), "ls".into()])?;
+  let id = p.lab.lock().map(|l| l.vars.get("S").cloned().unwrap_or_default()).map_err(|_| "the lab's lock".to_string())?;
+  if ls.text.lines().any(|l| l.contains(&id) && l.contains(&format!("\t{state}\t"))) {
+      Ok(())
+  } else {
+      Err(format!("session {id} is not {state} yet: {}", ls.text.trim()))
+  }
+
+-- The play's session prompted, when the play is the permission one.
+session_prompted : &Atlas -> Result () String
+session_prompted p = rust
+  let play = p.lab.lock().map(|l| l.setup.play.clone()).map_err(|_| "the lab's lock".to_string())?;
+  if play.as_deref() != Some("permission") {
+      return Ok(());
+  }
+  cli_acted(p, &["vpilot".into(), "send".into(), "$S".into(), PROMPT.into()])
+
+-- The state the play leaves its session in.
+settled_state : &Atlas -> String
+settled_state p = rust
+  match p.lab.lock().ok().and_then(|l| l.setup.play.clone()).as_deref() {
+      Some("permission") => "awaiting-permission".to_string(),
+      _ => "idle".to_string(),
+  }
+
+-- vatlas started on the fixture, its stdin and stdout kept.
+launched : &Atlas -> Mode -> Result () String
+launched p mode = rust
+  let mut lab = p.lab.lock().map_err(|_| "the lab's lock".to_string())?;
+  if !lab.setup.vatlas {
+      return Ok(());
+  }
+  let args = vatlas_args(&lab.setup, &lab.root, &lab.graph, mode == Mode::Window);
+  let log = std::fs::File::create(format!("{}vatlas.log", lab.root)).map_err(|e| format!("vatlas's log: {e}"))?;
+  let mut cmd = std::process::Command::new(&p.vatlas);
+  cmd.args(&args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(log);
+  scratched(&mut cmd, &lab.root, &lab.display);
+  let mut child = cmd.spawn().map_err(|e| format!("starting vatlas ({}): {e}", p.vatlas))?;
+  lab.input = child.stdin.take();
+  lab.output = child.stdout.take().map(std::io::BufReader::new);
+  lab.vatlas = Some(child);
+  Ok(())
+
+-- One command to vatlas, and its answer line (at most ANSWER_MS).
+pub said : &Atlas -> &str -> Result String String
+said p line = rust
+  use std::io::{BufRead, Write};
+  use std::os::fd::AsRawFd;
+  let mut lab = p.lab.lock().map_err(|_| "the lab's lock".to_string())?;
+  let root = lab.root.clone();
+  let input = lab.input.as_mut().ok_or_else(|| "no vatlas is running (fixture none?)".to_string())?;
+  writeln!(input, "{line}").and_then(|_| input.flush()).map_err(|e| format!("vatlas's stdin: {e}"))?;
+  let output = lab.output.as_mut().ok_or_else(|| "no vatlas is running".to_string())?;
+  if output.buffer().is_empty() {
+      let mut fds = libc::pollfd { fd: output.get_ref().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+      // SAFETY: poll(2) on one valid descriptor we own, for a bounded time.
+      let ready = unsafe { libc::poll(&mut fds, 1, ANSWER_MS) };
+      if ready <= 0 {
+          return Err(format!("vatlas did not answer {line} within {ANSWER_MS} ms"));
+      }
+  }
+  let mut answer = String::new();
+  let n = output.read_line(&mut answer).map_err(|e| format!("vatlas's stdout: {e}"))?;
+  if n == 0 {
+      let log = std::fs::read_to_string(format!("{root}vatlas.log")).unwrap_or_default();
+      let tail: String = log.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+      return Err(format!("vatlas exited before answering {line}:\n{tail}"));
+  }
+  Ok(answer)
+
+-- A command whose answer must be ok.
+commanded : &Atlas -> &str -> Result () String
+commanded p line =
+  answer = (said p line)?
+  (answer_of (&answer)).map (\_ -> ())
+
+-- The document, as id_vbdd's nodes.
+dumped : &Atlas -> Result Answer String
+dumped p =
+  answer = (said p DUMP_COMMAND)?
+  v = (answer_of (&answer))?
+  nodes = (nodes_of (&v))?
+  Ok $ nodes_answer nodes
+
+-- vatlas up: its first dump answers.
+vatlas_ready : &Atlas -> Result () String
+vatlas_ready p = rust
+  let running = p.lab.lock().map(|l| l.setup.vatlas).map_err(|_| "the lab's lock".to_string())?;
+  if !running {
+      return Ok(());
+  }
+  dumped(p).map(|_| ())
+
+-- An act: a command for vatlas, or a CLI call.
+pub acted : &Atlas -> &Action -> Result () String
+acted p a =
+  vars = ((p.lab.lock ()).map (\l -> l.vars.clone ())).unwrap_or_default ()
+  b = action_with (&vars) a
+  | b is Action::Cli args = cli_acted p (&args)
+  | (command_of (&b)) is Some line = commanded p (&line)
+  | _ = Err "{a | ?}: vatlas's driver has no such command"
+
+-- The last CLI act's answer.
+last : &Atlas -> Result Answer String
+last p = rust
+  p.lab.lock().map(|lab| lab.last.clone()).map_err(|_| "the lab's lock".to_string())
+
+-- A query's answer.
+pub queried : &Atlas -> &Query -> Result Answer String
+queried p q =
+  vars = ((p.lab.lock ()).map (\l -> l.vars.clone ())).unwrap_or_default ()
+  (answered p q).map (\a -> symbolic_answer (&vars) a)
+
+answered : &Atlas -> &Query -> Result Answer String
+answered p q =
+  | q is Query::Dump       = dumped p
+  | q is Query::Output     = last p
+  | q is Query::Run args   = asked p (&args)
+  | q is Query::Graph what =
+    mut args = ["vpilot".to_string (), "graph".to_string ()].to_vec ()
+    args.extend (what.iter ().cloned ())
+    asked p (&args)
+
+-- vatlas's stdin closed (it exits at its end), the daemon interrupted
+-- (SIGINT: it stops its sessions and removes its sockets), Xvfb terminated.
+asked_to_go : &Atlas -> Result () String
+asked_to_go p = rust
+  let mut lab = p.lab.lock().map_err(|_| "the lab's lock".to_string())?;
+  lab.input = None;
+  let asked = [(lab.daemon.as_ref().map(|c| c.id()), libc::SIGINT), (lab.xvfb.as_ref().map(|c| c.id()), libc::SIGTERM)];
+  for (pid, signal) in asked {
+      if let Some(pid) = pid {
+          // SAFETY: kill(2) on our own child's pid.
+          unsafe { libc::kill(pid as i32, signal) };
+      }
+  }
+  Ok(())
+
+-- Whether every process of the fixture has gone.
+all_gone : &Atlas -> Result () String
+all_gone p = rust
+  let mut guard = p.lab.lock().map_err(|_| "the lab's lock".to_string())?;
+  let lab = &mut *guard;
+  for child in [lab.vatlas.as_mut(), lab.daemon.as_mut(), lab.xvfb.as_mut()].into_iter().flatten() {
+      if let Ok(None) = child.try_wait() {
+          return Err(format!("process {} is still there", child.id()));
+      }
+  }
+  Ok(())
+
+-- Whatever is left: killed and reaped, the root removed (kept with
+-- VATLAS_BDD_KEEP set).
+cleared : &Atlas -> Effect () DriverError
+cleared p = rust
+  if let Ok(mut guard) = p.lab.lock() {
+      let lab = &mut *guard;
+      lab.input = None;
+      lab.output = None;
+      for slot in [&mut lab.vatlas, &mut lab.daemon, &mut lab.xvfb] {
+          if let Some(mut child) = slot.take() {
+              if let Ok(None) = child.try_wait() {
+                  let _ = child.kill();
+              }
+              let _ = child.wait();
+          }
+      }
+      if std::env::var_os("VATLAS_BDD_KEEP").is_none() && !lab.root.is_empty() {
+          let _ = std::fs::remove_dir_all(&lab.root);
+      }
+      lab.root.clear();
+      lab.vars.clear();
+      lab.display.clear();
+  }
+  succeed(())
+
+done : given <A: Send + 'static> Result A String -> Effect A DriverError
+done r =
+  | r is Ok a  = succeed a
+  | r is Err e = fail $ driver_error (&e)
+
+-- The steps of a fixture's start and stop: each done once, or waited for.
+@derive Debug Clone PartialEq
+pub data Phase
+  = Prepare String Mode
+  | HelpersUp
+  | StartSession
+  | SessionIdle
+  | Prompt
+  | SessionSettled
+  | Launch Mode
+  | VatlasUp
+  | AskToGo
+  | AllGone
+
+phase_ran : &Atlas -> &Phase -> Result () String
+phase_ran p ph =
+  | ph is Phase::Prepare name mode = prepared p name (*mode)
+  | ph is Phase::HelpersUp         = helpers_ready p
+  | ph is Phase::StartSession      = session_started p
+  | ph is Phase::SessionIdle       = session_in p "idle"
+  | ph is Phase::Prompt            = session_prompted p
+  | ph is Phase::SessionSettled    = session_in p (&settled_state p)
+  | ph is Phase::Launch mode       = launched p (*mode)
+  | ph is Phase::VatlasUp          = vatlas_ready p
+  | ph is Phase::AskToGo           = asked_to_go p
+  | ph is Phase::AllGone           = all_gone p
+
+-- A phase, now.
+now : Atlas -> Phase -> Effect () DriverError
+now p ph = suspend $ move \-> done (phase_ran (&p) (&ph))
+
+-- A phase asked again every 100 ms until it holds, for at most `ms`.
+polled : Atlas -> u64 -> Phase -> Effect () DriverError
+polled p ms ph = Effect::retry (move \-> now (p.clone ()) (ph.clone ())) ((Schedule::spaced (Duration::from_millis 100)).intersect (Schedule::recurs (ms / 100)))
+
+-- Then `next`.
+andthen : Effect () DriverError -> Effect () DriverError -> Effect () DriverError
+andthen first next = first.flat_map (move \_ -> next)
+
+-- The fixture brought up: the scratch root, Xvfb and the daemon; the
+-- session started and led to the play's state; vatlas started and answering.
+atlas_start : Atlas -> Fixture -> Effect () DriverError
+atlas_start p fixture =
+  a = andthen (now (p.clone ()) (Phase::Prepare fixture.name fixture.mode)) (polled (p.clone ()) READY_MS Phase::HelpersUp)
+  b = andthen (now (p.clone ()) Phase::StartSession) (polled (p.clone ()) READY_MS Phase::SessionIdle)
+  c = andthen (now (p.clone ()) Phase::Prompt) (polled (p.clone ()) READY_MS Phase::SessionSettled)
+  d = andthen (now (p.clone ()) (Phase::Launch fixture.mode)) (polled (p.clone ()) READY_MS Phase::VatlasUp)
+  andthen (andthen a b) (andthen c d)
+
+-- Asked to go and waited for; whatever is left is cleared either way.
+atlas_stop : Atlas -> Effect () DriverError
+atlas_stop p =
+  p3 = p.clone ()
+  waited = andthen (now (p.clone ()) Phase::AskToGo) (polled (p.clone ()) GONE_MS Phase::AllGone)
+  (waited.catch (\_ -> succeed (()))).flat_map (move \_ -> suspend (move \-> cleared (&p3)))
+
+instance Driver Atlas
+  start : &Self -> Fixture -> Effect () DriverError
+  start it fixture = atlas_start (it.clone ()) fixture
+
+  stop : &Self -> Effect () DriverError
+  stop it = atlas_stop (it.clone ())
+
+  act : &Self -> Action -> Effect () DriverError
+  act it a =
+    p = it.clone ()
+    suspend $ move \-> done (acted (&p) (&a))
+
+  query : &Self -> Query -> Effect Answer DriverError
+  query it q =
+    p = it.clone ()
+    suspend $ move \-> done (queried (&p) (&q))
+
+  advance : &Self -> u64 -> Effect () DriverError
+  advance it ms =
+    p = it.clone ()
+    suspend $ move \-> done (commanded (&p) (&advance_command ms))
+
+  snapshot : &Self -> String -> Effect () DriverError
+  snapshot it path =
+    p = it.clone ()
+    suspend $ move \-> done (acted (&p) (&Action::Snapshot path))
+
+-- Where the runner gets a fresh Atlas for each scenario.
+pub data Atlases
+  pub vatlas String
+  pub vpilot String
+
+instance DriverFactory Atlases
+  open : &Self -> Effect Drive DriverError
+  open it = succeed (Drive {
+    inner = Arc::new (atlas (it.vatlas.clone ()) (it.vpilot.clone ())),
+  })
+
+  parallel : &Self -> usize
+  parallel _it = PARALLEL
+
+  patience : &Self -> u64
+  patience _it = PATIENCE_MS
+
+-- The Driver factory for these binaries.
+pub atlases : String -> String -> Drivers
+atlases vatlas vpilot = Drivers {
+  inner = Arc::new (Atlases {
+    vatlas,
+    vpilot,
+  }),
+}
+
+test "fixtures: the demos, a daemon with a play, none; anything else is refused"
+  assert! \-> (setup_of "default").map (\s -> s.source) == Ok (["--demo".to_string (), "evening".to_string ()].to_vec ())
+  assert! \-> (setup_of "target").map (\s -> s.source) == Ok (["--demo".to_string (), "target".to_string ()].to_vec ())
+  assert! \-> (setup_of "vpilot").map (\s -> s.play) == Ok (Some ("permission".to_string ()))
+  assert! \-> (setup_of "graph:idle").map (\s -> (s.play, s.graph)) == Ok ((Some ("idle".to_string ()), true))
+  assert! \-> (setup_of "none").map (\s -> s.vatlas) == Ok false
+  assert! \-> (setup_of "vpilot:nope").is_err ()
+  assert! \-> (setup_of "evening:idle").is_err ()
+  assert! \-> (setup_of "morning").is_err ()
+
+test "vatlas's arguments follow the fixture"
+  ev = (setup_of "evening").unwrap ()
+  want = (["--test-driver", "--size", SIZE, "--demo", "evening"].iter ().map (\s -> s.to_string ())).collect () : Vec String
+  assert_eq! \-> vatlas_args (&ev) "/r/" "" false \-> want
+  vp = (setup_of "vpilot").unwrap ()
+  assert! \-> (vatlas_args (&vp) "/r/" "127.0.0.1:9" true).ends_with (&["--window".to_string (), "--vpilot".to_string (), "/r/run/api.sock".to_string ()])
+  gr = (setup_of "graph").unwrap ()
+  assert! \-> (vatlas_args (&gr) "/r/" "127.0.0.1:9" false).contains (&"ws://127.0.0.1:9/rpc/ws".to_string ())
+
+test "variables are replaced in selectors and arguments, the longest name first"
+  mut vars = BTreeMap::new ()
+  vars.insert ("S".to_string ()) ("v1-1".to_string ())
+  vars.insert ("S2".to_string ()) ("v1-2".to_string ())
+  assert_eq! \-> action_with (&vars) (&Action::Click ("#node:agent:$S".to_string ())) \-> Action::Click ("#node:agent:v1-1".to_string ())
+  assert_eq! \-> action_with (&vars) (&Action::Cli (["vpilot".to_string (), "stop".to_string (), "$S2".to_string ()].to_vec ())) \-> Action::Cli (["vpilot".to_string (), "stop".to_string (), "v1-2".to_string ()].to_vec ())
+  assert_eq! \-> action_with (&vars) (&Action::Advance 16) \-> Action::Advance 16
+  vars.insert ("ROOT".to_string ()) ("/r/".to_string ())
+  vars.insert ("WORK".to_string ()) ("/r/work".to_string ())
+  assert_eq! \-> symbolic (&vars) "node:agent:v1-2 in /r/work, /r/x" \-> "node:agent:$S2 in $WORK, $ROOTx"
+
+test "every play has its script; the stand-in's first line is the shell given"
+  assert! \-> ["idle", "permission"].iter ().all (\n -> (play_of n).is_some ())
+  assert! \-> (play_of "nope").is_none ()
+  assert! \-> (standin "/x/bash").starts_with "#!/x/bash\n"
+
+test "the factory hands out fresh drivers, patient"
+  f = atlases ("/x/vatlas".to_string ()) ("/x/vpilot".to_string ())
+  assert! \-> f.inner.parallel () == PARALLEL
+  assert! \-> f.inner.patience () == PATIENCE_MS
+
+test "with no fixture running, acts and queries say so"
+  p = atlas ("/x/vatlas".to_string ()) ("/x/vpilot".to_string ())
+  assert! \-> (acted (&p) (&Action::Click ("#app".to_string ()))).is_err ()
+  assert! \-> (cli_acted (&p) (&["vpilot".to_string (), "ls".to_string ()])).is_err ()
+  assert! \-> (last (&p)).map (\a -> a.exit) == Ok None

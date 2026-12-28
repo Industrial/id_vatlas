@@ -3418,9 +3418,11 @@ dependencies = [
  "id_effect_process",
  "id_effect_rpc",
  "id_effect_tokio",
+ "id_vbdd",
  "id_vpilot",
  "jiff",
  "kurbo 0.12.0",
+ "libc",
  "notify-rust",
  "parley",
  "peniko",
@@ -3433,6 +3435,18 @@ dependencies = [
  "voltaic-diag",
  "voltaic-driver",
  "winit",
+]
+
+[[package]]
+name = "id_vbdd"
+version = "0.2.0"
+source = "git+https://github.com/Industrial/id_vbdd?rev=6e413dfd4344aee5d46a2ec98779dd347c78e4aa#6e413dfd4344aee5d46a2ec98779dd347c78e4aa"
+dependencies = [
+ "id_effect",
+ "id_effect_cli",
+ "serde_json",
+ "voltaic-diag",
+ "voltaic-driver",
 ]
 
 [[package]]

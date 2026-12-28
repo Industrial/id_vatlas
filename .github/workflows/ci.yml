@@ -2,6 +2,7 @@ name: CI
 # The gate, on every push to main and every pull request:
 #   devenv     fmt, clippy -D warnings, tests (the headless screenshot among
 #              them), cargo package (devenv.nix `check`)
+#   bdd        the BDD scenarios (id_vbdd): fails on FAIL or XPASS, prints coverage
 #   coverage   the tests under cargo-llvm-cov: a table per .vlt in the job
 #              summary, and a failure under the gate (bin/coverage)
 #   flake      nix flake check: the package with its tests
@@ -33,6 +34,37 @@ jobs:
       - run: devenv shell -- check
         env:
           CHECK_COVERAGE: "0"
+          CHECK_BDD: "0"
+
+  # The BDD scenarios on id_vbdd (devenv.nix `bdd`): fails on a problem in the
+  # suite, a failure or an unexpected pass; the model's e2e coverage is
+  # printed (and in the job summary), not gated until Phase C.
+  bdd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix profile install --inputs-from . nixpkgs#devenv
+      - name: The scenarios and vbdd coverage
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p target/vbdd
+          devenv shell -- bdd 2>&1 | tee target/vbdd/report.txt
+      - name: The report in the job summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo '```'
+            sed -n '/Running tests\/vbdd.rs/,$p' target/vbdd/report.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: vbdd
+          path: target/vbdd/
+          if-no-files-found: ignore
 
   coverage:
     runs-on: ubuntu-latest

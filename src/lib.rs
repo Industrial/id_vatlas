@@ -68,16 +68,6 @@ voltaic!(cpu);
 voltaic!(app);
 voltaic!(driver);
 
-/// The interaction model (`spec/model.vlt`) and its lint (`spec/lint.vlt`).
-pub mod spec {
-    macro_rules! spec {
-        ($name:ident) => {
-            pub mod $name {
-                include!(concat!(env!("OUT_DIR"), "/spec/", stringify!($name), ".rs"));
-            }
-        };
-    }
-
-    spec!(model);
-    spec!(lint);
-}
+// The BDD tree (`spec/`, `changes/`: the interaction model, its lint, the
+// Driver, the scenarios) is built on id_vbdd, a dev-dependency: it lives in
+// the test targets (tests/spec.rs, tests/vbdd.rs), not here.

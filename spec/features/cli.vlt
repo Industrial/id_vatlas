@@ -1,0 +1,7 @@
+-- Area: cli. The command line: options, the fleet file, the environment.
+-- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+
+import id_vbdd::tree::{Feature, feature}
+
+pub area : Feature
+area = feature "cli" "The command line: options, the fleet file, the environment" (Vec::new ())
