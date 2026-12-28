@@ -1,7 +1,276 @@
 -- Area: keyboard. Keys: shortcuts, Esc, back and forward, the palette.
 -- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+--
+-- All on the evening demo: s1 and STIG run, s2 waits on a permission (its
+-- live script does not play under the driver, so nothing else changes). A key
+-- with no text box focused goes to the app root (`app.key`), and from there
+-- to `keyed`; one typed into the palette goes through the palette's input.
 
-import id_vbdd::tree::{Feature, feature}
+import id_vbdd::tree::{Feature, Scenario, contains, count, feature, given_fixture, key_with, rule, scenario, text, type_text}
+
+import crate::spec::steps::{act, clicks, has, lacks_node, presses, sees, settle, shows}
+
+-- Ctrl K: the palette opens, focused; Ctrl K again keeps it (and types no k).
+cmd_k : Scenario
+cmd_k =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    lacks_node "#palette",
+    act (&["app.key", "key.cmd-k@=closed"]) (key_with "k" (&["ctrl"])),
+    sees "#palette",
+    act (&["palette.type@palette"]) (type_text "vgate"),
+    sees "#hit-agent:s2",
+    act (&["palette.key@palette", "key.cmd-k@palette"]) (key_with "k" (&["ctrl"])),
+    sees "#palette",
+    shows (contains "for “vgate”"),
+  ].to_vec ()
+  scenario "cmd-k" "Ctrl K opens the jump palette; again, it stays open and types nothing" steps
+
+-- The search field opens the palette too; Esc closes it.
+search_escape : Scenario
+search_escape =
+  steps = [
+    given_fixture "evening",
+    sees "#search",
+    clicks (&["top.search"]) "#search",
+    sees "#palette",
+    presses (&["palette.key@palette", "key.escape@palette"]) "Escape",
+    lacks_node "#palette",
+  ].to_vec ()
+  scenario "search-escape" "the search field opens the palette, Esc closes it" steps
+
+-- Enter flies to the first hit; a hit inside a session (s2's request to
+-- push) opens that session, and the palette closes.
+jump_hit : Scenario
+jump_hit =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    lacks_node ".card.agent.open",
+    clicks (&["top.search"]) "#search",
+    act (&["palette.type@palette"]) (type_text "git push"),
+    sees "#hit-perm:s2/2",
+    presses (&["palette.jump@=hit"]) "Enter",
+    settle 400,
+    lacks_node "#palette",
+    has ".card.agent.open",
+    has "#crumb-agent:s2",
+  ].to_vec ()
+  scenario "jump-hit" "Enter flies to the first hit and opens the session it is in" steps
+
+-- Enter with nothing matching: nothing happens, the palette says so.
+jump_no_hit : Scenario
+jump_no_hit =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    clicks (&["top.search"]) "#search",
+    act (&["palette.type@palette"]) (type_text "zqxj"),
+    sees "#palette-empty",
+    presses (&["palette.jump@=no-hit"]) "Enter",
+    sees "#palette",
+    lacks_node ".card.agent.open",
+    lacks_node "#crumb-agent:s2",
+  ].to_vec ()
+  scenario "jump-no-hit" "Enter with no hit leaves the palette open and goes nowhere" steps
+
+-- A click on a hit flies there: a session's own hit selects the session.
+click_hit : Scenario
+click_hit =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    lacks_node "#crumb-agent:s2",
+    clicks (&["top.search"]) "#search",
+    act (&["palette.type@palette"]) (type_text "vgateway"),
+    sees "#hit-agent:s2",
+    clicks (&["palette.hit@palette"]) "#hit-agent:s2",
+    settle 400,
+    lacks_node "#palette",
+    has "#crumb-agent:s2",
+  ].to_vec ()
+  scenario "click-hit" "a click on a palette hit flies there and selects it" steps
+
+-- Backspace in the open palette deletes from its query, it does not go back.
+backspace_palette : Scenario
+backspace_palette =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    clicks (&["canvas.click@live"]) "#node:agent:s2",
+    has "#crumb-agent:s2",
+    clicks (&["top.search"]) "#search",
+    act (&["palette.type@palette"]) (type_text "vgx"),
+    shows (contains "for “vgx”"),
+    presses (&["palette.key@palette", "key.backspace@palette"]) "Backspace",
+    shows (contains "for “vg”"),
+    has "#crumb-agent:s2",
+  ].to_vec ()
+  scenario "backspace-palette" "Backspace in the palette deletes the query's last character" steps
+
+-- Back and forward, by the buttons.
+buttons : Scenario
+buttons =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    clicks (&["canvas.click@live"]) "#node:agent:s2",
+    has "#crumb-agent:s2",
+    clicks (&["top.back@back-stack"]) "#back",
+    lacks_node "#crumb-agent:s2",
+    clicks (&["top.forward@forward-stack"]) "#forward",
+    has "#crumb-agent:s2",
+  ].to_vec ()
+  scenario "buttons" "Back returns to the place before the selection, Forward to it again" steps
+
+-- Back and forward, by Alt Left and Alt Right.
+alt_arrows : Scenario
+alt_arrows =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    clicks (&["canvas.click@live"]) "#node:agent:s2",
+    has "#crumb-agent:s2",
+    act (&["app.key", "key.alt-left@back-stack"]) (key_with "ArrowLeft" (&["alt"])),
+    lacks_node "#crumb-agent:s2",
+    act (&["app.key", "key.alt-right@forward-stack"]) (key_with "ArrowRight" (&["alt"])),
+    has "#crumb-agent:s2",
+  ].to_vec ()
+  scenario "alt-arrows" "Alt Left goes back, Alt Right forward" steps
+
+-- Backspace with nothing focused goes back.
+backspace_back : Scenario
+backspace_back =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    clicks (&["canvas.click@live"]) "#node:agent:s2",
+    has "#crumb-agent:s2",
+    presses (&["app.key", "key.backspace@back-stack"]) "Backspace",
+    lacks_node "#crumb-agent:s2",
+  ].to_vec ()
+  scenario "backspace" "Backspace goes back" steps
+
+-- [ opens the lens drawer and closes it; Esc closes it too.
+lenses_drawer : Scenario
+lenses_drawer =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    lacks_node "#drawer-lenses",
+    presses (&["app.key", "key.lenses@=closed"]) "[",
+    settle 400,
+    sees "#drawer-lenses",
+    presses (&["app.key", "key.lenses@lenses"]) "[",
+    settle 400,
+    lacks_node "#drawer-lenses",
+    presses (&["key.lenses@=closed"]) "[",
+    settle 400,
+    sees "#drawer-lenses",
+    presses (&["app.key", "key.escape@lenses"]) "Escape",
+    settle 400,
+    lacks_node "#drawer-lenses",
+  ].to_vec ()
+  scenario "lenses" "[ toggles the lens drawer, Esc closes it" steps
+
+-- H opens the History drawer and closes it; Esc closes it too.
+history_drawer : Scenario
+history_drawer =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    lacks_node "#drawer-history",
+    presses (&["app.key", "key.history@=closed"]) "h",
+    settle 400,
+    sees "#drawer-history",
+    presses (&["app.key", "key.history@history"]) "H",
+    settle 400,
+    lacks_node "#drawer-history",
+    presses (&["key.history@=closed"]) "h",
+    settle 400,
+    sees "#drawer-history",
+    presses (&["app.key", "key.escape@history"]) "Escape",
+    settle 400,
+    lacks_node "#drawer-history",
+  ].to_vec ()
+  scenario "history" "H toggles the History drawer, Esc closes it" steps
+
+-- F fits the graph after a zoom.
+fit : Scenario
+fit =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    sees "#zoom-pct",
+    clicks (&["zoom.in"]) "#zoom-in",
+    settle 400,
+    presses (&["app.key", "key.fit"]) "f",
+    settle 400,
+    shows (text "#zoom-pct" "65%"),
+  ].to_vec ()
+  scenario "fit" "F fits the graph again after a zoom" steps
+
+-- 1 to 6 pick the rail's lenses (the breadcrumbs name the lens).
+lens_keys : Scenario
+lens_keys =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    presses (&["app.key", "key.lens@=waiting"]) "2",
+    shows (text "#crumbs" "Waiting on me"),
+    presses (&["app.key", "key.lens@=running"]) "3",
+    shows (text "#crumbs" "Running now"),
+    presses (&["app.key", "key.lens@=today"]) "4",
+    shows (text "#crumbs" "Changed today"),
+    presses (&["app.key", "key.lens@=repo"]) "5",
+    shows (text "#crumbs" "By repository"),
+    presses (&["app.key", "key.lens@=ticket"]) "6",
+    shows (text "#crumbs" "By ticket"),
+    presses (&["app.key", "key.lens@=all"]) "1",
+    shows (text "#crumbs" "Everything"),
+  ].to_vec ()
+  scenario "lens-keys" "1 to 6 pick the rail's six lenses" steps
+
+-- Esc on an open card whose session runs interrupts it (the scripted vpilot:
+-- it waits for a prompt again).
+escape_running : Scenario
+escape_running =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s1",
+    shows (count ".card.agent.waiting" 1),
+    clicks (&["canvas.click@live"]) "#node:agent:s1",
+    clicks (&["canvas.open@selected"]) "#node:agent:s1",
+    settle 400,
+    presses (&["app.key", "key.escape@running"]) "Escape",
+    shows (count ".card.agent.waiting" 2),
+  ].to_vec ()
+  scenario "escape-running" "Esc on an open running session interrupts it" steps
+
+-- Esc closes the open card (s2 waits, so nothing is interrupted).
+escape_open : Scenario
+escape_open =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    clicks (&["canvas.click@live"]) "#node:agent:s2",
+    clicks (&["canvas.open@selected"]) "#node:agent:s2",
+    settle 400,
+    has ".card.agent.open",
+    presses (&["app.key", "key.escape@open"]) "Escape",
+    settle 400,
+    lacks_node ".card.agent.open",
+    has "#crumb-agent:s2",
+  ].to_vec ()
+  scenario "escape-open" "Esc closes the open card and keeps it selected" steps
 
 pub area : Feature
-area = feature "keyboard" "Keys: shortcuts, Esc, back and forward, the palette" (Vec::new ())
+area =
+  rules = [
+    rule "palette" "The jump palette: Ctrl K or the search field, a query, Enter or a click flies to a hit, Esc closes" ([cmd_k (), search_escape (), jump_hit (), jump_no_hit (), click_hit (), backspace_palette ()].to_vec ()),
+    rule "back-forward" "Back and forward through where you looked: buttons, Alt arrows, Backspace" ([buttons (), alt_arrows (), backspace_back ()].to_vec ()),
+    rule "shortcuts" "Single keys with nothing focused: [ H F and 1 to 6" ([lenses_drawer (), history_drawer (), fit (), lens_keys ()].to_vec ()),
+    rule "escape" "Esc on a running open session interrupts it, else closes the open card" ([escape_running (), escape_open ()].to_vec ()),
+  ].to_vec ()
+  feature "keyboard" "Keys: shortcuts, Esc, back and forward, the palette" rules
