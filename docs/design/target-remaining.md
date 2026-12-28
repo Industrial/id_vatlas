@@ -1,6 +1,6 @@
 # What still differs from the target (0.9.2)
 
-The three boards of `atlas --screenshot --demo target --size 1440x900
+The three boards of `vatlas --screenshot --demo target --size 1440x900
 [--drawer lenses|history]`, compared with `docs/mockups/target/` by a
 per-pixel diff (ΔE00 > 5 counts as different, with a 1 px blur and a 1 px
 shift tolerance). They were rendered on the CPU, with no GPU library mapped.

@@ -104,7 +104,7 @@ jobs:
           nix build .#default --rebuild -L
           mkdir -p dist
           # The program itself, not the wrapper that sets LD_LIBRARY_PATH.
-          cp result/bin/.atlas-wrapped "dist/atlas-$TAG-x86_64-linux"
+          cp result/bin/.vatlas-wrapped "dist/vatlas-$TAG-x86_64-linux"
       - name: .crate and SBOM
         run: |
           nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#python3 nixpkgs#cargo-cyclonedx --command bash -c '
@@ -121,7 +121,7 @@ jobs:
           subject-path: dist/*
       - uses: actions/attest-sbom@v2
         with:
-          subject-path: dist/atlas-*
+          subject-path: dist/vatlas-*
           sbom-path: dist/id_vatlas-${{ env.TAG }}.cdx.json
       - name: Attach to the release
         if: ${{ !inputs.dry_run }}

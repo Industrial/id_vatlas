@@ -233,10 +233,10 @@ real vpilot. What still differs, and why, is in
 [target-remaining.md](target-remaining.md).
 
 **Step 0: the target scene as demo data (S).**
-`atlas --demo target` loads exactly the mockup's content (drakkar with slot 2
+`vatlas --demo target` loads exactly the mockup's content (drakkar with slot 2
 waiting on `git push`, slot 1 running, the host session, the subagent, muninn,
 mimir offline, github PR #2 and #402, the 6 h of history in §3.6). Copy
-`docs/mockups/target/` into the repo. Test: `atlas --screenshot --demo target
+`docs/mockups/target/` into the repo. Test: `vatlas --screenshot --demo target
 --size 1440x900` runs headless. From here on every step compares that
 screenshot with `Target.png` side by side in its PR.
 

@@ -95,7 +95,7 @@ name = "id_vatlas"
 path = "src/lib.rs"
 
 [[bin]]
-name = "atlas"
+name = "vatlas"
 path = "src/main.rs"
 
 [patch.crates-io]

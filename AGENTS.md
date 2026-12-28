@@ -1,7 +1,7 @@
 # Agent instructions
 
 id_vatlas is one program in its own repository: a crate (`id_vatlas`, binary
-`atlas`) and a flake (package, overlay, checks). It is part of a set of `id_v*`
+`vatlas`) and a flake (package, overlay, checks). It is part of a set of `id_v*`
 tools kept on each other's latest releases by
 [equilibrium](https://github.com/Industrial/equilibrium).
 
@@ -60,7 +60,7 @@ Run everything through devenv; nothing else is assumed on PATH.
 devenv shell -- check       # fmt, clippy -D warnings, tests, cargo package
 devenv shell -- check-nix   # alejandra, nix flake check (the package with its tests)
 devenv test                 # both: the CI gate
-devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
+devenv shell -- cargo run -- --screenshot /tmp/vatlas.png   # look at it
 ```
 
 ## Rules
@@ -109,7 +109,7 @@ devenv shell -- cargo run -- --screenshot /tmp/atlas.png   # look at it
   `--renderer=pixman` (README).
 - Tests must not open a window or need a GPU: the screenshot test renders with
   vello_cpu and the embedded font.
-- Keep the binary name `atlas`.
+- Keep the binary name `vatlas` (it was `atlas` before 0.9.4; nixpkgs has another `atlas`, so there is no alias).
 - Commits are conventional (`feat:`, `fix:`, `chore:` …): equilibrium picks the
   next release version from them.
 

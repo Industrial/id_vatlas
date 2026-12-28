@@ -1,4 +1,4 @@
-# The atlas binary, built from Cargo.lock alone: no generated Cargo.nix, so a
+# The vatlas binary, built from Cargo.lock alone: no generated Cargo.nix, so a
 # dependency bump (equilibrium's, or anyone's) needs no regeneration step.
 #
 # Atlas opens a window through winit (Wayland, with X11 as the fallback) and
@@ -59,7 +59,7 @@ in
     # ssh-keygen: acts on other hosts are signed with it (id_vpilot's client);
     # on PATH after the user's own, so an agent-backed key keeps working.
     postFixup = ''
-      wrapProgram $out/bin/atlas \
+      wrapProgram $out/bin/vatlas \
         --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs} \
         --suffix PATH : ${lib.makeBinPath [openssh]}
     '';
@@ -68,6 +68,6 @@ in
       homepage = manifest.repository;
       license = lib.licenses.mit;
       platforms = lib.platforms.linux;
-      mainProgram = "atlas";
+      mainProgram = "vatlas";
     };
   }

@@ -49,7 +49,7 @@ rewind it, and lets you answer what is waiting for you.
   event. A screenshot has no motion: it shows where everything ends.
 - **Saved lenses**: Datalog over the graph's facts (`kind(N, K)`,
   `prop(N, P, V)`, `edge(A, P, B)`); a lens shows its `show(X)`. One per line
-  of `$XDG_CONFIG_HOME/atlas/lenses` (or `~/.config/atlas/lenses`), or typed
+  of `$XDG_CONFIG_HOME/vatlas/lenses` (or `~/.config/vatlas/lenses`), or typed
   into the drawer as `Name = rules` and saved there; `--lens NAME` opens with
   one:
 
@@ -73,9 +73,9 @@ paint hook puts the canvas. Written in
 
 ## Screenshots
 
-Rendered headlessly by `atlas --screenshot`, from the real program. Since 0.9
+Rendered headlessly by `vatlas --screenshot`, from the real program. Since 0.9
 Atlas is 1:1 with the target design: the three boards of the demo morning
-(`atlas --screenshot --demo target --size 1440x900 [--drawer lenses|history]`)
+(`vatlas --screenshot --demo target --size 1440x900 [--drawer lenses|history]`)
 are compared pixel by pixel with the pictures in
 [`docs/mockups/target/`](docs/mockups/target/). In each pair the target is on
 the left and Atlas on the right; the heat map marks what still differs.
@@ -133,7 +133,7 @@ Earlier releases:
 | ![Three haiku branches of one session on vpilot 0.7: a fork, a retry and an edit beside it](docs/screenshots/fork.png) | ![The session opened: fork, retry and edit under each prompt, Fork in the inspector](docs/screenshots/branch-row.png) |
 | A fork, a retry and an edit of one real session (vpilot 0.7), beside it: `forked_from`, `retries`, `edits` (0.6) | Under every prompt: fork, retry, edit (the composer's text sent instead) (0.6) |
 | ![A saved Datalog lens: sessions and their files](docs/screenshots/lens-saved.png) | ![A finished VM session on drakkar opened by its vpilot id](docs/screenshots/vm-session-live.png) |
-| A saved lens (Datalog, `~/.config/atlas/lenses`) (0.5) | `--open v…` with a vpilot session id: a finished VM turn's messages (0.4) |
+| A saved lens (Datalog, `~/.config/vatlas/lenses`) (0.5) | `--open v…` with a vpilot session id: a finished VM turn's messages (0.4) |
 | ![Fleet distance: a session is a dot](docs/screenshots/zoom-fleet.png) | ![Host distance: slots and session pills](docs/screenshots/zoom-hosts.png) |
 | Semantic zoom, *fleet* (12%) | *hosts* (40%) |
 | ![Glance distance: session cards](docs/screenshots/zoom-glance.png) | ![Deep distance: tool output and diffs](docs/screenshots/zoom-deep.png) |
@@ -186,12 +186,12 @@ Atlas talks to two capabilities:
 ```sh
 nix run github:Industrial/id_vatlas            # vpilot's graph, else its sessions, else the demo
 nix run github:Industrial/id_vatlas -- --demo  # the demo fleet (one source)
-atlas --remote muninn=100.64.0.7:7818          # and another host's vpilot, over the mesh
-atlas --screenshot now.png --vpilot $XDG_RUNTIME_DIR/vpilot/api.sock
-atlas --screenshot atlas.png --lens fleet      # a PNG, no window, no GPU
-atlas --demo --screenshot s2.png --open agent:s2 --zoom 1   # a session's chat
-atlas --demo target --screenshot t.png --size 1440x900 --drawer history  # the target morning, History open
-atlas --help
+vatlas --remote muninn=100.64.0.7:7818          # and another host's vpilot, over the mesh
+vatlas --screenshot now.png --vpilot $XDG_RUNTIME_DIR/vpilot/api.sock
+vatlas --screenshot atlas.png --lens fleet      # a PNG, no window, no GPU
+vatlas --demo --screenshot s2.png --open agent:s2 --zoom 1   # a session's chat
+vatlas --demo target --screenshot t.png --size 1440x900 --drawer history  # the target morning, History open
+vatlas --help
 ```
 
 Atlas depends on id_effect_graph as a git dependency until id_effect 0.14 is
@@ -202,7 +202,7 @@ The window renders on the CPU by default: Blitz's shell and the canvas are
 one vello_cpu scene shown through a softbuffer surface (Wayland shared
 memory), so Atlas never creates a GPU device. Vello's GPU compute hung an
 amdgpu/radv desktop (Mesa 26.3, a gfx ring timeout and a lost device), so the
-wgpu window is opt-in: `atlas --gpu`, on machines where it is known to work.
+wgpu window is opt-in: `vatlas --gpu`, on machines where it is known to work.
 On NixOS the GPU driver then comes from `/run/opengl-driver`; the package's
 wrapper adds the libraries winit and wgpu load (Wayland, xkbcommon, Vulkan,
 GL).
@@ -214,7 +214,7 @@ headless Weston with its CPU renderer:
 mkdir -m 700 -p /tmp/atlas-smoke
 XDG_RUNTIME_DIR=/tmp/atlas-smoke nix run nixpkgs#weston -- --backend=headless \
   --renderer=pixman --socket=atlas --width=1400 --height=900 --idle-time=0 --debug &
-XDG_RUNTIME_DIR=/tmp/atlas-smoke WAYLAND_DISPLAY=atlas DISPLAY= atlas --demo &
+XDG_RUNTIME_DIR=/tmp/atlas-smoke WAYLAND_DISPLAY=atlas DISPLAY= vatlas --demo &
 (cd /tmp && XDG_RUNTIME_DIR=/tmp/atlas-smoke WAYLAND_DISPLAY=atlas nix shell nixpkgs#weston -c weston-screenshooter)
 ```
 
@@ -225,13 +225,15 @@ vpilot 0.8 serves its API and graph to other hosts over id_effect's mesh
 own, one host region each:
 
 ```sh
-atlas --remote muninn=100.64.0.7:7818 --remote mimir   # mimir: port 7818
-atlas --remote muninn=100.64.0.7 --mesh-dir DIR --key FILE
-atlas --demo fleet                                     # two hosts, scripted
+vatlas --remote muninn=100.64.0.7:7818 --remote mimir   # mimir: port 7818
+vatlas --remote muninn=100.64.0.7 --mesh-dir DIR --key FILE
+vatlas --demo fleet                                     # two hosts, scripted
 ```
 
-The remotes can also live in a fleet file, `$XDG_CONFIG_HOME/atlas/fleet`
-(or `--fleet FILE`), one setting per line:
+The remotes can also live in a fleet file, `$XDG_CONFIG_HOME/vatlas/fleet`
+(or `--fleet FILE`), one setting per line. Before 0.9.4 the program was
+called `atlas`: while `~/.config/vatlas/` has no `fleet` (or `lenses`), the
+one in `~/.config/atlas/` is read (and lenses are added to it).
 
 ```
 # hosts Atlas shows beside this one
@@ -261,12 +263,12 @@ entry replaces it.
   `id_ed25519` in your ssh directory, or an ssh-agent key). A refusal reads
   as the daemon's words in the status bar, e.g. *Stop on work · 2 refused:
   muninn: the signature is not by an operator's key*.
-- **`--act`.** `atlas --act ACTION --on ID [--text T]` runs the same path
+- **`--act`.** `vatlas --act ACTION --on ID [--text T]` runs the same path
   without a window and prints what the status line would say. ID is a node
   id, vpilot's session id, or its `HOST/ID`.
 
   ```sh
-  atlas --remote muninn=100.64.0.7 --act send --on muninn/v1798…-1 --text "hello"
+  vatlas --remote muninn=100.64.0.7 --act send --on muninn/v1798…-1 --text "hello"
   ```
 
 Ids are writer-scoped in vpilot's graph, so the hosts' graphs merge without
@@ -290,7 +292,7 @@ Then `id_vatlas.packages.${system}.default`, or `overlays.default`
 
 ```sh
 cargo install id_vatlas
-atlas
+vatlas
 ```
 
 ## Development

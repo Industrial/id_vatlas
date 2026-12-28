@@ -537,7 +537,7 @@ answer_for s answer =
 
 started_in : VpilotCommands -> String -> Effect () CommandError HNil
 started_in c slot =
-  branch = "atlas/{now_ms ()}"
+  branch = "vatlas/{now_ms ()}"
   | slot_in (&slot) is Some n = called_by (&c) (start_line n (&branch))
   | _                         = fail $ CommandError::Refused "{slot}: not a vpilot slot"
 
