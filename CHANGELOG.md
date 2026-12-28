@@ -27,6 +27,13 @@ window, against vpilot here and another over the mesh: 190 % CPU and
 - A file or a commit left behind by a session that went is no longer drawn
   in an *elsewhere* region with no host.
 
+## 0.9.3
+
+### Fixes and other changes
+
+- chore(deps): bump id_vpilot to v0.8.3 (#50) (6f0f6ad)
+- fix: an idle window is idle (0 % CPU, flat memory); Stop asks first (#48) (ef2304d)
+
 ## 0.9.2
 
 The follow-ups from 0.9.0's live test (#39). They missed 0.9.1, which
