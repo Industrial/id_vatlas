@@ -22,7 +22,7 @@ import crate::theme::{Rgba, accent, amber, css_colour, css_vars, faint, fg, mute
 import crate::canvas::GraphCanvas
 import crate::commands::{CommandsTool, perform}
 import crate::lens::{Lens, lens_count, lens_name, lens_query, lenses}
-import crate::model::{Delta, Node, clock, kind_counts}
+import crate::model::{Delta, Node, clock}
 import crate::source::{DriverTool, SourceTool}
 import crate::chat::{asked_for, suggestions, to_watch, watched, with_blob, with_partial}
 import crate::state::{Atlas, Drawer, blobs_wanted, composer_box, dragged, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pressed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, with_prompt, with_span, with_status, zoomed}
@@ -758,10 +758,10 @@ lens_drawer atlas a = rust
           }
           span { class: "btn small", onclick: move |_| saved_lens(atlas), {ic(Icon::Plus, mute_c, 14.0)} "Save lens" }
           div { class: "h", "KINDS · ALL SHOWN" }
-          for (k, n) in kind_counts(&g) {
+          for (label, k, n) in crate::lens::kind_rows(&g) {
               div { class: "kind",
                   {ic(crate::icons::kind_icon(&k), crate::icons::kind_colour(&k), 14.0)}
-                  span { class: "grow", "{crate::icons::kind_label(&k)}" }
+                  span { class: "grow", "{label}" }
                   span { class: "n", "{n}" }
               }
           }

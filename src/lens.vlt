@@ -250,3 +250,41 @@ test "needs you: pending permissions and questions, never a session waiting for 
   v = view_of (&g) WaitingOnMe (&BTreeSet::new ())
   assert! \-> !(v.nodes.contains ("agent:done"))
   assert! \-> !(v.nodes.contains ("agent:old"))
+
+-- The lens drawer's kinds (§3.3), as people group them: a label, the kind
+-- whose icon the row shows, and how many nodes of the group's kinds there
+-- are. The groups come in a fixed order; a kind outside them gets a row of
+-- its own after them; a group with nothing in it has no row.
+pub kind_rows : &Graph -> Vec (String, Kind, usize)
+kind_rows g =
+  counts = crate::model::kind_counts g
+  grouped = ((kind_groups ()).iter ().flat_map (\gr -> gr.2.iter ().map (\s -> s.to_string ()))).collect () : BTreeSet String
+  fixed = (((kind_groups ()).into_iter ()).map (\gr -> (gr.0.to_string (), gr.1.clone (), group_count (&counts) (&gr.2)))).collect () : Vec (String, Kind, usize)
+  rest = ((counts.iter ().filter (\kc -> !grouped.contains (&kind_name (&kc.0)))).map (\kc -> (crate::icons::kind_label (&kc.0), kc.0.clone (), kc.1))).collect () : Vec (String, Kind, usize)
+  (((fixed.into_iter ()).chain rest).filter (\r -> r.2 > 0)).collect ()
+
+group_count : &[(Kind, usize)] -> &[&str] -> usize
+group_count counts names = ((counts.iter ().filter (\kc -> names.contains (&(kind_name (&kc.0)).as_str ()))).map (\kc -> kc.1)).sum ()
+
+-- The kind groups: label, icon kind, the store's kind names in it.
+kind_groups : Vec (&'static str, Kind, Vec (&'static str))
+kind_groups =
+  [ ("Host", Host, ["Host"].to_vec ())
+  , ("Slot", Slot, ["Slot"].to_vec ())
+  , ("Session", Agent, ["Agent"].to_vec ())
+  , ("Turn · message", Kind::Other ("Message".to_string ()), ["Turn", "Message"].to_vec ())
+  , ("Tool call", Kind::Other ("ToolCall".to_string ()), ["ToolCall"].to_vec ())
+  , ("Permission", PermissionRequest, ["PermissionRequest", "Question"].to_vec ())
+  , ("Branch", Kind::Other ("Branch".to_string ()), ["Branch"].to_vec ())
+  , ("File", Kind::Other ("File".to_string ()), ["File"].to_vec ())
+  , ("Pull request · issue", PullRequest, ["PullRequest", "Issue"].to_vec ())
+  ].to_vec ()
+
+test "the drawer's kinds: grouped as people say them, in a fixed order, empty groups left out"
+  log = [delta 1 1 (Change::NodeUp $ node "pr:1" PullRequest 1), delta 2 1 (Change::NodeUp $ node "issue:2" Issue 1), delta 3 1 (Change::NodeUp $ node "host:a" Host 1), delta 4 1 (Change::NodeUp $ node "t:1" (Kind::Other ("Turn".to_string ())) 1), delta 5 1 (Change::NodeUp $ node "m:1" (Kind::Other ("Message".to_string ())) 1), delta 6 1 (Change::NodeUp $ node "wt:1" Kind::Worktree 1)].to_vec ()
+  rows = kind_rows (&apply_all empty (&log))
+  names = (rows.iter ().map (\r -> (r.0.clone (), r.2))).collect () : Vec (String, usize)
+  assert_eq! \-> names \-> [("Host".to_string (), 1), ("Turn · message".to_string (), 2), ("Pull request · issue".to_string (), 2), ("Worktree".to_string (), 1)].to_vec ()
+  t = kind_rows (&apply_all empty (&crate::demo::target ()))
+  firsts = ((t.iter ().take 3).map (\r -> r.0.clone ())).collect () : Vec String
+  assert_eq! \-> firsts \-> ["Host".to_string (), "Slot".to_string (), "Session".to_string ()].to_vec ()
