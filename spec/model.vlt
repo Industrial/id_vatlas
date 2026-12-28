@@ -201,7 +201,7 @@ handlers = [
 hotspots : Vec Entry
 hotspots = [
   handler "canvas.minimap" "src/scene.vlt:minimap_marks" "hot minimap" (&[]) "a click on the minimap moves the camera there",
-  handler "slot.start" "src/scene.vlt:container_marks" "hot start" (&[]) "Start a session in slot N (drawn; a click on it runs nothing yet)",
+  handler "slot.start" "src/scene.vlt:container_marks" "hot start" (&[]) "Start a session in slot N starts one there",
   handler "card.allow" "src/scene.vlt:glance_marks" "hot allow" (&["waiting-answer"]) "a closed card's Allow once answers its pending request",
   handler "card.fork" "src/scene.vlt:open_marks" "hot fork" (&["open"]) "an open card's Fork: a new session with its conversation",
   handler "card.stop.arm" "src/scene.vlt:open_marks" "hot stop" (&["=disarmed", "armed"]) "an open card's Stop arms (again: disarms); it never stops by itself",

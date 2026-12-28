@@ -329,6 +329,7 @@ hot_command a h =
     | parts.0 == "retry"  = Some Action::Retry
     | parts.0 == "edit"   = Some Action::Edit
     | parts.0 == "stop!"  = Some Action::Stop
+    | parts.0 == "start"  = Some Action::Start
     | _                   = None
   node = (((shown a).nodes.get (parts.1)).cloned ()).map (\n -> with_session a n)
   node.zip action
@@ -1109,6 +1110,11 @@ test "a prompt's fork, retry and edit go to the session whose card holds the tur
   assert_eq! \-> crate::model::node_prop (&c.0) "session" \-> Some ("agent:s2".to_string ())
   assert_eq! \-> ((hot_command (&a) "retry:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Retry)
   assert_eq! \-> ((hot_command (&a) "edit:turn:s2/1").map (\c -> c.1)) \-> Some (Action::Edit)
+
+test "an empty slot's Start a session is the start command on that slot"
+  a = demo ()
+  c = (hot_command (&a) "start:slot:muninn/agent-2").expect "a start"
+  assert_eq! \-> (c.0.id.clone (), c.1) \-> ("slot:muninn/agent-2".to_string (), Action::Start)
 
 test "the open card's Stop asks first: Stop arms it, Stop session stops, Stop again or a double-click does not"
   a = toggled_open (demo ()) ("agent:s2".to_string ())
