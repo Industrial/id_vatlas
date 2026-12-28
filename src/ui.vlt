@@ -949,8 +949,9 @@ app = rust
               }
               span { class: "host", {ic(Icon::Mesh, mute_c, 14.0)} "fleet" }
               for (name, icon, reach) in hosts {
-                  span { class: if reach == "offline" { "host off" } else if reach.is_empty() { "host" } else { "host wait" },
-                      {ic(icon, if reach == "offline" { faint_c } else { mute_c }, 14.0)}
+                  // Offline and reconnecting hosts look as their regions do: faint.
+                  span { class: if reach == "offline" || reach == "reconnecting" { "host off" } else if reach.is_empty() { "host" } else { "host wait" },
+                      {ic(icon, if reach == "offline" || reach == "reconnecting" { faint_c } else { mute_c }, 14.0)}
                       if reach.is_empty() { "{name}" } else { "{name} {reach}" }
                   }
               }

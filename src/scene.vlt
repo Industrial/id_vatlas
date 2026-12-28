@@ -288,18 +288,20 @@ tw : &str -> f64 -> u16 -> f64
 tw text size weight = text_width text size weight
 
 -- A host's region: its box and header (icon, name, what it is, online);
--- an offline host is a dashed outline with why. Far out its name sits above
--- it, with a count per state. Like the target's CSS (no border-box), a region
--- and a slot draw their 1 px border outside their size.
+-- an offline or reconnecting host is a dashed outline with why. Far out
+-- its name sits inside its top-left corner (above it when the box is too
+-- small), with a count per state. Like the target's CSS (no border-box), a
+-- region and a slot draw their 1 px border outside their size.
 region_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> ()
 region_marks out g l id b c d =
   s = screen_box b c
   z = c.zoom
   n = g.nodes.get (id.as_str ())
-  off = n.is_some_and (\n -> crate::layout::offline n)
+  off = n.is_some_and (\n -> crate::layout::not_reached n)
+  gone = n.is_some_and (\n -> crate::layout::offline n)
   outside = *id == crate::layout::elsewhere ()
   | off =
-    out.push (Rect s.0 s.1 (s.2 + 2.0) (s.3 + 2.0) ((14.0 * z).max 3.0) 0x00000000 (line2 ()) 1.0 true)
+    out.push (Rect s.0 s.1 (s.2 + 2.0) (s.3 + 2.0) ((14.0 * z).max 3.0) 0x00000000 (line ()) 1.0 true)
   | _ =
     out.push (Rect s.0 s.1 (s.2 + 2.0) (s.3 + 2.0) ((14.0 * z).max 3.0) (crate::theme::region ()) (line ()) 1.0 false)
   icon =
@@ -309,22 +311,27 @@ region_marks out g l id b c d =
   icol =
     | off = faint ()
     | _   = accent ()
-  name_col =
-    | off = mute ()
-    | _   = fg ()
+  name_col = fg ()
   label =
     | outside = region_forge g l id
     | _       = b.label.clone ()
   sub =
     | outside = region_owner g l id
     | _       = (n.and_then (\n -> node_prop n "role")).unwrap_or_default ()
+  | d == Fleet && s.2 >= 60.0 && s.3 >= 30.0 =
+    -- Far out the name goes in the region's top-left corner, above the
+    -- dots: never across another region's border.
+    icon_at out icon (s.0 + 6.0) (s.1 + 5.0) 12.0 icol
+    text_at out (s.0 + 22.0) (s.1 + 11.0) 11.0 name_col (&label) 600 (s.2 - 28.0)
+    counts = state_counts g l id
+    cx = s.0 + 28.0 + tw (&label) 11.0 600
+    -- The counts only whole: cut, they would say the wrong number.
+    | !counts.is_empty () && cx + tw (&counts) 10.5 400 <= s.0 + s.2 - 6.0 =
+      out.push (Text cx (s.1 + 11.0) 10.5 (faint ()) counts 400 Align::Start)
   | d == Fleet =
-    -- Far out the name goes above the region, where the dots are not.
+    -- Too small to hold it: the name goes above the region.
     icon_at out icon s.0 (s.1 - 20.0) 14.0 icol
     out.push (Text (s.0 + 19.0) (s.1 - 13.0) 11.0 name_col label.clone () 600 Align::Start)
-    counts = state_counts g l id
-    | !counts.is_empty () =
-      out.push (Text (s.0 + 25.0 + tw (&label) 11.0 600) (s.1 - 13.0) 10.5 (faint ()) counts 400 Align::Start)
   | s.2 > 40.0 =
     size = (13.0 * z).max 11.0
     hy = s.1 + 19.0 * z.max 0.6
@@ -332,7 +339,7 @@ region_marks out g l id b c d =
     nx = s.0 + 14.0 * z + 24.0 * size / 13.0
     text_at out nx hy size name_col (&label) 600 (s.2 - 40.0)
     sx = nx + tw (&label) size 600 + 8.0 * size / 13.0
-    word = host_word n off
+    word = host_word n gone
     right =
       | !word.is_empty () = tw (&word) (size * 0.885) 600 + 26.0 * z
       | _ = 0.0
@@ -1829,3 +1836,112 @@ test "an open card ends its thread with a folded Details row; unfolded, its raw 
   chat = crate::chat::toggled_thought (Chat::default ()) ("details:agent:s2".to_string ())
   more = texts (&target_open_with (&chat))
   assert! \-> more.contains (&"branch".to_string ())
+
+@cfg test
+region_rects : &[Mark] -> f64 -> f64 -> Vec Mark
+region_rects ms x y = ((ms.iter ().filter (\m -> matches!(m, Rect(rx, ry, ..) if (*rx - x).abs () < 0.5 && (*ry - y).abs () < 0.5)))).cloned ().collect ()
+
+test "an offline or reconnecting host is a dashed outline, faint, with why; reconnecting says so"
+  gvl = design ()
+  c = crate::view::Camera {
+    zoom = 1.0,
+    ...fitted (camera 4000.0 3000.0) (&gvl.2)
+  }
+  b = gvl.2.bodies["host:drakkar"].clone ()
+  s = screen_box (&b) (&c)
+  states = ["reconnecting", "offline"].to_vec ()
+  states.iter ().for_each (\st -> region_drawn_as (&gvl.0) (&gvl.2) (&b) (&c) s st)
+
+@cfg test
+region_drawn_as : &Graph -> &Layout -> &Body -> &Camera -> (f64, f64, f64, f64) -> &&str -> ()
+region_drawn_as g0 l b c s st =
+  mut g = g0.clone ()
+  h = crate::commands::with_prop (&crate::commands::with_prop (&g.nodes["host:drakkar"]) "state" st) "why" "Lost the connection (timed out); reconnecting."
+  g.nodes.insert ("host:drakkar".to_string ()) h
+  mut out = Vec::new ()
+  region_marks (&mut out) (&g) l (&"host:drakkar".to_string ()) b c Glance
+  rects = region_rects (&out) s.0 s.1
+  assert! \-> rects.iter ().any (\m -> matches!(m, Rect(_, _, _, _, _, 0x00000000, _, _, true)))
+  assert! \-> out.iter ().any (\m -> matches!(m, Glyph(Icon::Offline, ..)))
+  assert! \-> (texts (&out)).iter ().any (\t -> t.contains "reconnecting.")
+  assert_eq! \-> (texts (&out)).contains (&"reconnecting".to_string ()) \-> (*st == "reconnecting")
+  ()
+
+@cfg test
+fleet_regions : f64 -> (Graph, Layout, Camera, Vec (String, Body))
+fleet_regions z =
+  gvl = design ()
+  c = crate::view::Camera {
+    zoom = z,
+    ...fitted (camera 1440.0 900.0) (&gvl.2)
+  }
+  regions = ((((gvl.2.bodies.iter ()).filter (\kv -> kv.1.role == Role::Region)).map (\kv -> (kv.0.clone (), kv.1.clone ())))).collect () : Vec (String, Body)
+  (gvl.0, gvl.2, c, regions)
+
+@cfg test
+fleet_texts : &Graph -> &Layout -> &Camera -> &String -> &Body -> Vec (f64, f64, f64, f64)
+fleet_texts g l c id b =
+  mut out = Vec::new ()
+  region_marks (&mut out) g l id b c Fleet
+  (out.iter ().filter_map (\m -> text_box m)).collect ()
+
+-- A text mark's box: from its start, as wide as it is drawn, a size high
+-- above its y.
+@cfg test
+text_box : &Mark -> Option (f64, f64, f64, f64)
+text_box m =
+  | m is Text x y size _ t weight _ = Some (*x, *y - *size, tw (t.as_str ()) (*size) (*weight), *size)
+  | _ = None
+
+@cfg test
+within : (f64, f64, f64, f64) -> (f64, f64, f64, f64) -> bool
+within t s = t.0 >= s.0 && t.1 >= s.1 && t.0 + t.2 <= s.0 + s.2 && t.1 + t.3 <= s.1 + s.3
+
+@cfg test
+crosses : (f64, f64, f64, f64) -> (f64, f64, f64, f64) -> bool
+crosses t s = t.0 < s.0 + s.2 && s.0 < t.0 + t.2 && t.1 < s.1 + s.3 && s.1 < t.1 + t.3
+
+test "far out a region's name and counts sit inside its own box, across no other region (FL05)"
+  f = fleet_regions 0.25
+  assert! \-> f.3.len () >= 3
+  assert_eq! \-> detail_at 0.25 \-> Fleet
+  boxes = (f.3.iter ().map (\r -> screen_box (&r.1) (&f.2))).collect () : Vec (f64, f64, f64, f64)
+  f.3.iter ().enumerate ().for_each (\p -> label_inside (&f.0) (&f.1) (&f.2) p.0 (p.1) (&boxes))
+
+@cfg test
+label_inside : &Graph -> &Layout -> &Camera -> usize -> &(String, Body) -> &[(f64, f64, f64, f64)] -> ()
+label_inside g l c i r boxes =
+  ts = fleet_texts g l c (&r.0) (&r.1)
+  assert! \-> !ts.is_empty ()
+  ts.iter ().for_each (\t -> assert! \-> within (*t) (boxes[i]))
+  ts.iter ().for_each (\t -> assert! \-> !(boxes.iter ().enumerate ().any (\o -> o.0 != i && crosses (*t) (*o.1))))
+  ()
+
+test "far out a region too small to hold its name has it above the box"
+  f = fleet_regions 0.25
+  r = (f.3.iter ().find (\r -> r.0 == "host:drakkar")).unwrap ()
+  small = Body {
+    w = 200.0,
+    h = 80.0,
+    ...r.1.clone ()
+  }
+  s = screen_box (&small) (&f.2)
+  assert! \-> s.2 < 60.0 && s.3 < 30.0
+  ts = fleet_texts (&f.0) (&f.1) (&f.2) (&r.0) (&small)
+  assert_eq! \-> ts.len () \-> 1
+  assert! \-> ts[0].1 + ts[0].3 <= s.1
+
+test "far out a region's counts are drawn whole or not at all"
+  f = fleet_regions 0.25
+  r = (((f.3.iter ()).filter (\r -> !(state_counts (&f.0) (&f.1) (&r.0)).is_empty ())).max_by (\a b -> a.1.w.total_cmp (&b.1.w))).unwrap ()
+  counts = state_counts (&f.0) (&f.1) (&r.0)
+  wide = fleet_texts (&f.0) (&f.1) (&f.2) (&r.0) (&r.1)
+  assert_eq! \-> wide.len () \-> 2
+  mut out = Vec::new ()
+  narrow = Body {
+    w = 60.0 / f.2.zoom + 40.0 / f.2.zoom,
+    ...r.1.clone ()
+  }
+  region_marks (&mut out) (&f.0) (&f.1) (&r.0) (&narrow) (&f.2) Fleet
+  assert! \-> !((texts (&out)).contains (&counts))
+  assert_eq! \-> (out.iter ().filter_map (\m -> text_box m)).count () \-> 1

@@ -341,6 +341,12 @@ cards_on card_group slot_host h = (card_group.values ().filter (\grp -> region_o
 pub offline : &Node -> bool
 offline n = crate::model::state_of n == "offline"
 
+-- A host that is not reached now: offline, or its link was lost and is
+-- being dialled again. Both are drawn the offline way (a dashed outline,
+-- faint, one line of why), whether the host is here or over the mesh.
+pub not_reached : &Node -> bool
+not_reached n = offline n || crate::model::state_of n == "reconnecting"
+
 -- A card's container id among what is laid out (elsewhere's own group when
 -- it has no host there).
 group_for : &Graph -> &Index -> &BTreeSet String -> &str -> String
@@ -425,9 +431,9 @@ acc_region acc g ix r slots slot_host card_group chip_place opened =
   heads = ((pinned_at firsts None).into_iter ().chain (pinned_at slots_rest None)).chain (pinned_at chips_b chips_pin)
   blocks = (((heads.chain (pinned_at group_rest None)).chain (pinned_at subs_b subs_pin)).chain (pinned_at loose_b None)).collect () : Vec Pinned
   packed = packed_pinned (&blocks)
-  -- An offline host keeps what it last showed, below the two lines of why.
+  -- An unreachable host keeps what it last showed, below the lines of why.
   top =
-    | (g.nodes.get (r.as_str ())).is_some_and (\n -> offline n) = rhead + why_h
+    | (g.nodes.get (r.as_str ())).is_some_and (\n -> not_reached n) = rhead + why_h
     | _ = rhead
   boxes = moved (&packed.2) rpad top
   w =
@@ -1138,3 +1144,14 @@ test "the target: muninn's one session fills its region, an open card's chips li
   pr = &l.bodies["pr:2"]
   gh = &l.bodies[elsewhere ().as_str ()]
   assert! \-> (pr.y - gh.y - 46.0).abs () < 0.01 && (gh.h - 216.0).abs () < 0.01
+
+test "a reconnecting host keeps what it showed, below why, as an offline one does"
+  t = demo_laid ()
+  mut g = t.0.clone ()
+  h = crate::commands::with_prop (&g.nodes["host:drakkar"]) "state" "reconnecting"
+  g.nodes.insert ("host:drakkar".to_string ()) h
+  assert! \-> not_reached (&g.nodes["host:drakkar"]) && !offline (&g.nodes["host:drakkar"])
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  again = laid_out (&g) (&v) (&BTreeSet::new ())
+  dy = again.bodies["agent:s2"].y - again.bodies["host:drakkar"].y - (t.1.bodies["agent:s2"].y - t.1.bodies["host:drakkar"].y)
+  assert! \-> (dy - why_h).abs () < 0.01
