@@ -22,8 +22,10 @@
 --   none                     no vatlas running: only CLI acts
 --
 -- In the window mode (`vbdd run --mode window`) vatlas runs `--test-driver
--- --window` on an Xvfb of its own (`DISPLAY=:N`, never the person's), and the
--- same commands go to the real window.
+-- --window` on an Xvfb of its own (`DISPLAY=:N`, a display Xvfb picked free,
+-- never the person's), and the same commands go to the real window. A
+-- fixture named `NAME+window` runs NAME that way whatever the run's mode (a
+-- scenario about the window itself).
 --
 --   act (Click, Key, Type, Wheel, Drag, Advance, Snapshot)
 --                            the command; it fails when vatlas answers ok:false
@@ -289,20 +291,6 @@ free_port : Result u16 String
 free_port = rust
   std::net::TcpListener::bind("127.0.0.1:0").and_then(|s| s.local_addr()).map(|a| a.port()).map_err(|e| format!("a free TCP port: {e}"))
 
--- A free X display number: no socket, no lock, and not one this process
--- handed out in the last half minute (scenarios start side by side, before
--- their Xvfb has made its lock).
-free_display : Result u32 String
-free_display = rust
-  static TAKEN: std::sync::Mutex<std::collections::BTreeMap<u32, std::time::Instant>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
-  let mut taken = TAKEN.lock().map_err(|_| "the displays' lock".to_string())?;
-  taken.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(30));
-  let n = (90..200)
-      .find(|n| !taken.contains_key(n) && !std::path::Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() && !std::path::Path::new(&format!("/tmp/.X{n}-lock")).exists())
-      .ok_or_else(|| "no free X display between :90 and :199".to_string())?;
-  taken.insert(n, std::time::Instant::now());
-  Ok(n)
-
 -- The scratch root made (directories, the stand-in, the play), and what the
 -- fixture needs before vatlas started: Xvfb, the daemon.
 prepared : &Atlas -> &str -> Mode -> Result () String
@@ -335,15 +323,26 @@ prepared p fixture mode = rust
   lab.vars = BTreeMap::from([("ROOT".to_string(), root_s.clone()), ("WORK".to_string(), at("work"))]);
   lab.last = Answer::default();
   if mode == Mode::Window && setup.vatlas {
-      let n = free_display()?;
+      // Xvfb picks a free display itself and says which on its stdout once
+      // it listens (`-displayfd`): scenarios side by side, and other runs on
+      // this machine, never race for one.
       let log = std::fs::File::create(root.join("xvfb.log")).map_err(|e| format!("xvfb's log: {e}"))?;
-      let child = std::process::Command::new("Xvfb")
-          .args([format!(":{n}"), "-screen".into(), "0".into(), "1600x1000x24".into(), "-nolisten".into(), "tcp".into()])
+      let mut child = std::process::Command::new("Xvfb")
+          .args(["-displayfd", "1", "-screen", "0", "1600x1000x24", "-nolisten", "tcp"])
           .stdin(std::process::Stdio::null())
-          .stdout(log.try_clone().map_err(|e| format!("xvfb's log: {e}"))?)
+          .stdout(std::process::Stdio::piped())
           .stderr(log)
           .spawn()
           .map_err(|e| format!("starting Xvfb: {e}"))?;
+      let mut said = String::new();
+      if let Some(out) = child.stdout.take() {
+          let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut said);
+      }
+      let Ok(n) = said.trim().parse::<u32>() else {
+          let _ = child.kill();
+          let _ = child.wait();
+          return Err(format!("Xvfb named no display ({said:?}): {}", std::fs::read_to_string(root.join("xvfb.log")).unwrap_or_default()));
+      };
       lab.xvfb = Some(child);
       lab.display = format!(":{n}");
   }
@@ -738,14 +737,23 @@ polled p ms ph = Effect::retry (move \-> now (p.clone ()) (ph.clone ())) ((Sched
 andthen : Effect () DriverError -> Effect () DriverError -> Effect () DriverError
 andthen first next = first.flat_map (move \_ -> next)
 
+-- A fixture's name and mode: `NAME+window` is NAME in the window mode
+-- whatever the run's mode (a scenario about the window itself: its frame
+-- clock, its size sync), else the run's.
+pub windowed : &Fixture -> (String, Mode)
+windowed f =
+  | f.name.ends_with "+window" = ((f.name.trim_end_matches "+window").to_string (), Mode::Window)
+  | _                          = (f.name.clone (), f.mode)
+
 -- The fixture brought up: the scratch root, Xvfb and the daemon; the
 -- session started and led to the play's state; vatlas started and answering.
 atlas_start : Atlas -> Fixture -> Effect () DriverError
 atlas_start p fixture =
-  a = andthen (now (p.clone ()) (Phase::Prepare fixture.name fixture.mode)) (polled (p.clone ()) READY_MS Phase::HelpersUp)
+  (name, mode) = windowed (&fixture)
+  a = andthen (now (p.clone ()) (Phase::Prepare name mode)) (polled (p.clone ()) READY_MS Phase::HelpersUp)
   b = andthen (now (p.clone ()) Phase::StartSession) (polled (p.clone ()) READY_MS Phase::SessionIdle)
   c = andthen (now (p.clone ()) Phase::Prompt) (polled (p.clone ()) READY_MS Phase::SessionSettled)
-  d = andthen (now (p.clone ()) (Phase::Launch fixture.mode)) (polled (p.clone ()) READY_MS Phase::VatlasUp)
+  d = andthen (now (p.clone ()) (Phase::Launch mode)) (polled (p.clone ()) READY_MS Phase::VatlasUp)
   andthen (andthen a b) (andthen c d)
 
 -- Asked to go and waited for; whatever is left is cleared either way.
@@ -817,6 +825,18 @@ test "fixtures: the demos, a daemon with a play, none; anything else is refused"
   assert! \-> (setup_of "vpilot:nope").is_err ()
   assert! \-> (setup_of "evening:idle").is_err ()
   assert! \-> (setup_of "morning").is_err ()
+
+test "a fixture named NAME+window runs NAME in the window, whatever the run's mode"
+  w = Fixture {
+    name = "evening+window".to_string (),
+    mode = Mode::Headless,
+  }
+  assert_eq! \-> windowed (&w) \-> ("evening".to_string (), Mode::Window)
+  h = Fixture {
+    name = "target".to_string (),
+    mode = Mode::Headless,
+  }
+  assert_eq! \-> windowed (&h) \-> ("target".to_string (), Mode::Headless)
 
 test "vatlas's arguments follow the fixture"
   ev = (setup_of "evening").unwrap ()

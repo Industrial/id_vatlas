@@ -47,6 +47,13 @@ A NODE is `{"id","tag","classes":[…],"text","box":[x,y,w,h],"visible"}` and,
 while something moves, `"anim"`. Boxes are in window coordinates (CSS pixels).
 `visible` is false for a node outside the window or the canvas.
 
+A DOM node that has a `style` or `data-anim` attribute also carries
+`"attrs":{"style":…,"data-anim":…}`, as written (present though empty: a
+drawer at rest has `"style":""`, a still canvas `"data-anim":""`). `#canvas`'s
+`attrs` hold `camera`: the camera on screen, its centre and its zoom in per
+cent, to a tenth (`"652.0 391.0 112.5%"`), which moves with a flight while
+`zoom-pct` shows the target at once.
+
 Keys: `Escape`, `Enter`, `Tab`, `Backspace`, `Delete`, `ArrowUp/Down/Left/Right`,
 `Home`, `End`, `Space`, or one character (`h`, `k`, `/`).
 Mods: `ctrl`, `shift`, `alt`, `meta`.
