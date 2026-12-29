@@ -24,7 +24,10 @@
 --                            dials it as another host (`--remote far=…
 --                            --mesh-dir ROOT/mesh/atlas`, both certificates
 --                            pinned in both, one cookie), nothing here
---   mesh-late                the same, the idle play, but the daemon is not
+--   mesh-graph[:PLAY]        the same daemon twice, a fleet of two: its
+--                            Graph service here (as graph[:PLAY]) and its
+--                            mesh as the host far
+--   mesh-late                the mesh fixture, the idle play, but the daemon is not
 --                            running until `daemon start`: vatlas first finds
 --                            the host unreachable
 --   none                     no vatlas running: only CLI acts
@@ -89,7 +92,7 @@ pub data Setup
 pub setup_of : &str -> Result Setup String
 setup_of name =
   (base, play) = (name.split_once ':').unwrap_or ((name, ""))
-  | !play.is_empty () && base != "vpilot" && base != "graph" && base != "graph-noblobs" && base != "mesh" = Err "fixture {name}: only vpilot, graph, graph-noblobs and mesh take a play"
+  | !play.is_empty () && base != "vpilot" && base != "graph" && base != "graph-noblobs" && base != "mesh" && base != "mesh-graph" = Err "fixture {name}: only vpilot, graph, graph-noblobs, mesh and mesh-graph take a play"
   | base == "default" || base == "evening" = Ok $ demo_setup "evening"
   | base == "fleet" || base == "target"    = Ok $ demo_setup base
   | base == "vpilot"                       = daemon_setup play false
@@ -97,6 +100,12 @@ setup_of name =
   -- blobs directory is a file, `prepared`): the graph names blobs not there.
   | base == "graph" || base == "graph-noblobs" = daemon_setup play true
   | base == "mesh"                         = (daemon_setup play false).map (\s -> Setup {
+    mesh = "dial".to_string (),
+    ...s
+  })
+  -- mesh-graph: the same daemon twice, a fleet of two: its graph here and
+  -- its mesh as the host far (an id is the first member's: here's).
+  | base == "mesh-graph"                   = (daemon_setup play true).map (\s -> Setup {
     mesh = "dial".to_string (),
     ...s
   })
@@ -111,7 +120,7 @@ setup_of name =
     vatlas = false,
     mesh = String::new (),
   }
-  | _                                      = Err "no fixture {name} (evening, fleet, target, vpilot[:PLAY], graph[:PLAY], graph-noblobs[:PLAY], mesh[:PLAY], mesh-late, none)"
+  | _                                      = Err "no fixture {name} (evening, fleet, target, vpilot[:PLAY], graph[:PLAY], graph-noblobs[:PLAY], mesh[:PLAY], mesh-graph[:PLAY], mesh-late, none)"
 
 demo_setup : &str -> Setup
 demo_setup d = Setup {
@@ -150,6 +159,7 @@ play_of name = rust
       "permission" => Some(play!("permission")),
       "cards" => Some(play!("cards")),
       "dialog" => Some(play!("dialog")),
+      "many" => Some(play!("many")),
       _ => None,
   }
 
@@ -289,15 +299,10 @@ vatlas_args s root graph mesh window =
   mut args = ["--test-driver".to_string (), "--size".to_string (), SIZE.to_string ()].to_vec ()
   | window = args.push ("--window".to_string ())
   args.extend (s.source.iter ().cloned ())
-  | !s.mesh.is_empty () =
-    args.extend ([
-      "--remote".to_string (),
-      "far={mesh}",
-      "--mesh-dir".to_string (),
-      "{root}mesh/atlas",
-    ].to_vec ())
-  | s.play.is_some () && s.graph =
-    args.extend ([
+  -- This host's source: the daemon's graph, or its socket (none for a
+  -- mesh fixture, where the daemon is only another host).
+  here =
+    | s.play.is_some () && s.graph = [
       "--graph".to_string (),
       "ws://{graph}/rpc/ws",
       "--graph-token".to_string (),
@@ -305,8 +310,19 @@ vatlas_args s root graph mesh window =
       -- The daemon's socket beside its graph: commands and partial text.
       "--vpilot".to_string (),
       "{root}run/api.sock",
-    ].to_vec ())
-  | s.play.is_some () = args.extend (["--vpilot".to_string (), "{root}run/api.sock"].to_vec ())
+    ].to_vec ()
+    | s.play.is_some () && s.mesh.is_empty () = ["--vpilot".to_string (), "{root}run/api.sock"].to_vec ()
+    | _ = Vec::new ()
+  far =
+    | s.mesh.is_empty () = Vec::new ()
+    | _ = [
+      "--remote".to_string (),
+      "far={mesh}",
+      "--mesh-dir".to_string (),
+      "{root}mesh/atlas",
+    ].to_vec ()
+  args.extend here
+  args.extend far
   args
 
 -- The scratch environment every program of a fixture runs in.
@@ -975,6 +991,10 @@ test "vatlas's arguments follow the fixture"
   assert! \-> (vatlas_args (&gr) "/r/" "127.0.0.1:9" "" false).ends_with (&["--vpilot".to_string (), "/r/run/api.sock".to_string ()])
   me = (setup_of "mesh").unwrap ()
   assert! \-> (vatlas_args (&me) "/r/" "127.0.0.1:9" "127.0.0.1:7" false).ends_with (&["--remote".to_string (), "far=127.0.0.1:7".to_string (), "--mesh-dir".to_string (), "/r/mesh/atlas".to_string ()])
+  mg = (setup_of "mesh-graph:cards").unwrap ()
+  mga = vatlas_args (&mg) "/r/" "127.0.0.1:9" "127.0.0.1:7" false
+  assert! \-> mga.contains (&"ws://127.0.0.1:9/rpc/ws".to_string ()) && mga.ends_with (&["--remote".to_string (), "far=127.0.0.1:7".to_string (), "--mesh-dir".to_string (), "/r/mesh/atlas".to_string ()])
+  assert! \-> !((vatlas_args (&me) "/r/" "127.0.0.1:9" "127.0.0.1:7" false).contains (&"--vpilot".to_string ()))
   assert! \-> (setup_of "mesh-late").map (\s -> (s.mesh, s.play)) == Ok (("late".to_string (), Some ("idle".to_string ())))
 
 test "the cards and dialog plays exist, and the dialog play settles in its dialog"

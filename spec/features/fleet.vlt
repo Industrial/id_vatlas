@@ -1,7 +1,207 @@
 -- Area: fleet. The fleet: several hosts as one, their links.
--- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+--
+-- The fleet demo (`--demo fleet`) is three scripted members merged: drakkar
+-- here, muninn over the mesh (playing its part of the live script) and
+-- mimir, never reached (its stand-in host, offline). The daemon fixtures
+-- (spec/driver.vlt) are a throwaway vpilot daemon:
+--   graph:PLAY       vatlas on its Graph service (the link `graph`);
+--   mesh:PLAY        vatlas dials its mesh as the host `far` (`mesh`), and
+--                    nothing else: one member;
+--   mesh-graph:PLAY  both: its graph here and its mesh as far, a fleet of
+--                    two that name the same ids (here's are kept);
+--   mesh-late        the mesh fixture with its daemon down until
+--                    `daemon start`: far is never reached at first.
+-- `daemon stop|kill|start` (an act `Cli ["daemon", WHAT]`) interrupts the
+-- daemon (SIGINT: it closes its connections), kills it (SIGKILL: a host
+-- that dies) or starts it again on the same sockets, ports and state. A
+-- host region's classes carry its link: `.region.host.online`,
+-- `.reconnecting`, `.offline`; the status bar names a host that is not
+-- online ("far reconnecting"). The mesh and the Graph service run on the
+-- wall clock (the test clock moves only the window), so what they do is
+-- waited for, within the Driver's patience (15 s).
 
-import id_vbdd::tree::{Feature, feature}
+import id_vbdd::tree::{Feature, Scenario, Step, advance, contains, count, feature, given_act, given_fixture, lacks, rule, run_cli, scenario, text}
+
+import crate::spec::steps::{act, clicks, has, lacks_node, presses, sees, settle, shows, vpilot_act}
+
+-- `daemon WHAT` on the fixture's daemon, exercising these model ids.
+daemon : &[&str] -> &str -> Step
+daemon ids what = act ids (run_cli (&["daemon", what]))
+
+-- The fleet demo: its hosts merged, its live script forwarded.
+
+-- Three members, one picture: each host a region, mimir's stand-in offline;
+-- muninn's part of the live script (the STIG check ends its turn at 5.5 s)
+-- comes through the fleet's log.
+demo_merged : Scenario
+demo_merged =
+  steps = [
+    given_fixture "fleet",
+    sees "#node:host:drakkar",
+    sees "#node:host:muninn",
+    has ".region.host.offline",
+    shows (contains "mimir offline"),
+    sees "#node:agent:s2",
+    has "#node:agent:stig",
+    shows (count ".card.agent.waiting" 1),
+    act (&["fleet.subscribe@fleet", "timer.demo-step@demo"]) (advance 6000),
+    shows (count ".card.agent.waiting" 2),
+  ].to_vec ()
+  scenario "merged" "the demo's three hosts are one picture, and a member's live step comes through" steps
+
+-- A rewind in the fleet: History's first event, every member's graph then.
+demo_rewind : Scenario
+demo_rewind =
+  steps = [
+    given_fixture "fleet",
+    sees "#node:host:muninn",
+    presses (&["key.history@=closed"]) "h",
+    settle 200,
+    sees "#ev-0-0",
+    clicks (&["history.scrub.start@history", "history.scrub.end@=earlier", "fleet.as-of@fleet"]) "#ev-0-0",
+    sees ".dot.past",
+    has "#node:host:drakkar",
+    has "#node:host:muninn",
+    clicks (&["history.live@rewound"]) "#history-live",
+    lacks_node ".dot.past",
+  ].to_vec ()
+  scenario "rewind" "rewound, the fleet is every member's graph as it was then" steps
+
+-- A fleet of two over one daemon: its graph here, its mesh as far.
+
+-- The cards play's turn, its card open: what is being written comes from
+-- the member that owns the session (here, the daemon's socket), and the
+-- long reply from the first member that has it (here's blobs: the mesh
+-- serves none). The same session named by both members is one card.
+two_members : Scenario
+two_members =
+  steps = [
+    given_fixture "mesh-graph:cards",
+    sees ".card.agent.waiting",
+    shows (count ".card.agent" 1),
+    clicks (&["canvas.click@live"]) ".card.agent",
+    clicks (&["canvas.open@selected"]) ".card.agent",
+    settle 400,
+    vpilot_act (&["fleet.subscribe@fleet", "fleet.partials@fleet"]) (&["send", "$S", "Show me the cards"]),
+    shows (contains "Writing up the cards"),
+    vpilot_act (&["fleet.blob@fleet"]) (&["keys", "$S", "go", "enter"]),
+    shows (contains "That is the end of the long reply."),
+    shows (count ".card.agent" 1),
+  ].to_vec ()
+  scenario "two-members" "one daemon as two members: one card, its partial text and long reply from the member that has them" steps
+
+-- The graph's link.
+
+-- The Graph service lost: the host goes reconnecting, then (two more
+-- tries, 2 s apart, refused) offline; the daemon back, the next try finds
+-- it (its new token read again) and the host is online.
+graph_link : Scenario
+graph_link =
+  steps = [
+    given_fixture "graph:idle",
+    sees ".region.host.online",
+    has ".card.agent.waiting",
+    daemon (&["link.reconnecting@graph", "timer.graph-retry@graph", "timer.graph-retry@reconnecting", "link.offline@graph"]) "kill",
+    has ".region.host.reconnecting",
+    has ".region.host.offline",
+    shows (contains "Not reachable"),
+    daemon (&["timer.graph-retry@offline", "link.online@graph"]) "start",
+    sees ".region.host.online",
+  ].to_vec ()
+  scenario "lost-and-back" "the Graph service gone: reconnecting, offline; back: online" steps
+
+-- The mesh's link.
+
+-- Reached over the mesh: dialled, hello, the graph read, the watch
+-- followed; a session started there shows here.
+mesh_reached : Scenario
+mesh_reached =
+  steps = [
+    given_fixture "mesh:idle",
+    sees ".region.host.online",
+    shows (count ".card.agent" 1),
+    vpilot_act (&["timer.mesh-dial@mesh", "mesh.hello@online", "mesh.query", "link.online@mesh", "mesh.watch"]) (&["start", "$WORK", "--backend", "host"]),
+    shows (count ".card.agent" 2),
+  ].to_vec ()
+  scenario "reached" "another host's daemon over the mesh: its sessions, and the ones it starts" steps
+
+-- The daemon stops (it closes its connections): the watch ends, far is
+-- reconnecting, faint; started again, the next dial finds it.
+mesh_stopped : Scenario
+mesh_stopped =
+  steps = [
+    given_fixture "mesh:idle",
+    sees ".region.host.online",
+    daemon (&["mesh.watch.ended@reconnecting", "timer.mesh-pump@mesh", "link.reconnecting@mesh", "timer.mesh-retry@reconnecting"]) "stop",
+    has ".region.host.reconnecting",
+    shows (contains "far reconnecting"),
+    daemon (&["timer.mesh-retry@mesh", "link.online@mesh"]) "start",
+    sees ".region.host.online",
+    shows (lacks "far reconnecting"),
+  ].to_vec ()
+  scenario "stopped" "the remote daemon stopped: reconnecting; started again: online" steps
+
+-- The daemon killed (a host that dies, nothing closed): the heartbeat's
+-- hello goes unanswered (5 s, then 5 s more), and far is reconnecting.
+mesh_died : Scenario
+mesh_died =
+  steps = [
+    given_fixture "mesh:idle",
+    sees ".region.host.online",
+    daemon (&["timer.mesh-heartbeat@mesh", "mesh.hello@offline", "timer.mesh-timeout@mesh", "link.reconnecting@mesh"]) "kill",
+    has ".region.host.reconnecting",
+    shows (contains "Lost the connection"),
+  ].to_vec ()
+  scenario "died" "the remote host dies: its hello unanswered, reconnecting" steps
+
+-- Never reached: far is a stand-in host, offline, saying why and that it
+-- tries again; the daemon started, the next dial reaches it, the stand-in
+-- goes and the host it is shows, online.
+mesh_late : Scenario
+mesh_late =
+  steps = [
+    given_fixture "mesh-late",
+    has ".region.host.offline",
+    has "#node:atlas:host/far",
+    clicks (&["canvas.click@live", "link.offline@mesh", "timer.mesh-dial@mesh"]) "#node:atlas:host/far",
+    shows (contains "Trying again every"),
+    shows (contains "far offline"),
+    daemon (&["timer.mesh-retry@offline", "mesh.hello@online", "mesh.query", "link.online@mesh"]) "start",
+    sees ".region.host.online",
+    lacks_node "#node:atlas:host/far",
+  ].to_vec ()
+  scenario "late" "a host never reached is offline until its daemon is up" steps
+
+-- A host with many files (issue #58, change 0005): 24 file chips. Fit
+-- must still read: the region wraps its chips (or folds them under their
+-- session), so the host is not one tall column and fit is not 24 %.
+
+many_files : Vec Step
+many_files = [
+  given_fixture "graph:many",
+  sees ".region.host.online",
+  given_act (run_cli (&["vpilot", "send", "$S", "Read them all"])),
+  has ".card.agent.waiting",
+  shows (count ".chip.file" 24),
+].to_vec ()
+
+wide_fit : Scenario
+wide_fit =
+  steps = [many_files (), [
+    presses (&["key.fit"]) "f",
+    settle 400,
+    sees ".card.agent",
+    shows (text "#zoom-pct" "100%"),
+  ].to_vec ()].concat ()
+  scenario "fit" "fit with two dozen file chips keeps the session readable" steps
 
 pub area : Feature
-area = feature "fleet" "The fleet: several hosts as one, their links" (Vec::new ())
+area =
+  rules = [
+    rule "demo" "The fleet demo is its members' graphs as one" ([demo_merged (), demo_rewind ()].to_vec ()),
+    rule "members" "Members of the fleet answer for what they own" ([two_members ()].to_vec ()),
+    rule "graph" "The Graph service's link shows on its host" ([graph_link ()].to_vec ()),
+    rule "mesh" "Another host's link over the mesh shows on its region" ([mesh_reached (), mesh_stopped (), mesh_died (), mesh_late ()].to_vec ()),
+    rule "layout" "A host with many things still fits readably (#58)" ([wide_fit ()].to_vec ()),
+  ].to_vec ()
+  feature "fleet" "The fleet: several hosts as one, their links" rules

@@ -1,0 +1,10 @@
+-- Issue #58: a host with many branches and files lays out as one tall
+-- column (its sessions at the top, then its chips one per row), and fit
+-- zooms out until nothing reads (24 % on drakkar). The region should wrap
+-- its chips into a grid, or fold them under the session that made them,
+-- so that fit keeps the sessions readable.
+
+import id_vbdd::change::{Change, adds, proposed}
+
+pub change : Change
+change = adds (proposed "0005-host-many-chips" "A host with many chips still fits readably" "A host region stacks its branch and file chips one per row, so a host with dozens of them is one tall column and fit zooms to 24 %, where nothing can be read (issue #58).") (&["fleet/layout/fit"])
