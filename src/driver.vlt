@@ -61,6 +61,33 @@ pub data Probe
   pub visible bool
   -- What animates on it, and how far (`camera:0.5`); empty when nothing does.
   pub anim    String
+  -- More of its attributes, by name: a DOM element's `style` and `data-anim`
+  -- as written (present though empty), and on `#canvas` the camera on
+  -- screen (`camera_line`).
+  pub attrs   (Vec (String, String))
+
+-- The camera on screen, as the dump shows it on `#canvas` (`camera`): its
+-- centre and its zoom in per cent, to a tenth: `-20.0 -18.0 112.5%`.
+pub camera_line : &Camera -> String
+camera_line c = "{tenth c.x} {tenth c.y} {tenth (c.zoom * 100.0)}%"
+
+tenth : f64 -> String
+tenth v =
+  n = (v * 10.0).round () as i64
+  sign =
+    | n < 0 = "-"
+    | _     = ""
+  "{sign}{n.abs () / 10}.{n.abs () % 10}"
+
+test "the camera on screen as a line: centre and zoom, to a tenth"
+  c = Camera {
+    x = -20.04,
+    y = -0.01,
+    zoom = 1.12459,
+    width = 10.0,
+    height = 10.0,
+  }
+  assert_eq! \-> camera_line (&c) \-> "-20.0 0.0 112.5%"
 
 -- A command.
 @derive Debug Clone PartialEq
@@ -156,6 +183,7 @@ text_probe ms cam left top =
     area = (left, top, cam.width, cam.height),
     visible = true,
     anim = String::new (),
+    attrs = Vec::new (),
   }
 
 mark_text : &Mark -> Option String
@@ -188,6 +216,7 @@ body_probe a g cam id b left top =
     area = (at.0 + left, at.1 + top, w, h),
     visible = overlaps (at.0, at.1, w, h) cam.width cam.height,
     anim = String::new (),
+    attrs = Vec::new (),
   }
 
 role_name : &Role -> String
@@ -208,6 +237,7 @@ hot_probe m cam left top =
     area = (*x + left, *y + top, *w, *h),
     visible = overlaps (*x, *y, *w, *h) cam.width cam.height,
     anim = String::new (),
+    attrs = Vec::new (),
   }
   | _ = None
 
@@ -332,6 +362,9 @@ dump_json ps now = rust
           });
           if !p.anim.is_empty() {
               o["anim"] = serde_json::Value::String(p.anim.clone());
+          }
+          if !p.attrs.is_empty() {
+              o["attrs"] = serde_json::Value::Object(p.attrs.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect());
           }
           o
       })
@@ -487,6 +520,7 @@ rust
               area,
               visible,
               anim: e.attrs.iter().find(|a| &*a.name.local == "data-anim").map(|a| a.value.to_string()).unwrap_or_default(),
+              attrs: e.attrs.iter().filter(|a| matches!(&*a.name.local, "style" | "data-anim")).map(|a| (a.name.local.to_string(), a.value.to_string())).collect(),
           });
       }
       out
@@ -497,6 +531,10 @@ rust
       let mut out = dom_probes(doc);
       let atlas = ctx.wiring.shared.lock().ok().and_then(|s| s.atlas.clone());
       if let Some(a) = atlas {
+          let cam = camera_line(&crate::state::camera_now(&a));
+          if let Some(c) = out.iter_mut().find(|p| p.id == "canvas") {
+              c.attrs.push(("camera".to_string(), cam));
+          }
           out.extend(canvas_probes(&a, crate::ui::canvas_left(), crate::ui::canvas_top()));
       }
       out
@@ -834,6 +872,7 @@ probe_of id tag cs vis = Probe {
   area = (0.0, 0.0, 10.0, 10.0),
   visible = vis,
   anim = String::new (),
+  attrs = Vec::new (),
 }
 
 test "selectors: an id, classes, a tag; the first visible match wins"
