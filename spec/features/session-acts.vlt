@@ -40,7 +40,7 @@ request_popover = [
   given_fixture "evening",
   given_act (click "#search"),
   given_act (type_text "git push"),
-  given_act (inject "{\"key\":{\"key\":\"Enter\",\"mods\":[]}}"),
+  given_act (inject "{{\"key\":{{\"key\":\"Enter\",\"mods\":[]}}}}"),
   settle 400,
   has "#crumb-perm:s2/2",
   sees "#popover",
