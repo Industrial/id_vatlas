@@ -320,7 +320,7 @@ pub commands : Vec (&'static str)
 commands = ["/compact", "/clear", "/context", "/cost", "/model", "/review", "/init", "/memory", "/agents"].to_vec ()
 
 -- What the composer suggests for its text: a `/` command it starts, or for a
--- last word `@…` the graph's files whose path holds it. Each is (label, the
+-- last word `@…` the graph's files whose path (else label) holds it. Each is (label, the
 -- text it completes to).
 pub suggestions : &Graph -> &str -> Vec (String, String)
 suggestions g text =
@@ -330,7 +330,7 @@ suggestions g text =
     ((commands ().into_iter ().filter (\c -> c.starts_with text && *c != text)).map (\c -> (c.to_string (), "{c} "))).collect ()
   | last.starts_with "@" =
     want = (last.strip_prefix "@").unwrap_or ""
-    paths = ((g.nodes.values ().filter (\n -> kind_name (&n.kind) == "File")).filter_map (\n -> node_prop n "path")).collect () : BTreeSet String
+    paths = ((g.nodes.values ().filter (\n -> kind_name (&n.kind) == "File")).map (\n -> (node_prop n "path").unwrap_or (n.label.clone ()))).collect () : BTreeSet String
     ((((paths.into_iter ()).filter (\p -> p.contains want)).take 6).map (\p -> (p.clone (), "{head}@{p} "))).collect ()
   | _ = Vec::new ()
 
@@ -381,6 +381,10 @@ test "the composer suggests commands after / and files after @, and mentions wha
   assert_eq! \-> suggestions (&g) "look at @calc" \-> [("src/calc.py".to_string (), ("look at @src/calc.py ".to_string ()))].to_vec ()
   assert! \-> (suggestions (&g) "hello").is_empty ()
   assert_eq! \-> mentioned "see" (&f) \-> "see @src/calc.py "
+  -- A file with no path property is mentioned by its label (the demo's files).
+  l = node "src/lib.rs" (Kind::Other ("File".to_string ())) (Vec::new ())
+  g.nodes.insert ("f2".to_string ()) l
+  assert_eq! \-> suggestions (&g) "@lib" \-> [("src/lib.rs".to_string (), ("@src/lib.rs ".to_string ()))].to_vec ()
 
 test "thoughts unfold and fold, threads scroll but not past the latest line, partials clear"
   c0 = Chat::default ()

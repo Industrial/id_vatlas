@@ -1,0 +1,11 @@
+-- The composer's `@` suggestions (src/chat.vlt, suggestions) listed only
+-- File nodes with a `path` property. The demo's files have none (their path
+-- is their label, as the graph's are when it has no path literal), so `@…`
+-- never suggested anything there, while a dropped file was mentioned by its
+-- label. Suggestions now take a file's path, else its label, as `mentioned`
+-- does.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0005-mention-by-label" "@ suggests a file by its label when it has no path" "The composer's @ suggestions needed a path property, which the demo's files do not have, so they never suggested a file; a dropped file was mentioned by its label all along.") (&["composer/suggest/mention"])

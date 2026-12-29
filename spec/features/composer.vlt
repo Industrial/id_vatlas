@@ -1,7 +1,231 @@
 -- Area: composer. An open card's composer: typing, sending, suggestions, mentions.
 -- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+--
+-- Mostly on the evening demo, whose live script does not play under the
+-- driver: s1 runs, .dotfiles waits for a prompt (its card is `idle`, off
+-- screen: the palette opens it), s2 waits on a permission. The composer is a
+-- DOM text box laid over the box the canvas paints (`#hot:compose:…`); its
+-- draft is the input's text in the dump. One scenario sends to a throwaway
+-- vpilot whose stand-in claude idles at its input box and ends at /exit.
 
-import id_vbdd::tree::{Feature, feature}
+import id_vbdd::tree::{Feature, Scenario, Step, click, contains, drag, feature, given_act, given_fixture, key, rule, scenario, text, type_text, wheel}
+
+import crate::spec::steps::{act, clicks, has, lacks_node, presses, sees, settle, shows, vpilot_says}
+
+-- Getting there, exercising nothing: a click, typing, a key.
+tap : &str -> Step
+tap sel = given_act (click sel)
+
+typing : &str -> Step
+typing t = given_act (type_text t)
+
+pressing : &str -> Step
+pressing k = given_act (key k)
+
+-- s1 (running) opened in place, its composer showing.
+opened_s1 : Vec Step
+opened_s1 = [
+  given_fixture "evening",
+  sees "#node:agent:s1",
+  tap "#node:agent:s1",
+  tap "#node:agent:s1",
+  settle 400,
+  sees "#composer-agent:s1",
+].to_vec ()
+
+-- The steps of `opened_s1`, then these.
+on_s1 : Vec Step -> Vec Step
+on_s1 more =
+  mut all = opened_s1 ()
+  all.extend more
+  all
+
+-- .dotfiles (waiting for a prompt, off screen) found with the palette: Enter
+-- flies there and selects it (a session itself is not opened by a jump, only
+-- the session a hit lies in), a click opens it.
+on_dotfiles : Vec Step -> Vec Step
+on_dotfiles more =
+  mut all = [
+    given_fixture "evening",
+    has ".card.agent.idle",
+    tap "#search",
+    typing ".dotfiles",
+    sees "#hit-agent:dotfiles",
+    pressing "Enter",
+    settle 400,
+    tap "#node:agent:dotfiles",
+    settle 400,
+    sees "#composer-agent:dotfiles",
+  ].to_vec ()
+  all.extend more
+  all
+
+-- A click on the painted box lands in the text box laid over it; what is
+-- typed is the session's draft, with a caret after it.
+typed : Scenario
+typed = scenario "draft" "the composer's box takes the click, typing writes the session's draft" (on_s1 ([
+  lacks_node "#caret-agent:s1",
+  clicks (&["composer.box@open"]) "#hot:compose:agent:s1",
+  act (&["composer.type@open", "composer.key@open"]) (type_text "go on"),
+  shows (text "#composer-agent:s1" "go on"),
+  sees "#caret-agent:s1",
+].to_vec ()))
+
+-- Shortcuts are off in the composer: H and Backspace edit the draft, they
+-- neither open History nor go back.
+keys_typed : Scenario
+keys_typed = scenario "no-shortcuts" "in the composer, H is a letter and Backspace deletes it" (on_s1 ([
+  clicks (&["composer.box@open"]) "#composer-agent:s1",
+  presses (&["composer.key@open", "composer.type@open"]) "h",
+  shows (text "#composer-agent:s1" "h"),
+  lacks_node "#drawer-history",
+  presses (&["composer.key@open"]) "Backspace",
+  shows (text "#composer-agent:s1" ""),
+  sees "#node:agent:s1",
+  has "#crumb-agent:s1",
+].to_vec ()))
+
+-- Enter sends the draft to a running session (queued behind its turn): the
+-- draft empties, the card keeps running.
+send_running : Scenario
+send_running = scenario "enter-running" "Enter queues the draft for a running session; the composer empties" (on_s1 ([
+  tap "#composer-agent:s1",
+  typing "and the docs",
+  presses (&["composer.send@running"]) "Enter",
+  shows (text "#composer-agent:s1" ""),
+  shows (text "#status-hint" "Space+drag pans · scroll zooms · double-click opens in place · ⌫ goes back"),
+  has ".card.agent.running.open",
+].to_vec ()))
+
+-- The send button does the same.
+button_running : Scenario
+button_running = scenario "button-running" "the send button queues the draft for a running session" (on_s1 ([
+  tap "#composer-agent:s1",
+  typing "and the docs",
+  clicks (&["composer.send-button@running"]) "#hot:send:agent:s1",
+  shows (text "#composer-agent:s1" ""),
+  has ".card.agent.running.open",
+].to_vec ()))
+
+-- A blank prompt is refused before it reaches the session: the status says
+-- so and the draft stays.
+send_failed : Scenario
+send_failed = scenario "enter-failed" "a send that fails keeps the draft and says why" (on_s1 ([
+  tap "#composer-agent:s1",
+  typing "  ",
+  presses (&["composer.send@=failed"]) "Enter",
+  has ".hints.err",
+  shows (text "#status-hint" "Send prompt on s1 · transcript facts refused: an empty prompt"),
+  shows (text "#composer-agent:s1" "  "),
+].to_vec ()))
+
+-- A session waiting for a prompt: the send button starts its turn.
+button_waiting : Scenario
+button_waiting = scenario "button-waiting" "the send button starts a turn in a session waiting for a prompt" (on_dotfiles ([
+  tap "#composer-agent:dotfiles",
+  typing "drakkar first",
+  clicks (&["composer.send-button@waiting-prompt"]) "#hot:send:agent:dotfiles",
+  shows (text "#composer-agent:dotfiles" ""),
+  lacks_node ".card.agent.idle",
+].to_vec ()))
+
+-- A real vpilot session at its input box: Enter types the prompt into its
+-- claude (the stand-in ends at /exit), and the session stops.
+send_waiting_vpilot : Scenario
+send_waiting_vpilot =
+  steps = [
+    given_fixture "vpilot:idle",
+    sees "#node:agent:$S",
+    tap "#node:agent:$S",
+    tap "#node:agent:$S",
+    settle 400,
+    sees "#composer-agent:$S",
+    tap "#composer-agent:$S",
+    typing "/exit",
+    presses (&["composer.send@waiting-prompt"]) "Enter",
+    shows (text "#composer-agent:$S" ""),
+    vpilot_says (&["ls"]) (contains "\tstopped\t"),
+  ].to_vec ()
+  scenario "enter-vpilot" "Enter sends the draft to a vpilot session waiting for a prompt" steps
+
+-- `/` suggests the commands it starts; a click completes the draft.
+slash : Scenario
+slash = scenario "slash" "a / suggestion completes the command" (on_s1 ([
+  tap "#composer-agent:s1",
+  typing "/co",
+  shows (text "#suggest-agent:s1-0" "/compact"),
+  clicks (&["composer.suggestion@=slash"]) "#suggest-agent:s1-0",
+  shows (text "#composer-agent:s1" "/compact "),
+  lacks_node "#suggest-agent:s1",
+].to_vec ()))
+
+-- `@` suggests the graph's files whose path holds what follows it.
+mention : Scenario
+mention = scenario "mention" "an @ suggestion completes a file's path" (on_s1 ([
+  tap "#composer-agent:s1",
+  typing "see @cred",
+  shows (text "#suggest-agent:s1-0" "src/credential.vlt"),
+  clicks (&["composer.suggestion@=mention"]) "#suggest-agent:s1-0",
+  shows (text "#composer-agent:s1" "see @src/credential.vlt "),
+].to_vec ()))
+
+-- A chip dragged onto the composer's text box is mentioned in the draft.
+dropped : Scenario
+dropped = scenario "chip" "a chip dropped on the text box is mentioned" (on_s1 ([
+  tap "#composer-agent:s1",
+  typing "rebase on",
+  sees "#node:branch:agent/s2-gw-expiry",
+  act (&["composer.drop@chip"]) (drag "#node:branch:agent/s2-gw-expiry" "#composer-agent:s1"),
+  shows (text "#composer-agent:s1" "rebase on @agent/s2-gw-expiry "),
+].to_vec ()))
+
+-- Rewound, the text box is gone but the composer is still painted: a chip
+-- dropped there goes through the canvas, and the draft has it once live.
+dropped_rewound : Scenario
+dropped_rewound = scenario "chip-rewound" "rewound, a chip dropped on the painted composer is mentioned" (on_s1 ([
+  tap "#history-toggle",
+  settle 300,
+  tap "#ev-0-4",
+  sees ".host.past",
+  tap "#history-close",
+  settle 300,
+  lacks_node "#composer-agent:s1",
+  sees "#hot:compose:agent:s1",
+  act (&["canvas.drop@chip", "canvas.drop@open"]) (drag "#node:branch:agent/s2-gw-expiry" "#hot:compose:agent:s1"),
+  tap "#history-toggle",
+  settle 300,
+  tap "#history-live",
+  tap "#history-close",
+  settle 300,
+  shows (text "#composer-agent:s1" "@agent/s2-gw-expiry "),
+].to_vec ()))
+
+-- A turn's actions show under the pointer; moving onto the composer hides
+-- them (the driver moves the pointer with a wheel of no notches).
+unhovered : Scenario
+unhovered =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    tap "#node:agent:s2",
+    tap "#node:agent:s2",
+    settle 400,
+    sees "#hot:hover:turn:s2/1",
+    given_act (wheel "#hot:hover:turn:s2/1" 0 false),
+    sees "#hot:retry:turn:s2/1",
+    act (&["composer.unhover@hovered"]) (wheel "#composer-agent:s2" 0 false),
+    lacks_node "#hot:retry:turn:s2/1",
+    lacks_node "#hot:edit:turn:s2/1",
+  ].to_vec ()
+  scenario "unhover" "the pointer on the composer hides a turn's actions" steps
 
 pub area : Feature
-area = feature "composer" "An open card's composer: typing, sending, suggestions, mentions" (Vec::new ())
+area =
+  rules = [
+    rule "type" "The composer takes the keys: its session's draft, no shortcuts" ([typed (), keys_typed ()].to_vec ()),
+    rule "send" "Enter or the send button sends the draft; a failed send keeps it" ([send_running (), button_running (), send_failed (), button_waiting (), send_waiting_vpilot ()].to_vec ()),
+    rule "suggest" "/ and @ suggest; a click completes" ([slash (), mention ()].to_vec ()),
+    rule "mention" "A chip dropped on the composer is mentioned" ([dropped (), dropped_rewound ()].to_vec ()),
+    rule "hover" "The composer is off every turn's hover band" ([unhovered ()].to_vec ()),
+  ].to_vec ()
+  feature "composer" "An open card's composer: typing, sending, suggestions, mentions" rules
