@@ -122,7 +122,7 @@ Lens slugs: `all`, `waiting`, `running`, `today`, `repo`, `ticket`, `fleet`,
 
 | Id | Tag | What |
 |----|-----|------|
-| `node:{graph id}` | `node` | a laid-out thing: host region, slot, session card, artifact chip, a turn or tool call in an open card. Classes: its role (`region`, `container`, `card`, `chip`, `content`), its kind (`agent`, `host`, `slot`, `file` …), its state (`waiting`, `running`, `idle`, `stopped` …), `selected`, `open`. Text: its label |
+| `node:{graph id}` | `node` | a laid-out thing: host region, slot, session card, artifact chip, a turn or tool call in an open card. Classes: its role (`region`, `container`, `card`, `chip`, `content`), its kind (`agent`, `host`, `slot`, `file` …), its state (`waiting`, `running`, `idle`, `stopped` …), `selected`, `open`. Text: its label. A node with a state also has `"attrs":{"data-state":STATE}` (`attr "#node:agent:s2" "data-state" "stopped"`: a selector cannot join an id and a class) |
 | `hot:{action}` | `hot` | a clickable part of the canvas. Class: its verb (the part before `:`) |
 | `canvas-text` | `text` | every line of text the canvas draws on screen, one a line (a card's title and latest line, a chat's prompts, replies, rows, folds): what `contains` reads |
 

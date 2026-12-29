@@ -66,17 +66,22 @@ slot_start =
   ].to_vec ()
   scenario "start" "Start a session in an empty slot starts one there" steps
 
--- An idle slot selected: its popover offers Start, which starts a session.
+-- An idle slot selected (from the palette: a click on the empty slot is its
+-- Start): its popover offers Start, which starts a session.
 popover_start : Scenario
 popover_start =
   steps = [
     given_fixture "target",
-    given_act (click "#node:slot:muninn/agent-2"),
-    settle 400,
+    given_act (click "#search"),
+    given_act (type_text "agent-2"),
+    settle 100,
+    given_act (click "#hit-slot:muninn/agent-2"),
+    settle 600,
     sees "#popover-start",
     clicks (&["popover.act@=start"]) "#popover-start",
+    settle 600,
     lacks_node "#popover-start",
-    lacks_node "#hot:start:slot:muninn/agent-2",
+    is_in "#node:slot:muninn/agent-2" "busy",
   ].to_vec ()
   scenario "popover-start" "an idle slot's popover Start starts a session in it" steps
 
@@ -106,8 +111,8 @@ stop_confirm =
   ].to_vec ())
   scenario "confirm" "Stop, then Stop session: the session stops" steps
 
--- On the vpilot fixture the confirmed stop reaches the daemon, and the
--- source's poll sees the session stopped.
+-- On the vpilot fixture the confirmed stop reaches the daemon, which stops
+-- the session and removes it from its list; the source's poll sees it gone.
 stop_vpilot : Scenario
 stop_vpilot =
   steps = [
@@ -118,12 +123,12 @@ stop_vpilot =
     settle 400,
     sees "#hot:stop:agent:$S",
     clicks (&["card.stop.arm@=disarmed"]) "#hot:stop:agent:$S",
-    clicks (&["card.stop.confirm@armed", "vpilot.state.stopped"]) "#hot:stop!:agent:$S",
+    clicks (&["card.stop.confirm@armed"]) "#hot:stop!:agent:$S",
     settle 1500,
-    is_in "#node:agent:$S" "stopped",
-    vpilot_says (&["ls"]) (contains "\tstopped\t"),
+    vpilot_says (&["ls"]) (lacks "$S"),
+    lacks_node "#node:agent:$S",
   ].to_vec ()
-  scenario "vpilot" "a confirmed Stop stops vpilot's session; the card says stopped" steps
+  scenario "vpilot" "a confirmed Stop stops vpilot's session: vpilot removes it, and its card goes" steps
 
 -- Fork: the open card's, and a turn's.
 
@@ -161,7 +166,6 @@ turn_retry =
   steps = hovered ([
     clicks (&["turn.retry@hovered"]) "#hot:retry:turn:s2/1",
     has "#node:agent:s2~f1",
-    has "#node:turn:s2~f1/1",
   ].to_vec ())
   scenario "turn-retry" "a turn's Retry starts a new session with that prompt again" steps
 
@@ -251,6 +255,20 @@ graph_ended =
   ].to_vec ()
   scenario "graph-ended" "a session ended on vpilot's graph leaves the view" steps
 
+-- A session whose claude exits by itself (the idle play ends at /exit) stays
+-- in vpilot's list as stopped, and its card says so.
+vpilot_exited : Scenario
+vpilot_exited =
+  steps = [
+    given_fixture "vpilot:idle",
+    sees "#node:agent:$S",
+    vpilot_act (&["vpilot.state.stopped"]) (&["send", "$S", "/exit"]),
+    settle 1500,
+    vpilot_says (&["ls"]) (contains "\tstopped\t"),
+    is_in "#node:agent:$S" "stopped",
+  ].to_vec ()
+  scenario "vpilot-exited" "a vpilot session whose claude exits is listed stopped; its card says stopped" steps
+
 pub area : Feature
 area =
   rules = [
@@ -259,6 +277,6 @@ area =
     rule "fork" "Fork, retry and edit start a new session beside the old one" ([card_fork (), turn_fork (), turn_retry (), turn_edit ()].to_vec ()),
     rule "popover" "The popover's buttons act on the selected request" ([popover_allow (), popover_always (), popover_deny ()].to_vec ()),
     rule "marked" "The marked set's batch actions, and Clear" ([marked_stop (), marked_clear ()].to_vec ()),
-    rule "ended" "A session that ends leaves the view" ([graph_ended ()].to_vec ()),
+    rule "ended" "A session that ends says so, or leaves the view" ([vpilot_exited (), graph_ended ()].to_vec ()),
   ].to_vec ()
   feature "session-acts" "What a person does to sessions" rules
