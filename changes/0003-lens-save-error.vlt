@@ -6,7 +6,7 @@
 -- show(…) rule" and the like, do show.) The reason should show in the
 -- status bar, as an error.
 
-import id_vbdd::change::{Change, adds, proposed}
+import id_vbdd::change::{Change, adds, implemented}
 
 pub change : Change
-change = adds (proposed "0003-lens-save-error" "A lens with no name says why it was not saved" "Its reason goes into the status, which the status bar shows only for errors, and the reason does not read as one: saving the lens silently does nothing.") (&["lenses/saved/button-invalid"])
+change = adds (implemented "0003-lens-save-error" "A lens with no name says why it was not saved" "Its reason goes into the status, which the status bar shows only for errors, and the reason does not read as one: saving the lens silently does nothing.") (&["lenses/saved/button-invalid"])

@@ -203,7 +203,7 @@ save_button_invalid =
     sees "#drawer-draft",
     lacks_node "#drawer-lens-saved-0",
     shows (text "#crumbs" "Everything"),
-    shows (contains "write it as: Name = show(X)"),
+    shows (contains "no name: write it as: Name = show(X)"),
   ].to_vec ()
   scenario "button-invalid" "a lens with no name is not saved; the status bar says how to write one" steps
 

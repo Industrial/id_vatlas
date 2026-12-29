@@ -317,7 +317,7 @@ saved_draft a =
       name = name.trim ().to_string (),
       query = q.to_string (),
     })
-  | _ = Err "write it as: Name = show(X) :- …".to_string ()
+  | _ = Err "no name: write it as: Name = show(X) :- …".to_string ()
 
 -- The saved lenses loaded (or one more saved), and the lens list's entries
 -- for them.
@@ -536,6 +536,10 @@ test "a lens drafted as Name = rules is saved and chosen"
   assert! \-> !b.layout.bodies.contains_key ("agent:s1")
   assert_eq! \-> lens_called (&b) "Files" \-> Some (Lens::Custom 0)
   assert! \-> (saved_draft (&with_draft (demo ()) ("nope".to_string ()))).is_err ()
+
+test "a lens with no name says why, as an error the status bar shows"
+  r = saved_draft (&with_draft (demo ()) ("= show(X) :- kind(X, \"Agent\").".to_string ()))
+  assert! \-> r.is_err_and (\e -> e.starts_with "no name")
 
 test "the needs-you pill flies to the oldest request and opens its session, whatever the lens"
   a = demo ()
