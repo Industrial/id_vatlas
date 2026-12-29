@@ -1040,6 +1040,9 @@ app = rust
   let lenses_open = a.drawer == Some(Drawer::Lenses);
   let history_open = a.drawer == Some(Drawer::History);
   let hosts = crate::nav::status_hosts(&a);
+  // Which error it is, counted in History's log: `data-error` (the driver
+  // tells the same text said twice apart).
+  let errors_n = errlog.read().len();
   let showing_err = err.read().clone().map(|e| e.1).or_else(|| if !wiring.live && is_error(&a.status) { Some(a.status.clone()) } else { None });
   let errs = errlog.read().clone();
   let (mute_c, faint_c, accent_c, amber_c, fg_c) = (mute(), faint(), accent(), amber(), fg());
@@ -1199,7 +1202,7 @@ app = rust
               }
               span { class: "spacer" }
               if let Some(e) = showing_err {
-                  span { class: "hints err", id: "status-hint", "{e}" }
+                  span { class: "hints err", id: "status-hint", "data-error": "{errors_n}", "{e}" }
               } else {
                   span { class: "hints", id: "status-hint", "Space+drag pans · scroll zooms · double-click opens in place · ⌫ goes back" }
               }

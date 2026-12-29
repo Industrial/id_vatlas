@@ -552,7 +552,7 @@ rust
               area,
               visible,
               anim: e.attrs.iter().find(|a| &*a.name.local == "data-anim").map(|a| a.value.to_string()).unwrap_or_default(),
-              attrs: e.attrs.iter().filter(|a| matches!(&*a.name.local, "style" | "data-anim")).map(|a| (a.name.local.to_string(), a.value.to_string())).collect(),
+              attrs: e.attrs.iter().filter(|a| matches!(&*a.name.local, "style" | "data-anim" | "data-error")).map(|a| (a.name.local.to_string(), a.value.to_string())).collect(),
           });
       }
       out

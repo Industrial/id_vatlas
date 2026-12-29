@@ -307,9 +307,13 @@ error_same =
     sees "#hot:send:agent:s2",
     given_act (id_vbdd::tree::click "#hot:send:agent:s2"),
     shows (text "#status-hint" err),
+    shows (attr "#status-hint" "data-error" "1"),
     has ".hints.err",
     settle 1000,
     act (&["timer.error@=same-error"]) (id_vbdd::tree::click "#hot:send:agent:s2"),
+    -- The second refusal in (it comes back from the runtime, its text the
+    -- first's) before the clock moves on.
+    shows (attr "#status-hint" "data-error" "2"),
     shows (text "#status-hint" err),
     -- The first error's 6 s are over; the second's are not.
     settle 5008,

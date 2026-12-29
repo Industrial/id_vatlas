@@ -50,8 +50,8 @@ A NODE is `{"id","tag","classes":[…],"text","box":[x,y,w,h],"visible"}` and,
 while something moves, `"anim"`. Boxes are in window coordinates (CSS pixels).
 `visible` is false for a node outside the window or the canvas.
 
-A DOM node that has a `style` or `data-anim` attribute also carries
-`"attrs":{"style":…,"data-anim":…}`, as written (present though empty: a
+A DOM node that has a `style`, `data-anim` or `data-error` attribute also
+carries `"attrs":{"style":…,"data-anim":…}`, as written (present though empty: a
 drawer at rest has `"style":""`, a still canvas `"data-anim":""`). `#canvas`'s
 `attrs` hold `camera`: the camera on screen, its centre and its zoom in per
 cent, to a tenth (`"652.0 391.0 112.5%"`), which moves with a flight while
@@ -93,7 +93,7 @@ canvas its own, each drawer its slide.
 | `rail`, `rail-lenses`, `rail-saved` | the left rail, its lens button, saved lenses |
 | `rail-lens-{slug}` | a lens on the rail (slugs below) |
 | `canvas-box`, `canvas` | the canvas's box and the canvas itself |
-| `status`, `status-live`, `status-hint` | the status bar, the live dot, the hint |
+| `status`, `status-live`, `status-hint` | the status bar, the live dot, the hint (an error's has `data-error`: its number in History's log, 1, 2, …) |
 | `drawer-lenses` | the lens drawer |
 | `drawer-pin`, `drawer-close` | pin, close (either drawer's header) |
 | `drawer-lens-{slug}`, `drawer-lens-saved-{i}` | a lens, a saved lens |
