@@ -1,0 +1,12 @@
+-- A screenshot said only where it wrote and how many nodes it laid out, and
+-- the window nothing at all: the options a screenshot takes (--lens,
+-- --select, --open, --mark, --search, --drawer, --zoom) and the source the
+-- window or a screenshot chose could not be told from outside. A screenshot
+-- now says what it shows, a line each (status, lens, selected, open,
+-- marked, search, drawer, zoom, long texts, hosts with their link), and the
+-- window which source it opened on.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0006-shot-report" "A screenshot says what it shows; the window says its source" "Without it the command line's options and the choice of source were invisible to a person and to the cli scenarios.") (&["cli/demo/evening", "cli/demo/fleet", "cli/demo/target", "cli/screenshot/vpilot", "cli/screenshot/graph", "cli/screenshot/open-texts", "cli/options/select", "cli/options/open", "cli/options/search", "cli/options/mark", "cli/options/zoom", "cli/options/drawer", "cli/lens/all", "cli/lens/waiting", "cli/lens/running", "cli/lens/today", "cli/lens/repo", "cli/lens/ticket", "cli/lens/fleet", "cli/lens/saved", "cli/window/demo", "cli/window/vpilot", "cli/window/graph", "cli/window/fleet", "cli/fleet/remote", "cli/fleet/state-home", "cli/fleet/file", "cli/fleet/config-home"])

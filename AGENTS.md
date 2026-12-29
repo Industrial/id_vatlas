@@ -58,6 +58,7 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `spec/steps.vlt`, `spec/suite.vlt` | Step helpers; the suite (model, one line per area, every change) and its judgement |
 | `spec/features/AREA.vlt` | The scenarios, one file per area (canvas, cards, composer, permissions, session-acts, lenses, history, fleet, keyboard, animations, cli) |
 | `spec/play/`, `spec/standin/` | The stand-in claude (id_vpilot's, A4's) and the scripts it plays for the vpilot fixtures (permission, idle, cards: a turn with every kind of tool, dialog: held at the trust dialog); the stand-in vagent, a microVM that stays up |
+| `spec/cli/window.sh` | The cli scenarios' real window: a program on an Xvfb of its own for a few seconds |
 | `changes/NNNN-slug.vlt` | Change files: the scenarios a change adds run expected-fail until it is `implemented` |
 | `tests/spec.rs`, `tests/vbdd.rs` | The spec's own tests (lint, driver, suite); the scenario runner (`devenv shell -- bdd`) |
 | `spec/ids.md` | The element ids scenarios select, and the model entries each drives |

@@ -1,0 +1,8 @@
+-- `vatlas` with no display (no DISPLAY, WAYLAND_DISPLAY or WAYLAND_SOCKET)
+-- panicked in blitz-shell's `create_default_event_loop` (exit 101, a Rust
+-- backtrace hint). It should say why and exit 1, as the exit codes promise.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0005-window-no-display" "With no display the window says so and exits 1" "Opening the window with no display panicked inside blitz-shell (exit 101) instead of saying there is no display.") (&["cli/window/no-display"])

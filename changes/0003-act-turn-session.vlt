@@ -1,0 +1,9 @@
+-- `vatlas --act fork|retry|edit --on TURN` (src/app.vlt, act_now) sends the
+-- turn as the graph holds it, without its session: commands.vlt's `branched`
+-- refuses it ("no session to branch"). The window's hotspots give a turn the
+-- session whose card holds it (state.vlt, with_session); --act should too.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0003-act-turn-session" "--act fork, retry and edit at a turn reach its session" "A turn named by --on had no session, so every fork, retry or edit at a turn was refused with \"no session to branch\" while the same act from the window worked.") (&["cli/act/fork", "cli/act/retry", "cli/act/edit"])
