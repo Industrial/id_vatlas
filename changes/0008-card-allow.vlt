@@ -1,0 +1,11 @@
+-- A closed card offers Allow once on its pending request (spec/model.vlt,
+-- `card.allow`), but src/scene.vlt's glance drew it only on a card taller
+-- than 130, and src/layout.vlt made a closed card 96 or 112 tall (148 with a
+-- todo bar, which was drawn instead): the button was never there. Now a
+-- session that waits on a request gets the todo bar's height, and its Allow
+-- once goes where the bar would.
+
+import id_vbdd::change::{Change, adds, proposed}
+
+pub change : Change
+change = adds (proposed "0008-card-allow" "A closed card waiting on a request offers Allow once" "The closed card's Allow once was never drawn: no closed card was tall enough for it.") (&["permissions/allow/closed-card"])

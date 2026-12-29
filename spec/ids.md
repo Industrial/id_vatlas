@@ -47,6 +47,11 @@ A NODE is `{"id","tag","classes":[…],"text","box":[x,y,w,h],"visible"}` and,
 while something moves, `"anim"`. Boxes are in window coordinates (CSS pixels).
 `visible` is false for a node outside the window or the canvas.
 
+Desktop notifications: under the driver none is shown; each one not yet
+answered is a node `notice:{graph id}` (tag `notice`, class `notice`, text
+`SUMMARY: BODY`, an empty box). A `click` on it is its Show (`notify.show`):
+it flies there, and the node is gone.
+
 Keys: `Escape`, `Enter`, `Tab`, `Backspace`, `Delete`, `ArrowUp/Down/Left/Right`,
 `Home`, `End`, `Space`, or one character (`h`, `k`, `/`).
 Mods: `ctrl`, `shift`, `alt`, `meta`.

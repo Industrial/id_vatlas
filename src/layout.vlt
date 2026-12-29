@@ -72,7 +72,7 @@ card_h = 112.0
 card_short : f64
 card_short = 96.0
 
-card_todo : f64
+pub card_todo : f64
 card_todo = 148.0
 
 -- A subagent beside an open card is narrower (indented under it).
@@ -764,8 +764,11 @@ size_of g ix c opened sub =
   n = g.nodes.get (c.as_str ())
   has_todo = n.is_some_and (\n -> (node_prop n "todo").is_some ())
   latest = n.is_some_and (\n -> (node_prop n "last").is_some ()) || (ins_of ix c).iter ().any (\e -> e.pred == "part_of" || e.pred == "session")
+  -- A session waiting on a request has room for its Allow once (as a todo
+  -- bar has; the button goes where the bar would).
+  asks = (outs_of ix c).iter ().any (\e -> e.pred == "waits_for" && (g.nodes.get (e.to.as_str ())).is_some_and (\r -> r.kind == Kind::PermissionRequest))
   h =
-    | has_todo = card_todo
+    | has_todo || asks = card_todo
     | latest = card_h
     | _      = card_short
   _sub = sub

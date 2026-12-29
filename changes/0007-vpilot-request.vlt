@@ -1,0 +1,13 @@
+-- vpilot 0.9's `list` names a waiting permission prompt as an object
+-- (`{"tool","what","options","always_rule"}`), where 0.3 sent a string
+-- (`"Bash: nix flake check"`). vatlas's vpilot source (src/vpilot.vlt,
+-- parse_list) kept the object's JSON as the request's text, so a card, its
+-- chat and the desktop notification read `A tool wants: {"always_rule":…`.
+-- Now the object is read: the request is `TOOL: WHAT`, its node has `tool`,
+-- `what` and `always_rule`, and it reads "Bash wants: touch probe.txt" as
+-- on the graph.
+
+import id_vbdd::change::{Change, adds, proposed}
+
+pub change : Change
+change = adds (proposed "0007-vpilot-request" "vpilot's permission request reads as what wants to run" "On vpilot's socket a waiting request showed as raw JSON: `A tool wants: {\"always_rule\":\"touch *\",…`.") (&["permissions/allow/request-text", "permissions/needs/notification"])

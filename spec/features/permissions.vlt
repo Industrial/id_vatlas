@@ -1,10 +1,38 @@
 -- Area: permissions. A session's permission request: shown on its card and in
 -- its open chat, answered (allow, always, deny with a reason), and what vpilot
 -- and the graph do with the answer.
+--
+-- The vpilot fixtures play spec/play/permission*.play: a session waiting on a
+-- Bash permission prompt, which takes the answer the play's name says
+-- (permission: allow; -always; -deny: a plain deny, Esc; -reason: no, and
+-- why; -noreason: a prompt with no No, so a reason cannot be given). `ask`
+-- is the permission play left idle: the scenario sends its prompt, so the
+-- request arrives while vatlas watches. Under the test driver a desktop
+-- notification is a node `notice:{id}` (class `notice`) whose click is its
+-- Show (spec/ids.md).
 
-import id_vbdd::tree::{Feature, Scenario, contains, feature, given_fixture, rule, scenario}
+import id_vbdd::tree::{Feature, Scenario, Step, click, contains, feature, given_act, given_fixture, lacks, rule, run_cli, scenario, type_text}
 
-import crate::spec::steps::{clicks, has, lacks_node, sees, settle, vpilot_says}
+import crate::spec::steps::{act, clicks, has, lacks_node, presses, sees, settle, shows, vpilot_act, vpilot_says}
+
+-- The reason the -reason play expects (spec/play/permission-reason.play).
+const REASON : &str = "use probe2.txt instead"
+
+-- A vpilot fixture's waiting session selected and opened in place.
+opened : &str -> Vec Step
+opened fixture = [
+  given_fixture fixture,
+  sees "#node:agent:$S",
+  has ".card.agent.waiting",
+  given_act (click "#node:agent:$S"),
+  given_act (click "#node:agent:$S"),
+  settle 400,
+  sees "#hot:allow:perm:$S",
+].to_vec ()
+
+-- The steps after the fixture's session is open.
+on_open : &str -> Vec Step -> Vec Step
+on_open fixture rest = [opened fixture, rest].concat ()
 
 -- A throwaway vpilot's session waits on a Bash permission prompt: its card
 -- selected, opened in place, the request allowed; vpilot runs the tool and
@@ -43,9 +71,161 @@ allowed_demo =
   ].to_vec ()
   scenario "demo-card" "the demo's waiting session opened, its request allowed" steps
 
+-- Allow once on the closed card (the glance's button), without opening it.
+allowed_closed : Scenario
+allowed_closed =
+  steps = [
+    given_fixture "vpilot",
+    sees "#node:agent:$S",
+    lacks_node ".card.agent.open",
+    sees "#hot:allow:perm:$S",
+    clicks (&["card.allow@waiting-answer"]) "#hot:allow:perm:$S",
+    lacks_node "#hot:allow:perm:$S",
+    vpilot_says (&["ls"]) (contains "\tidle\t"),
+  ].to_vec ()
+  scenario "closed-card" "a closed card's Allow once answers its request: vpilot runs the tool" steps
+
+-- What wants to run, on vpilot's socket as on the graph: the card's line,
+-- the chat's request and the notification name the tool and its command
+-- (change 0007).
+request_text : Scenario
+request_text =
+  steps = [
+    given_fixture "vpilot",
+    sees "#node:agent:$S",
+    clicks (&["canvas.click@live", "vpilot.state.awaiting-permission"]) "#node:agent:$S",
+    shows (contains "Bash wants: touch probe.txt"),
+    shows (lacks "always_rule"),
+  ].to_vec ()
+  scenario "request-text" "on vpilot's socket a request names its tool and command" steps
+
+-- Always for RULE: vpilot picks the prompt's don't-ask-again option, and
+-- its graph says the answer was always.
+always : Scenario
+always =
+  steps = on_open "vpilot:permission-always" ([
+    sees "#hot:always:perm:$S",
+    shows (contains "touch *"),
+    clicks (&["chat.always@waiting-answer"]) "#hot:always:perm:$S",
+    lacks_node "#hot:always:perm:$S",
+    vpilot_says (&["ls"]) (contains "\tidle\t"),
+    vpilot_says (&["graph", "permissions", "$S"]) (contains "\"always\":true"),
+  ].to_vec ())
+  scenario "always" "Always for the rule answers the request with vpilot's always option" steps
+
+-- Deny with a reason: the field opens under the request, takes the reason,
+-- and Enter denies with it; vpilot amends the prompt's No with it.
+deny_reason : Scenario
+deny_reason =
+  steps = on_open "vpilot:permission-reason" ([
+    lacks_node "#reason-perm:$S",
+    clicks (&["chat.deny@waiting-answer"]) "#hot:deny:perm:$S",
+    has "#reason-perm:$S",
+    sees "#hot:reason:perm:$S",
+    clicks (&["chat.reason-box@reason"]) "#hot:reason:perm:$S",
+    act (&["reason.type@reason"]) (type_text REASON),
+    presses (&["reason.deny@=typed"]) "Enter",
+    lacks_node "#reason-perm:$S",
+    lacks_node "#hot:allow:perm:$S",
+    vpilot_says (&["ls"]) (contains "\tidle\t"),
+    vpilot_says (&["graph", "permissions", "$S"]) (contains REASON),
+  ].to_vec ())
+  scenario "reason" "Deny with a reason: the reason typed, Enter denies with it" steps
+
+-- Esc in the reason field closes it and the request stays; Enter in an
+-- empty field is a plain deny (vpilot's Esc): the turn is interrupted.
+deny_empty : Scenario
+deny_empty =
+  steps = on_open "vpilot:permission-deny" ([
+    clicks (&["chat.deny@waiting-answer"]) "#hot:deny:perm:$S",
+    has "#reason-perm:$S",
+    presses (&["reason.key@reason"]) "Escape",
+    lacks_node "#reason-perm:$S",
+    sees "#hot:allow:perm:$S",
+    given_act (click "#hot:deny:perm:$S"),
+    has "#reason-perm:$S",
+    presses (&["reason.deny@=empty"]) "Enter",
+    lacks_node "#reason-perm:$S",
+    lacks_node "#hot:allow:perm:$S",
+    vpilot_says (&["ls"]) (contains "\tidle\t"),
+  ].to_vec ())
+  scenario "plain" "Esc closes the reason field; Enter on it empty is a plain deny" steps
+
+-- A prompt with no No cannot be amended: vpilot refuses the reason, the
+-- field stays with what was typed, and the status bar says why. Allow
+-- still answers it.
+deny_failed : Scenario
+deny_failed =
+  steps = on_open "vpilot:permission-noreason" ([
+    clicks (&["chat.deny@waiting-answer"]) "#hot:deny:perm:$S",
+    act (&["reason.type@reason"]) (type_text REASON),
+    presses (&["reason.deny@=failed"]) "Enter",
+    has "#reason-perm:$S",
+    shows (contains "the prompt has no No option"),
+    sees "#hot:allow:perm:$S",
+    vpilot_says (&["ls"]) (contains "\tawaiting-permission\t"),
+  ].to_vec ())
+  scenario "refused" "a reason vpilot cannot give keeps the field, and says why" steps
+
+-- The N need you pill flies to the oldest need, its session opened.
+needs_pill : Scenario
+needs_pill =
+  steps = [
+    given_fixture "vpilot",
+    sees "#needs",
+    lacks_node ".card.agent.open",
+    clicks (&["top.needs@needs"]) "#needs",
+    settle 600,
+    has ".card.agent.open",
+    has "#crumb-agent:$S",
+  ].to_vec ()
+  scenario "needs-pill" "the needs-you pill opens the session that waits on the person" steps
+
+-- A request that arrives while vatlas watches is a desktop notification;
+-- its Show flies there and opens the session.
+notified : Scenario
+notified =
+  steps = [
+    given_fixture "vpilot:ask",
+    sees "#node:agent:$S",
+    lacks_node ".notice",
+    given_act (run_cli (&["vpilot", "send", "$S", "Use the Bash tool to run: touch probe.txt"])),
+    has ".card.agent.waiting",
+    has ".notice",
+    shows (contains "Bash wants to run"),
+    clicks (&["notify.show@needs"]) ".notice",
+    settle 600,
+    lacks_node ".notice",
+    has ".card.agent.open",
+    has "#crumb-agent:$S",
+  ].to_vec ()
+  scenario "notification" "a new request notifies; its Show opens the session" steps
+
+-- On the graph: a request arrives (a PermissionRequest its session
+-- waits_for), shows on the card, and goes once answered.
+graph_request : Scenario
+graph_request =
+  steps = [
+    given_fixture "graph:ask",
+    sees ".card.agent",
+    lacks_node ".allow",
+    vpilot_act (&["graph.permission@=waited-for", "graph.edge.waits-for@=opened"]) (&["send", "$S", "Use the Bash tool to run: touch probe.txt"]),
+    has ".card.agent.waiting",
+    sees ".allow",
+    shows (contains "Bash wants: touch probe.txt"),
+    vpilot_act (&["graph.permission@=answered", "graph.edge.waits-for@=closed"]) (&["answer", "$S", "allow"]),
+    lacks_node ".allow",
+    shows (lacks "Bash wants: touch probe.txt"),
+  ].to_vec ()
+  scenario "graph" "on the graph a request shows while its session waits for it, and goes once answered" steps
+
 pub area : Feature
 area =
   rules = [
-    rule "allow" "Allow once answers the request; it leaves the card" ([allowed_vpilot (), allowed_demo ()].to_vec ()),
+    rule "allow" "Allow once answers the request; it leaves the card" ([allowed_vpilot (), allowed_demo (), allowed_closed (), request_text ()].to_vec ()),
+    rule "always" "Always answers it for the rule the prompt offers" ([always ()].to_vec ()),
+    rule "deny" "Deny with a reason: the field, its keys, and what vpilot does with it" ([deny_reason (), deny_empty (), deny_failed ()].to_vec ()),
+    rule "needs" "What needs the person is a way there" ([needs_pill (), notified ()].to_vec ()),
+    rule "graph" "vpilot's graph: the request while its session waits for it" ([graph_request ()].to_vec ()),
   ].to_vec ()
   feature "permissions" "A session's permission request, shown and answered" rules

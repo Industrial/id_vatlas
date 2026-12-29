@@ -34,7 +34,12 @@ pub data Session
   pub branch     (Option String)
   pub slot       (Option u64)
   pub state      String
+  -- The waiting prompt: `TOOL: WHAT` (vpilot 0.3 sent that string; 0.9
+  -- sends `{"tool","what","options","always_rule"}`, read into it and
+  -- `rule`).
   pub permission (Option String)
+  -- The rule the prompt's always option offers (`touch *`), when it names one.
+  pub rule       (Option String)
 
 -- The default socket: `$XDG_RUNTIME_DIR/vpilot/api.sock`.
 pub default_socket : Option String
@@ -98,8 +103,15 @@ sessions_of reply = rust
           permission: match s.get("permission") {
               None | Some(serde_json::Value::Null) => None,
               Some(serde_json::Value::String(p)) => Some(p.clone()),
+              Some(o @ serde_json::Value::Object(_)) => Some(match (text(o, "tool"), text(o, "what")) {
+                  (Some(t), Some(w)) => format!("{t}: {w}"),
+                  (Some(t), None) => t,
+                  (None, Some(w)) => w,
+                  (None, None) => o.to_string(),
+              }),
               Some(other) => Some(other.to_string()),
           },
+          rule: s.get("permission").and_then(|o| text(o, "always_rule")).filter(|r| !r.trim().is_empty()),
       })
       .filter(|s| !s.id.is_empty())
       .collect())
@@ -255,7 +267,9 @@ session_facts host s =
     edges.push (edge (&aid) (&hid) "runs_on")
   | &s.permission is Some p =
     pid = perm_id (&s.id)
-    nodes.push (node (pid.clone ()) Kind::PermissionRequest (short p) (props (&[("state", "waiting".to_string ()), ("session", aid.clone ()), ("request", p.clone ())])))
+    named = ((p.split_once ": ").map (\t -> [("tool", t.0.to_string ()), ("what", t.1.to_string ())].to_vec ())).unwrap_or_default ()
+    ps = [[("state", "waiting".to_string ()), ("session", aid.clone ()), ("request", p.clone ()), ("always_rule", s.rule.clone ().unwrap_or_default ())].to_vec (), named].concat ()
+    nodes.push (node (pid.clone ()) Kind::PermissionRequest (short p) (props (&ps)))
     edges.push (edge (&aid) (&pid) "waits_for")
   (nodes, edges)
 
@@ -354,7 +368,9 @@ as_session g n =
   p = \k -> (n.props.iter ().find (\q -> q.0 == k)).map (\q -> q.1.clone ())
   sid = (p "session").unwrap_or_default ()
   slot = ((g.edges.values ().find (\e -> e.from == n.id && e.pred == "runs_in")).and_then (\e -> slot_in (&e.to)))
-  permission = (g.nodes.get ((perm_id (&sid)).as_str ())).and_then (\q -> (q.props.iter ().find (\r -> r.0 == "request")).map (\r -> r.1.clone ()))
+  request = \k -> (g.nodes.get ((perm_id (&sid)).as_str ())).and_then (\q -> (q.props.iter ().find (\r -> r.0 == k)).map (\r -> r.1.clone ()))
+  permission = request "request"
+  rule = request "always_rule"
   Session {
     id = sid,
     dir = (p "dir").unwrap_or_default (),
@@ -363,6 +379,7 @@ as_session g n =
     slot,
     state = (p "vpilot state").unwrap_or_default (),
     permission,
+    rule,
   }
 
 -- Poll for as long as the window is open, a second apart.
@@ -577,8 +594,22 @@ test "a list reply parses, a refusal is an error"
   assert_eq! \-> ss[1].slot \-> Some 2
   assert_eq! \-> ss[1].permission \-> Some ("Bash: nix flake check".to_string ())
   assert_eq! \-> ss[0].branch \-> None
+  assert_eq! \-> ss[1].rule \-> None
   assert! \-> (sessions_of "{{\"ok\":false,\"error\":\"nope\"}}").is_err ()
   assert! \-> (sessions_of "garbage").is_err ()
+
+test "vpilot 0.9's request object is read: the tool, what it runs, the rule its always option offers"
+  reply = """{{"ok":true,"sessions":[{{"id":"v1-3","dir":"/w","backend":"host","branch":null,"slot":null,"state":"awaiting-permission","permission":{{"tool":"Bash","what":"touch probe.txt","options":["Yes","Yes, and don’t ask again for: touch *","No"],"always_rule":"touch *"}}}}]}}"""
+  ss = listed reply
+  assert_eq! \-> ss[0].permission \-> Some ("Bash: touch probe.txt".to_string ())
+  assert_eq! \-> ss[0].rule \-> Some ("touch *".to_string ())
+  g = graph_of (&changes_for (&empty ()) "drakkar" (&ss) None 5)
+  p = &g.nodes["perm:v1-3"]
+  assert_eq! \-> node_prop p "tool" \-> Some ("Bash".to_string ())
+  assert_eq! \-> node_prop p "what" \-> Some ("touch probe.txt".to_string ())
+  assert_eq! \-> node_prop p "always_rule" \-> Some ("touch *".to_string ())
+  assert_eq! \-> crate::scene::wants p \-> "Bash wants: touch probe.txt"
+  assert_eq! \-> kept (&g) \-> ss
 
 test "a list becomes the host, sessions, worktrees, slots and requests"
   cs = changes_for (&empty ()) "drakkar" (&listed (two ())) None 5

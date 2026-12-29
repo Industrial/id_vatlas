@@ -751,10 +751,10 @@ glance_marks out n content s c st now =
   latest = latest_of n content
   lines = (((spans_wrapped (&latest) w (12.0 * z)).into_iter ()).take 2).collect () : Vec (Vec (String, bool))
   (lines.iter ().enumerate ()).for_each (\p -> spans_at out x (s.1 + (63.0 + 17.5 * (p.0 as f64)) * z) (12.0 * z) (mute ()) p.1 false)
-  | (node_prop n "todo") is Some t =
-    todo_marks out (&t) x (s.1 + s.3 - 41.0 * z) w z
   | (pending_of content) is Some p && s.3 > 130.0 * z =
     _x = hot_button out x (s.1 + s.3 - 38.0 * z) z "Allow once" true (&"allow:{p.id}")
+  | (node_prop n "todo") is Some t =
+    todo_marks out (&t) x (s.1 + s.3 - 41.0 * z) w z
   ()
 
 -- "todo 3 / 5" and its bar.
@@ -2007,6 +2007,15 @@ hot_name : &Mark -> Option String
 hot_name m =
   | m is Hot _x _y _w _h a = Some a.clone ()
   | _ = None
+
+test "a closed card waiting on a request is tall enough for its Allow once, which takes the todo bar's place"
+  g = apply_all empty (&crate::demo::design ())
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  assert_eq! \-> l.bodies["agent:s2"].h \-> crate::layout::card_todo
+  c = crate::view::centred_on (camera 1200.0 900.0) (&l) "agent:s2" 1.0
+  ms = marks (&g) (&v) (&l) (&c) None (&BTreeSet::new ()) (crate::demo::now ()) (&Chat::default ())
+  assert! \-> (hots (&ms)).contains (&"allow:perm:s2/2".to_string ())
 
 test "an open chat draws its thread; its thought, answers and composer are hotspots"
   ms = opened_s2 ()
