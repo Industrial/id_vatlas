@@ -1,14 +1,56 @@
 -- Area: session-acts. What a person does to sessions: start, stop (armed,
--- confirmed), fork, retry, edit, interrupt; the popover's and the marked
--- set's actions.
+-- confirmed), fork, retry, edit; the popover's and the marked set's
+-- actions; and what the sources say when a session stops or ends.
+--
+-- The demos' commands are scripted (src/commands.vlt): a stop makes the
+-- session `stopped` (its slot idle), a fork is a new session `agent:S~fN`
+-- beside it, a start a new session in the slot. On the vpilot fixtures the
+-- acts reach a throwaway daemon, and `vpilot ls` says what it did.
 
-import id_vbdd::tree::{Feature, Scenario, feature, given_fixture, rule, scenario}
+import id_vbdd::tree::{Feature, Scenario, Step, click, contains, feature, given_act, given_fixture, inject, lacks, rule, scenario, type_text, wheel}
 
-import crate::spec::steps::{clicks, lacks_node, sees}
+import crate::spec::steps::{act, clicks, has, lacks_node, sees, settle, shows, vpilot_act, vpilot_says}
 
--- changes/0001-slot-start.vlt (proposed): "Start a session in slot N" starts
--- a session there, so the slot is no longer empty and the button goes. Today
--- the click runs nothing, so this runs expected-fail.
+-- A raw driver line, exercising these model ids.
+injects : &[&str] -> &str -> Step
+injects ids line = act ids (inject line)
+
+-- A Shift-click on `sel` (it marks or unmarks).
+shift_click : &str -> String
+shift_click sel = "{{\"click\":{{\"sel\":\"{sel}\",\"mods\":[\"shift\"]}}}}"
+
+-- The evening demo with s2 (waiting on a request) selected and opened.
+open_s2 : Vec Step
+open_s2 = [
+  given_fixture "evening",
+  given_act (click "#node:agent:s2"),
+  given_act (click "#node:agent:s2"),
+  settle 400,
+  has "#node:agent:s2.open",
+].to_vec ()
+
+-- The steps after the evening's s2 is open.
+on_s2 : Vec Step -> Vec Step
+on_s2 rest = [open_s2 (), rest].concat ()
+
+-- The evening demo with s2's request (to push) jumped to from the palette:
+-- the request is selected and its popover shows under s2's card.
+request_popover : Vec Step
+request_popover = [
+  given_fixture "evening",
+  given_act (click "#search"),
+  given_act (type_text "git push"),
+  given_act (inject "{\"key\":{\"key\":\"Enter\",\"mods\":[]}}"),
+  settle 400,
+  has "#crumb-perm:s2/2",
+  sees "#popover",
+  sees "#popover-allow",
+].to_vec ()
+
+-- Slot: the empty slot's Start, and the popover's (change 0001).
+
+-- changes/0001-slot-start.vlt: "Start a session in slot N" starts a
+-- session there, so the slot is no longer empty and the button goes.
 slot_start : Scenario
 slot_start =
   steps = [
@@ -16,12 +58,203 @@ slot_start =
     sees "#hot:start:slot:muninn/agent-2",
     clicks (&["slot.start"]) "#hot:start:slot:muninn/agent-2",
     lacks_node "#hot:start:slot:muninn/agent-2",
+    has "#node:slot:muninn/agent-2.busy",
   ].to_vec ()
   scenario "start" "Start a session in an empty slot starts one there" steps
+
+-- An idle slot selected: its popover offers Start, which starts a session.
+popover_start : Scenario
+popover_start =
+  steps = [
+    given_fixture "target",
+    given_act (click "#node:slot:muninn/agent-2"),
+    settle 400,
+    sees "#popover-start",
+    clicks (&["popover.act@=start"]) "#popover-start",
+    lacks_node "#popover-start",
+    lacks_node "#hot:start:slot:muninn/agent-2",
+  ].to_vec ()
+  scenario "popover-start" "an idle slot's popover Start starts a session in it" steps
+
+-- Stop: armed, disarmed, confirmed.
+
+stop_disarm : Scenario
+stop_disarm =
+  steps = on_s2 ([
+    sees "#hot:stop:agent:s2",
+    lacks_node "#hot:stop!:agent:s2",
+    clicks (&["card.stop.arm@=disarmed"]) "#hot:stop:agent:s2",
+    sees "#hot:stop!:agent:s2",
+    clicks (&["card.stop.arm@armed"]) "#hot:stop:agent:s2",
+    lacks_node "#hot:stop!:agent:s2",
+    has "#node:agent:s2.waiting",
+  ].to_vec ())
+  scenario "disarm" "Stop arms, and Stop again disarms: the session goes on" steps
+
+stop_confirm : Scenario
+stop_confirm =
+  steps = on_s2 ([
+    given_act (click "#hot:stop:agent:s2"),
+    sees "#hot:stop!:agent:s2",
+    clicks (&["card.stop.confirm@armed"]) "#hot:stop!:agent:s2",
+    lacks_node "#hot:stop!:agent:s2",
+    has "#node:agent:s2.stopped",
+  ].to_vec ())
+  scenario "confirm" "Stop, then Stop session: the session stops" steps
+
+-- On the vpilot fixture the confirmed stop reaches the daemon, and the
+-- source's poll sees the session stopped.
+stop_vpilot : Scenario
+stop_vpilot =
+  steps = [
+    given_fixture "vpilot",
+    sees "#node:agent:$S",
+    given_act (click "#node:agent:$S"),
+    given_act (click "#node:agent:$S"),
+    settle 400,
+    sees "#hot:stop:agent:$S",
+    clicks (&["card.stop.arm@=disarmed"]) "#hot:stop:agent:$S",
+    clicks (&["card.stop.confirm@armed", "vpilot.state.stopped"]) "#hot:stop!:agent:$S",
+    settle 1500,
+    has "#node:agent:$S.stopped",
+    vpilot_says (&["ls"]) (contains "\tstopped\t"),
+  ].to_vec ()
+  scenario "vpilot" "a confirmed Stop stops vpilot's session; the card says stopped" steps
+
+-- Fork: the open card's, and a turn's.
+
+card_fork : Scenario
+card_fork =
+  steps = on_s2 ([
+    lacks_node "#node:agent:s2~f1",
+    sees "#hot:fork:agent:s2",
+    clicks (&["card.fork@open"]) "#hot:fork:agent:s2",
+    has "#node:agent:s2~f1",
+    shows (contains "· fork 1"),
+  ].to_vec ())
+  scenario "card" "an open card's Fork starts a new session beside it" steps
+
+-- A prompt row hovered: its turn's fork, retry and edit.
+hovered : Vec Step -> Vec Step
+hovered rest = on_s2 ([
+  [
+    given_act (wheel "#hot:hover:turn:s2/1" 0 false),
+    sees "#hot:fork:turn:s2/1",
+  ].to_vec (),
+  rest,
+].concat ())
+
+turn_fork : Scenario
+turn_fork =
+  steps = hovered ([
+    clicks (&["turn.fork@hovered"]) "#hot:fork:turn:s2/1",
+    has "#node:agent:s2~f1",
+  ].to_vec ())
+  scenario "turn-fork" "a turn's Fork starts a new session from that turn" steps
+
+turn_retry : Scenario
+turn_retry =
+  steps = hovered ([
+    clicks (&["turn.retry@hovered"]) "#hot:retry:turn:s2/1",
+    has "#node:agent:s2~f1",
+    has "#node:turn:s2~f1/1",
+  ].to_vec ())
+  scenario "turn-retry" "a turn's Retry starts a new session with that prompt again" steps
+
+-- Edit needs the new prompt in the composer; without one it is refused.
+turn_edit : Scenario
+turn_edit =
+  steps = hovered ([
+    given_act (click "#composer-agent:s2"),
+    given_act (type_text "Push to a branch instead"),
+    given_act (wheel "#hot:hover:turn:s2/1" 0 false),
+    sees "#hot:edit:turn:s2/1",
+    clicks (&["turn.edit@hovered"]) "#hot:edit:turn:s2/1",
+    has "#node:agent:s2~f1",
+  ].to_vec ())
+  scenario "turn-edit" "a turn's Edit and resend starts a new session with the composer's text" steps
+
+-- The popover: a selected request's Allow, Always allow, Deny.
+
+popover_allow : Scenario
+popover_allow =
+  steps = [request_popover (), [
+    clicks (&["popover.act@=allow"]) "#popover-allow",
+    lacks_node "#popover-allow",
+    lacks_node "#hot:allow:perm:s2/2",
+  ].to_vec ()].concat ()
+  scenario "allow" "a request's popover Allow once answers it" steps
+
+popover_always : Scenario
+popover_always =
+  steps = [request_popover (), [
+    sees "#popover-always",
+    clicks (&["popover.act@=always"]) "#popover-always",
+    lacks_node "#popover-always",
+    lacks_node "#hot:allow:perm:s2/2",
+  ].to_vec ()].concat ()
+  scenario "always" "a request's popover Always allow answers it" steps
+
+popover_deny : Scenario
+popover_deny =
+  steps = [request_popover (), [
+    sees "#popover-deny",
+    clicks (&["popover.act@=deny"]) "#popover-deny",
+    lacks_node "#popover-deny",
+    lacks_node "#hot:allow:perm:s2/2",
+  ].to_vec ()].concat ()
+  scenario "deny" "a request's popover Deny refuses it" steps
+
+-- The marked set: a batch command, Clear.
+
+marked_stop : Scenario
+marked_stop =
+  steps = [
+    given_fixture "evening",
+    settle 300,
+    injects (&["canvas.mark@=unmarked"]) (&shift_click "#node:agent:s2"),
+    sees "#marked",
+    sees "#marked-stop",
+    clicks (&["marked.act@marked"]) "#marked-stop",
+    has "#node:agent:s2.stopped",
+  ].to_vec ()
+  scenario "act" "a marked session's batch Stop stops it" steps
+
+marked_clear : Scenario
+marked_clear =
+  steps = [
+    given_fixture "evening",
+    settle 300,
+    given_act (inject (&shift_click "#node:agent:s1")),
+    given_act (inject (&shift_click "#node:agent:s2")),
+    shows (contains "Marked · 2"),
+    clicks (&["marked.clear@marked"]) "#marked-clear",
+    lacks_node "#marked",
+    shows (lacks "Marked ·"),
+  ].to_vec ()
+  scenario "clear" "Clear unmarks every marked node" steps
+
+-- What the sources say: a session ended on the graph leaves the view.
+
+graph_ended : Scenario
+graph_ended =
+  steps = [
+    given_fixture "graph",
+    sees ".card.agent",
+    vpilot_act (&["graph.session.ended"]) (&["stop", "$S"]),
+    settle 2500,
+    lacks_node ".card.agent",
+  ].to_vec ()
+  scenario "graph-ended" "a session ended on vpilot's graph leaves the view" steps
 
 pub area : Feature
 area =
   rules = [
-    rule "slot" "An empty slot's button starts a session in it" ([slot_start ()].to_vec ()),
+    rule "slot" "An empty slot's button, or its popover, starts a session in it" ([slot_start (), popover_start ()].to_vec ()),
+    rule "stop" "Stop asks first: it arms, disarms, and Stop session stops" ([stop_disarm (), stop_confirm (), stop_vpilot ()].to_vec ()),
+    rule "fork" "Fork, retry and edit start a new session beside the old one" ([card_fork (), turn_fork (), turn_retry (), turn_edit ()].to_vec ()),
+    rule "popover" "The popover's buttons act on the selected request" ([popover_allow (), popover_always (), popover_deny ()].to_vec ()),
+    rule "marked" "The marked set's batch actions, and Clear" ([marked_stop (), marked_clear ()].to_vec ()),
+    rule "ended" "A session that ends leaves the view" ([graph_ended ()].to_vec ()),
   ].to_vec ()
   feature "session-acts" "What a person does to sessions" rules
