@@ -476,7 +476,8 @@ bound p args out = rust
   }
   let id = serde_json::from_str::<serde_json::Value>(out.trim()).ok().and_then(|v| v["id"].as_str().map(str::to_string));
   if let (Some(id), Ok(mut lab)) = (id, p.lab.lock()) {
-      let n = lab.vars.keys().filter(|k| k.starts_with('S')).count();
+      // $S and $S1, $S2, …: not $SPEC.
+      let n = lab.vars.keys().filter(|k| k.starts_with('S') && k[1..].chars().all(|c| c.is_ascii_digit())).count();
       lab.vars.insert(format!("S{}", n.max(1)), id.clone());
       lab.vars.insert("S".to_string(), id);
   }
@@ -887,6 +888,22 @@ test "variables are replaced in selectors and arguments, the longest name first"
   vars.insert ("ROOT".to_string ()) ("/r/".to_string ())
   vars.insert ("WORK".to_string ()) ("/r/work".to_string ())
   assert_eq! \-> symbolic (&vars) "node:agent:v1-2 in /r/work, /r/x" \-> "node:agent:$S2 in $WORK, $ROOTx"
+
+test "each vpilot start binds $S and the next of $S1, $S2, …, whatever else starts with S"
+  assert_eq! \-> started_twice () \-> ["S=v1-2", "S1=v1-1", "S2=v1-2", "SPEC=/spec"].to_vec ()
+
+@cfg test
+started_twice : Vec String
+started_twice = rust
+  let p = atlas("/x/vatlas".to_string(), "/x/vpilot".to_string());
+  if let Ok(mut lab) = p.lab.lock() {
+      lab.vars.insert("SPEC".to_string(), "/spec".to_string());
+  }
+  let start = ["vpilot".to_string(), "start".to_string()];
+  bound(&p, &start, "{\"id\":\"v1-1\"}");
+  bound(&p, &start, "{\"id\":\"v1-2\"}");
+  let vars = p.lab.lock().map(|l| l.vars.clone()).unwrap_or_default();
+  vars.iter().map(|(k, v)| format!("{k}={v}")).collect()
 
 test "every play has its script; the stand-in's first line is the shell given"
   assert! \-> ["idle", "permission"].iter ().all (\n -> (play_of n).is_some ())

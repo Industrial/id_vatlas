@@ -109,10 +109,10 @@ test "a test clock stands still until it is advanced, and its sleeps end in orde
   assert! \-> (order.lock ().map (\v -> v.is_empty ())).unwrap_or false
   assert_eq! \-> t.0.now_ms () \-> 15.0
   advanced (&c) 1
-  settle ()
+  ended (&order) 1
   assert_eq! \-> (order.lock ().map (\v -> v.clone ())).unwrap_or_default () \-> [16].to_vec ()
   advanced (&c) 100
-  settle ()
+  ended (&order) 2
   assert_eq! \-> (order.lock ().map (\v -> v.clone ())).unwrap_or_default () \-> [16, 50].to_vec ()
   assert_eq! \-> t.0.now_ms () \-> 116.0
   assert_eq! \-> sleeping (&c) \-> 0
@@ -132,6 +132,16 @@ pushed v n =
     mut l = held
     l.push n
   ()
+
+-- Wait (30 s at most) until `n` sleeps have ended: the forked fibers run on
+-- the global runtime, which may be slow to get to them under load.
+@cfg test
+ended : &Arc (std::sync::Mutex (Vec u64)) -> usize -> ()
+ended v n = rust
+  let until = Instant::now() + Duration::from_secs(30);
+  while v.lock().map(|l| l.len() < n).unwrap_or(false) && Instant::now() < until {
+      std::thread::sleep(Duration::from_millis(2));
+  }
 
 -- Let forked fibers on the global runtime reach their next wait.
 @cfg test
