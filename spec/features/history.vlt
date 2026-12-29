@@ -191,13 +191,13 @@ superseded =
     settle 50,
     status_reads "Live",
     clicks (&["history.live@live"]) "#history-live",
-    act (&["source.as-of@=superseded"]) (advance 600),
+    act (&["timer.rewind-wait@driven", "source.as-of@=superseded"]) (advance 600),
     status_reads "Live",
     lacks_node ".host.past",
     given_act (click "#lane-0"),
     settle 50,
     status_reads "Live",
-    act (&["source.as-of@=answer"]) (advance 600),
+    act (&["timer.rewind-wait@driven", "source.as-of@=answer"]) (advance 600),
     status_reads "As of 18:04",
   ].to_vec ())
   scenario "superseded" "a rewind's late answer after Back to live is dropped" steps
