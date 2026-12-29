@@ -297,6 +297,7 @@ timers = [
   timer "timer.frame" "src/ui.vlt:frame_clock" "sleep" (&["window", "driven"]) "the frame clock: a frame every 16 ms while something moves, none when nothing does",
   timer "timer.sync" "src/ui.vlt:synced" "sleep" (&["window", "driven"]) "every 50 ms the state's camera follows the canvas's painted size",
   timer "timer.error" "src/ui.vlt:errored" "sleep" (&["=same-error", "=newer-error"]) "an error shows in the status bar for 6 s (a newer one gets its own 6 s)",
+  timer "timer.rewind-wait" "src/driver.vlt:held_as_of" "sleep" (&["driven"]) "under the driver, after the driver's `rewinds` with a `wait` of MS, the source's as_of answers MS later on the test clock",
   timer "timer.test-clock" "src/clock.vlt:test_sleep" "sleep" (&["driven"]) "under the driver every sleep above waits on the test clock: it ends when `advance` reaches it",
   timer "timer.settle" "src/app.vlt:settled" "sleep" (&["headless"]) "a screenshot of a live source waits for its first facts (bounded)",
   timer "timer.act-wait" "src/app.vlt:act_now" "timeout" (&[]) "--act waits at most 60 s for its node to appear",

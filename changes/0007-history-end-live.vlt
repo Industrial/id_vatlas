@@ -1,0 +1,10 @@
+-- A drag on the History lanes released at the end of the track (now) was
+-- snapped (src/history.vlt, snapped) onto the newest event's marker, which
+-- is drawn just before the end so it stays on the track; the release then
+-- rewound to that event instead of going live. The end of the track is
+-- now never snapped, so the playhead dragged there is live again.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0007-history-end-live" "The playhead dragged to the end of the track is live" "A marker just before the end snapped a release at the end onto itself: the graph rewound to that event, and the end of the track could never be reached.") (&["history/rewind/drag-to-end"])

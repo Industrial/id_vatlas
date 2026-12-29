@@ -50,6 +50,8 @@ pub data Shared
   pub wheels (Option (Queue Wheel))
   -- The test driver's hold on the source's subscription (`{"cut":…}`).
   pub cuts   (Option (Queue crate::driver::Cutting))
+  -- The test driver's hold on the source's as_of (`{"rewinds":…}`).
+  pub rewinds (Option (Arc (Mutex crate::driver::Rewinds)))
 
 -- Everything the shell is given, once, at the edge (`app.vlt`).
 @derive Clone
@@ -156,7 +158,7 @@ rewind w atlas asked t = rust
               atlas.set(next);
           }
           Exit::Failure(cause) => {
-              let next = with_status(atlas.read().clone(), format!("as of {}: {cause:?}", clock(t)));
+              let next = with_status(atlas.read().clone(), as_of_failed(&clock(t), &format!("{cause:?}")));
               atlas.set(next);
           }
       }
@@ -700,6 +702,15 @@ is_error s = s.contains ("failed") || s.contains ("refused") || s.starts_with ("
 -- status bar shows it (the chat keeps "…" in its place).
 pub blob_failed : &str -> &str -> String
 blob_failed hex cause = "blob {hex} failed: {cause}"
+
+-- The status for a rewind the source could not answer: an error, so the
+-- status bar shows it (the graph stays as it was).
+pub as_of_failed : &str -> &str -> String
+as_of_failed at cause = "as of {at} failed: {cause}"
+
+test "a rewind the source could not answer is an error the status bar shows"
+  assert! \-> is_error (&as_of_failed "18:04" "Fail(the graph is gone)")
+  assert! \-> (as_of_failed "18:04" "x").starts_with "as of 18:04 failed"
 
 test "a long text that could not be fetched is an error the status bar shows"
   assert! \-> is_error (&blob_failed "ab12" "Unreachable(HTTP 404)")

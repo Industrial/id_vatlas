@@ -32,7 +32,8 @@
 --   act (Inject LINE)        LINE as it is, one of vatlas's `--test-driver`
 --                            commands (spec/ids.md) id_vbdd's actions do not
 --                            name: a click with modifiers, `touchpad`,
---                            `pinch`, `cut` (the subscription ends or fails)
+--                            `pinch`, `cut` (the subscription ends or fails),
+--                            `rewinds` (as_of fails or answers late)
 --   act (Cli ARGS)           `vatlas ARGS`, or with ARGS[0] = "vpilot" `vpilot
 --                            --socket … ARGS[1..]` on the fixture's daemon, or
 --                            with ARGS[0] = "sh" bash ARGS[1..] (a script, in

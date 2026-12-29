@@ -1,7 +1,213 @@
 -- Area: history. History: the drawer, its spans, rewinding and back to live.
--- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+--
+-- On the evening demo, still under the driver until a scenario advances its
+-- clock past 2.5 s (the live script), so the lanes, the 6 h window and the
+-- times are the same every run (UTC under the driver): the drakkar lane
+-- (`#lane-0`) runs from x 176 to 1386, a click at its centre is 18:04, and
+-- the playhead (`#history-head`) sits at the end of the track while live.
+--
+-- Acts id_vbdd has no action for go to vatlas's driver as they are
+-- (`inject`, spec/ids.md): a pointer move with no button held, a drag whose
+-- button comes up outside the window (`"up":false`), and `rewinds`, which
+-- makes the source's `as_of` fail or answer late (on the test clock).
 
-import id_vbdd::tree::{Feature, feature}
+import id_vbdd::tree::{Feature, Scenario, Step, advance, click, contains, drag, feature, given_act, given_fixture, inject, rule, scenario, text}
+
+import crate::spec::steps::{act, clicks, lacks_node, sees, settle, shows}
+
+-- A raw driver line, exercising these model ids.
+injects : &[&str] -> &str -> Step
+injects ids line = act ids (inject line)
+
+-- The status bar's live dot reads `what` ("Live", or "As of HH:MM").
+status_reads : &str -> Step
+status_reads what = shows (text "#status-live" what)
+
+-- The span button that is on reads `what`.
+span_reads : &str -> Step
+span_reads what = shows (text ".sb.on" what)
+
+joined : Vec Step -> Vec Step -> Vec Step
+joined base more =
+  mut s = base
+  s.extend more
+  s
+
+-- The evening demo with the History drawer open (slid all the way in), live.
+opened : Vec Step
+opened = [
+    given_fixture "evening",
+    lacks_node "#drawer-history",
+    given_act (click "#history-toggle"),
+    settle 200,
+    sees "#drawer-history",
+    sees "#lane-0",
+    status_reads "Live",
+  ].to_vec ()
+
+-- The same, rewound to 18:04 by a click on the lanes.
+rewound_1804 : Vec Step
+rewound_1804 = joined (opened ()) ([given_act (click "#lane-0"), settle 50, status_reads "As of 18:04"].to_vec ())
+
+-- The top bar's History button opens the drawer (6 h by default), and closes it.
+toggled : Scenario
+toggled =
+  steps = [
+    given_fixture "evening",
+    lacks_node "#drawer-history",
+    clicks (&["top.history@=closed"]) "#history-toggle",
+    settle 200,
+    sees "#drawer-history",
+    sees "#history-lanes",
+    span_reads "6 h",
+    clicks (&["top.history@history"]) "#history-toggle",
+    settle 200,
+    lacks_node "#drawer-history",
+  ].to_vec ()
+  scenario "toggle" "the History button opens the drawer, and closes it" steps
+
+-- The drawer's own close button.
+closed : Scenario
+closed =
+  steps = joined (opened ()) ([
+    clicks (&["history.close@history"]) "#history-close",
+    settle 200,
+    lacks_node "#drawer-history",
+    status_reads "Live",
+  ].to_vec ())
+  scenario "close" "the drawer's × closes it" steps
+
+-- Each span button is the window the lanes show.
+spans : Scenario
+spans =
+  steps = joined (opened ()) ([
+    clicks (&["history.span@=1h"]) "#span-1h",
+    span_reads "1 h",
+    clicks (&["history.span@=today"]) "#span-today",
+    span_reads "Today",
+    clicks (&["history.span@=7d"]) "#span-7d",
+    span_reads "7 d",
+    clicks (&["history.span@=6h"]) "#span-6h",
+    span_reads "6 h",
+    sees "#lane-0",
+  ].to_vec ())
+  scenario "spans" "1 h, 6 h, Today and 7 d each become the window" steps
+
+-- A click on the lanes rewinds to that time: the source's answer is shown,
+-- the status bar says as of when.
+earlier : Scenario
+earlier =
+  steps = joined (opened ()) ([
+    clicks (&["history.scrub.start@history", "history.scrub.end@=earlier", "source.as-of@=answer"]) "#lane-0",
+    settle 50,
+    sees ".host.past",
+    status_reads "As of 18:04",
+    sees "#drawer-history",
+  ].to_vec ())
+  scenario "earlier" "a click on the lanes rewinds the graph to then" steps
+
+-- Back to live from the past, and again while live (nothing changes).
+back_to_live : Scenario
+back_to_live =
+  steps = joined (rewound_1804 ()) ([
+    clicks (&["history.live@rewound"]) "#history-live",
+    settle 50,
+    status_reads "Live",
+    lacks_node ".host.past",
+    clicks (&["history.live@live"]) "#history-live",
+    settle 50,
+    status_reads "Live",
+    sees "#drawer-history",
+  ].to_vec ())
+  scenario "back-to-live" "Back to live shows the graph as it is now; live, it stays live" steps
+
+-- A drag along the lanes rewinds as it goes; released at the end of the
+-- track, it is live again.
+to_the_end : Scenario
+to_the_end =
+  steps = joined (opened ()) ([
+    act (&["history.scrub.start@history", "history.scrub.drag@scrubbing", "history.scrub.end@=at-end"]) (drag "#lane-0" "#history-head"),
+    settle 50,
+    status_reads "Live",
+    lacks_node ".host.past",
+  ].to_vec ())
+  scenario "drag-to-end" "the playhead dragged to the end of the track: live again" steps
+
+-- Dragged along the lanes and released on the status bar, outside them: the
+-- scrub ends there, and the graph stays as of the last time the drag asked
+-- for. (The path to the canvas leaves the lanes at its first step.)
+released_outside : Scenario
+released_outside =
+  steps = joined (opened ()) ([
+    act (&["history.scrub.start@history", "history.scrub.drag@scrubbing", "history.scrub.release-outside@scrubbing"]) (drag "#lane-0" "#status-live"),
+    settle 50,
+    sees ".host.past",
+    sees "#drawer-history",
+    -- The scrub is over: the pointer back over the lanes, no button, moves nothing.
+    given_act (inject "{{\"move\":{{\"sel\":\"#lane-0\"}}}}"),
+    settle 50,
+    sees ".host.past",
+  ].to_vec ())
+  scenario "release-outside" "released outside the lanes: the scrub ends, the past stays" steps
+
+-- The button came up outside the window (the lanes never saw it): the next
+-- move over the lanes with no button ends the scrub where the line was, at
+-- the end of the track, so live.
+released_elsewhere : Scenario
+released_elsewhere =
+  steps = joined (opened ()) ([
+    act (&["history.scrub.start@history", "history.scrub.drag@scrubbing"]) (inject "{{\"drag\":{{\"from\":\"#lane-0\",\"to\":\"#history-head\",\"up\":false}}}}"),
+    settle 50,
+    sees ".host.past",
+    injects (&["history.scrub.drag@=released-elsewhere"]) "{{\"move\":{{\"sel\":\"#lane-0\"}}}}",
+    settle 50,
+    status_reads "Live",
+    lacks_node ".host.past",
+  ].to_vec ())
+  scenario "released-elsewhere" "a button that came up outside the window ends the scrub at the next move" steps
+
+-- The source cannot say what the graph was: the status bar says so, and the
+-- view stays live.
+failed : Scenario
+failed =
+  steps = joined (opened ()) ([
+    given_act (inject "{{\"rewinds\":{{\"fail\":\"the graph is gone\"}}}}"),
+    clicks (&["history.scrub.start@history", "history.scrub.end@=earlier", "source.as-of@=failed"]) "#lane-0",
+    settle 50,
+    sees ".hints.err",
+    shows (contains "as of 18:04 failed"),
+    shows (contains "the graph is gone"),
+    status_reads "Live",
+  ].to_vec ())
+  scenario "failed" "a rewind the source cannot answer: the error shows, the graph stays live" steps
+
+-- An answer that comes back after Back to live is dropped; one nothing
+-- overtook is shown.
+superseded : Scenario
+superseded =
+  steps = joined (opened ()) ([
+    given_act (inject "{{\"rewinds\":{{\"wait\":500}}}}"),
+    clicks (&["history.scrub.start@history", "history.scrub.end@=earlier"]) "#lane-0",
+    settle 50,
+    status_reads "Live",
+    clicks (&["history.live@live"]) "#history-live",
+    act (&["timer.rewind-wait@driven", "source.as-of@=superseded"]) (advance 600),
+    status_reads "Live",
+    lacks_node ".host.past",
+    given_act (click "#lane-0"),
+    settle 50,
+    status_reads "Live",
+    act (&["timer.rewind-wait@driven", "source.as-of@=answer"]) (advance 600),
+    status_reads "As of 18:04",
+  ].to_vec ())
+  scenario "superseded" "a rewind's late answer after Back to live is dropped" steps
 
 pub area : Feature
-area = feature "history" "History: the drawer, its spans, rewinding and back to live" (Vec::new ())
+area =
+  rules = [
+    rule "drawer" "The History drawer opens and closes" ([toggled (), closed ()].to_vec ()),
+    rule "span" "The span is the window the lanes show" ([spans ()].to_vec ()),
+    rule "rewind" "Pressing or dragging on the lanes rewinds; the end of the track is live" ([earlier (), back_to_live (), to_the_end (), released_outside (), released_elsewhere ()].to_vec ()),
+    rule "as-of" "A rewind's answer is shown unless it failed or was overtaken" ([failed (), superseded ()].to_vec ()),
+  ].to_vec ()
+  feature "history" "History: the drawer, its spans, rewinding and back to live" rules

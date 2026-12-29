@@ -1,0 +1,10 @@
+-- A rewind the source could not answer (src/ui.vlt, rewind) set the status
+-- `as of HH:MM: CAUSE`, which is not an error by the status bar's rule
+-- (is_error: "failed", "refused", "no …"), so it was never shown nor
+-- logged: the drag did nothing, with no word why. Now the status is
+-- `as of HH:MM failed: CAUSE`, shown in red for 6 s and kept in History's log.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0008-as-of-failed-shown" "A rewind the source cannot answer says so" "A failed as_of was silent: its status was not an error, so the status bar never showed it.") (&["history/as-of/failed"])

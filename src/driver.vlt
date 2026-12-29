@@ -11,7 +11,10 @@
 --   {"touchpad":{"sel":"#canvas","dy":-80,"ctrl":false}}  a touchpad's scroll, in pixels
 --   {"pinch":{"sel":"#canvas","delta":0.25}}    a pinch (delta > 0: spread, zooms in)
 --   {"drag":{"from":"#a","to":"#b"}}            press at one element, move, release at another
+--   {"drag":{"from":"#a","to":"#b","up":false}} the same, the button let go outside the window (no release)
 --   {"cut":{}} | {"cut":{"fail":"why"}}         the source's subscription ends, or fails
+--   {"rewinds":{}} | {"rewinds":{"fail":"why"}} | {"rewinds":{"wait":MS}}
+--                                               the source's as_of answers, fails, or answers MS later (test clock)
 --   {"advance":{"ms":16}}                       the test clock moves on, frame by frame
 --   {"snapshot":{"path":"..."}}                 the window's pixels as a PNG
 --
@@ -39,7 +42,7 @@ import std::sync::{Arc, Mutex}
 
 import id_effect::{Effect, Exit, HNil, Never, Queue, Runtime, Stream, fail, succeed}
 
-import crate::clock::TestClock
+import crate::clock::{ClockTool, TestClock}
 import crate::common::SourceError
 import crate::layout::{Body, Role}
 import crate::model::{Delta, Graph, kind_name, state_of}
@@ -103,11 +106,23 @@ pub data Cmd
   | Move String
   -- A pinch: how much the fingers spread (> 0) or closed (< 0).
   | Pinch String f64
-  | Drag String String
+  -- From, to, and whether the button comes up at `to` (else outside the window: never seen).
+  | Drag String String bool
   | Advance u64
   | Snapshot String
   -- The source's subscription ends (None) or fails (Some why).
   | Cut (Option String)
+  -- How the source's as_of answers from now on.
+  | Rewinding Rewinds
+
+-- How the held source's as_of answers (`{"rewinds":…}`): as the source
+-- does, with a failure, or as the source does once the test clock has moved
+-- on by this many ms (an answer that comes late).
+@derive Debug Clone PartialEq
+pub data Rewinds
+  = Answered
+  | Failing String
+  | Waiting u64
 
 -- What the test driver's hold on the subscription passes on (`Cut`).
 @derive Debug Clone PartialEq
@@ -123,6 +138,8 @@ pub data Cutting
 pub data Cut
   pub inner SourceTool
   pub cuts  (Queue Cutting)
+  pub rewinds (Arc (Mutex Rewinds))
+  pub clock ClockTool
 
 instance AtlasSource Cut
   name : &Self -> String
@@ -130,11 +147,21 @@ instance AtlasSource Cut
   subscribe : &Self -> String -> Stream (Vec Delta) SourceError HNil
   subscribe it query = cut_stream (it.inner.0.subscribe query) (it.cuts.clone ())
   as_of : &Self -> i64 -> Effect Graph SourceError HNil
-  as_of it t = it.inner.0.as_of t
+  as_of it t = held_as_of (it.inner.clone ()) (it.rewinds.clone ()) (it.clock.clone ()) t
   blob : &Self -> String -> Effect String SourceError HNil
   blob it hex = it.inner.0.blob hex
   partials : &Self -> String -> Stream String SourceError HNil
   partials it id = it.inner.0.partials id
+
+-- The held source's as_of, as `rewinds` says now.
+pub held_as_of : SourceTool -> Arc (Mutex Rewinds) -> ClockTool -> i64 -> Effect Graph SourceError HNil
+held_as_of inner rewinds clock t = rust
+  let mode = rewinds.lock().map(|r| r.clone()).unwrap_or(Rewinds::Answered);
+  match mode {
+      Rewinds::Answered => inner.0.as_of(t),
+      Rewinds::Failing(why) => fail(SourceError::Unreachable(why)),
+      Rewinds::Waiting(ms) => clock.0.sleep(ms).map_err(|n: Never| match n {}).flat_map(move |()| inner.0.as_of(t)),
+  }
 
 -- The source's batches forwarded into `cuts` (on id_effect's runtime), and
 -- the stream of what comes out: each batch, until an end or a failure.
@@ -316,7 +343,7 @@ pub command_of : &str -> Result Cmd String
 command_of line = rust
   let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("not JSON: {e}"))?;
   let Some((name, arg)) = v.as_object().filter(|o| o.len() == 1).and_then(|o| o.iter().next()) else {
-      return Err("a command is an object with one key: dump, click, key, type, wheel, move, touchpad, pinch, drag, advance, snapshot or cut".to_string());
+      return Err("a command is an object with one key: dump, click, key, type, wheel, move, touchpad, pinch, drag, advance, snapshot, cut or rewinds".to_string());
   };
   let text = |k: &str| arg.get(k).and_then(|s| s.as_str()).map(|s| s.to_string()).ok_or_else(|| format!("{name}: no \"{k}\""));
   let mods = || -> Vec<String> {
@@ -339,11 +366,16 @@ command_of line = rust
           arg.get("ctrl").and_then(|c| c.as_bool()).unwrap_or(false),
       )),
       "pinch" => Ok(Cmd::Pinch(text("sel")?, arg.get("delta").and_then(|d| d.as_f64()).ok_or_else(|| "pinch: no \"delta\"".to_string())?)),
-      "drag" => Ok(Cmd::Drag(text("from")?, text("to")?)),
+      "drag" => Ok(Cmd::Drag(text("from")?, text("to")?, arg.get("up").and_then(|u| u.as_bool()).unwrap_or(true))),
+      "rewinds" => Ok(Cmd::Rewinding(match (arg.get("fail").and_then(|f| f.as_str()), arg.get("wait").and_then(|w| w.as_u64())) {
+          (Some(why), _) => Rewinds::Failing(why.to_string()),
+          (None, Some(ms)) => Rewinds::Waiting(ms),
+          (None, None) => Rewinds::Answered,
+      })),
       "advance" => arg.get("ms").and_then(|m| m.as_u64()).map(Cmd::Advance).ok_or_else(|| "advance: \"ms\" is a whole number".to_string()),
       "snapshot" => Ok(Cmd::Snapshot(text("path")?)),
       "cut" => Ok(Cmd::Cut(arg.get("fail").and_then(|f| f.as_str()).map(|s| s.to_string()))),
-      other => Err(format!("{other}: not a command (dump, click, key, type, wheel, move, touchpad, pinch, drag, advance, snapshot, cut)")),
+      other => Err(format!("{other}: not a command (dump, click, key, type, wheel, move, touchpad, pinch, drag, advance, snapshot, cut, rewinds)")),
   }
 
 -- The answer to a dump.
@@ -643,7 +675,14 @@ rust
               drain(doc);
               Ok(ok_json(serde_json::json!({})))
           }
-          Cmd::Drag(from, to) => {
+          Cmd::Rewinding(r) => {
+              let held = ctx.wiring.shared.lock().ok().and_then(|s| s.rewinds.clone()).ok_or_else(|| "rewinds: this source is not held by the driver".to_string())?;
+              if let Ok(mut m) = held.lock() {
+                  *m = r;
+              }
+              Ok(ok_json(serde_json::json!({})))
+          }
+          Cmd::Drag(from, to, up) => {
               let a = aimed(doc, ctx, &found(doc, ctx, &from)?);
               let b = aimed(doc, ctx, &found(doc, ctx, &to)?);
               let none = Modifiers::empty();
@@ -655,8 +694,11 @@ rust
                   doc.handle_ui_event(UiEvent::MouseMove(mouse(x, y, MouseEventButtons::Primary, none)));
                   drain(doc);
               }
-              doc.handle_ui_event(UiEvent::MouseUp(mouse(b.0, b.1, MouseEventButtons::None, none)));
-              drain(doc);
+              // Let go outside the window, the document never hears of it.
+              if up {
+                  doc.handle_ui_event(UiEvent::MouseUp(mouse(b.0, b.1, MouseEventButtons::None, none)));
+                  drain(doc);
+              }
               Ok(ok_json(serde_json::json!({ "from": [a.0, a.1], "to": [b.0, b.1] })))
           }
           Cmd::Advance(ms) => {
@@ -770,10 +812,12 @@ driven w clock width height =
   cw = f64::from width - crate::theme::rail_w ()
   ch = f64::from height - crate::theme::top_h () - crate::theme::status_h ()
   cuts = Queue::unbounded ()
+  rewinds = Arc::new $ Mutex::new $ Rewinds::Answered
   shared = Arc::new $ Mutex::new $ Shared {
     size = (cw, ch),
     wheels = Some (Queue::unbounded ()),
     cuts = Some (cuts.clone ()),
+    rewinds = Some (rewinds.clone ()),
     ...Shared::default ()
   }
   -- One tick at 0 already seen: what is on screen is where it is.
@@ -781,6 +825,8 @@ driven w clock width height =
     source = SourceTool $ Arc::new $ Cut {
       inner = w.source.clone (),
       cuts,
+      rewinds,
+      clock = crate::clock::test_tool clock,
     },
     clock = crate::clock::test_tool clock,
     driven = true,
@@ -841,7 +887,11 @@ test "commands are parsed from their lines, and a bad line is refused with a rea
   assert_eq! \-> command_of "{{\"cut\":{{}}}}" \-> Ok (Cmd::Cut None)
   assert_eq! \-> command_of "{{\"cut\":{{\"fail\":\"gone\"}}}}" \-> Ok (Cmd::Cut (Some ("gone".to_string ())))
   assert! \-> (command_of "{{\"pinch\":{{\"sel\":\"#canvas\"}}}}").is_err ()
-  assert_eq! \-> command_of "{{\"drag\":{{\"from\":\"#a\",\"to\":\"#b\"}}}}" \-> Ok (Cmd::Drag ("#a".to_string ()) ("#b".to_string ()))
+  assert_eq! \-> command_of "{{\"drag\":{{\"from\":\"#a\",\"to\":\"#b\"}}}}" \-> Ok (Cmd::Drag ("#a".to_string ()) ("#b".to_string ()) true)
+  assert_eq! \-> command_of "{{\"drag\":{{\"from\":\"#a\",\"to\":\"#b\",\"up\":false}}}}" \-> Ok (Cmd::Drag ("#a".to_string ()) ("#b".to_string ()) false)
+  assert_eq! \-> command_of "{{\"rewinds\":{{}}}}" \-> Ok (Cmd::Rewinding Rewinds::Answered)
+  assert_eq! \-> command_of "{{\"rewinds\":{{\"fail\":\"gone\"}}}}" \-> Ok (Cmd::Rewinding (Rewinds::Failing ("gone".to_string ())))
+  assert_eq! \-> command_of "{{\"rewinds\":{{\"wait\":500}}}}" \-> Ok (Cmd::Rewinding (Rewinds::Waiting 500))
   assert_eq! \-> command_of "{{\"advance\":{{\"ms\":16}}}}" \-> Ok (Cmd::Advance 16)
   assert_eq! \-> command_of "{{\"snapshot\":{{\"path\":\"/t/a.png\"}}}}" \-> Ok (Cmd::Snapshot ("/t/a.png".to_string ()))
   assert! \-> (command_of "{{\"fly\":{{}}}}").is_err ()
