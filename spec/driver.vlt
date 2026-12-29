@@ -579,7 +579,16 @@ launched p mode = rust
   lab.vatlas = Some(child);
   Ok(())
 
--- One command to vatlas, and its answer line (at most ANSWER_MS).
+-- How long to wait for the answer to a command: ANSWER_MS, and for an
+-- advance 20 ms more for each ms it moves the clock (it steps it frame by
+-- frame, each frame rendered: a 5 s advance is 313 frames, slow on a busy
+-- machine).
+pub answer_ms : &str -> i32
+answer_ms line = rust
+  let ms = serde_json::from_str::<serde_json::Value>(line).ok().and_then(|v| v["advance"]["ms"].as_u64()).unwrap_or(0);
+  ANSWER_MS.saturating_add(i32::try_from(ms.saturating_mul(20)).unwrap_or(i32::MAX))
+
+-- One command to vatlas, and its answer line (at most `answer_ms`).
 pub said : &Atlas -> &str -> Result String String
 said p line = rust
   use std::io::{BufRead, Write};
@@ -592,9 +601,10 @@ said p line = rust
   if output.buffer().is_empty() {
       let mut fds = libc::pollfd { fd: output.get_ref().as_raw_fd(), events: libc::POLLIN, revents: 0 };
       // SAFETY: poll(2) on one valid descriptor we own, for a bounded time.
-      let ready = unsafe { libc::poll(&mut fds, 1, ANSWER_MS) };
+      let wait = answer_ms(line);
+      let ready = unsafe { libc::poll(&mut fds, 1, wait) };
       if ready <= 0 {
-          return Err(format!("vatlas did not answer {line} within {ANSWER_MS} ms"));
+          return Err(format!("vatlas did not answer {line} within {wait} ms"));
       }
   }
   let mut answer = String::new();
@@ -904,6 +914,14 @@ started_twice = rust
   bound(&p, &start, "{\"id\":\"v1-2\"}");
   let vars = p.lab.lock().map(|l| l.vars.clone()).unwrap_or_default();
   vars.iter().map(|(k, v)| format!("{k}={v}")).collect()
+
+test "an advance is given longer to answer, by how far it moves the clock"
+  assert_eq! \-> answers_for () \-> (ANSWER_MS, ANSWER_MS + 100160)
+
+@cfg test
+answers_for : (i32, i32)
+answers_for = rust
+  (answer_ms(r#"{"dump":{}}"#), answer_ms(r#"{"advance":{"ms":5008}}"#))
 
 test "every play has its script; the stand-in's first line is the shell given"
   assert! \-> ["idle", "permission"].iter ().all (\n -> (play_of n).is_some ())
