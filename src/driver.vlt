@@ -234,6 +234,9 @@ body_probe a g cam id b left top =
   open =
     | a.opened.contains (id) = "open".to_string ()
     | _                      = String::new ()
+  attrs =
+    | st.is_empty () = Vec::new ()
+    | _              = [("data-state".to_string (), st.clone ())].to_vec ()
   classes = (([role_name (&b.role), kind, st, sel, open].into_iter ()).filter (\c -> !c.is_empty ())).collect () : Vec String
   Probe {
     id = "node:{id}",
@@ -243,7 +246,7 @@ body_probe a g cam id b left top =
     area = (at.0 + left, at.1 + top, w, h),
     visible = overlaps (at.0, at.1, w, h) cam.width cam.height,
     anim = String::new (),
-    attrs = Vec::new (),
+    attrs,
   }
 
 role_name : &Role -> String
