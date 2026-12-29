@@ -47,6 +47,10 @@ pub data Atlas
   -- How many statuses were said (`with_status`): the same text said again
   -- (a command failing twice alike) is a new status all the same.
   pub said     u64
+  -- What was last said: the status a batch from the source (its count of
+  -- new facts) does not overwrite, so an error said just before one is
+  -- still seen.
+  pub told     String
   -- Where the pointer went down, and where a drag last was, in canvas pixels.
   pub press    (Option (f64, f64))
   pub drag     (Option (f64, f64))
@@ -90,6 +94,7 @@ atlas start latest width height = Atlas {
   follow = true,
   status = "connecting".to_string (),
   said = 0,
+  told = String::new (),
   press = None,
   drag = None,
   grabbed = None,
@@ -589,7 +594,8 @@ time_at a frac = a.start + ((((a.latest - a.start) as f64) * frac.clamp 0.0 1.0)
 
 pub with_status : Atlas -> String -> Atlas
 with_status a text = Atlas {
-  status = text,
+  status = text.clone (),
+  told = text,
   said = a.said.wrapping_add 1,
   ...a
 }
@@ -1095,6 +1101,13 @@ test "only Send prompt and Edit read a composer: a Deny never takes a draft as i
   assert_eq! \-> prompt_for (&a) (&s2) Action::SendPrompt \-> (Some ("agent:s2".to_string ()), "half a reply".to_string ())
   turn = g.nodes["turn:s2/1"].clone ()
   assert_eq! \-> prompt_for (&a) (&turn) Action::Edit \-> (Some ("agent:s2".to_string ()), "half a reply".to_string ())
+
+test "what was said outlasts a batch's status"
+  a = with_status (demo ()) ("blob ab12 failed: gone".to_string ())
+  b = received (a.clone ()) ([crate::model::delta 1 1 (crate::model::Change::Gone ("x".to_string ()))].to_vec ())
+  assert! \-> b.status.contains ("new facts")
+  assert_eq! \-> b.told \-> "blob ab12 failed: gone"
+  assert_eq! \-> b.said \-> a.said
 
 test "the same status said twice is two statuses"
   a = with_status (demo ()) ("Send on s1 failed: gone".to_string ())

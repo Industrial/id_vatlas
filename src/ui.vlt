@@ -985,7 +985,7 @@ app = rust
   use_effect(move || {
       let (said, st, latest) = {
           let a = atlas.read();
-          (a.said, a.status.clone(), a.latest)
+          (a.said, a.told.clone(), a.latest)
       };
       if latest_seen.peek().0 != latest {
           latest_seen.set((latest, c_err.0.now_ms()));
