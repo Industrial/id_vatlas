@@ -281,10 +281,12 @@ later best p =
   | _                                 = Some p
 
 -- A place on the track (0–1) snapped to an event's time when it is on that
--- event's marker (within `tol` after its left edge).
+-- event's marker (within `tol` after its left edge). The end of the track
+-- (now, live) is never snapped: a marker drawn just before it would
+-- otherwise keep the playhead from ever reaching live.
 pub snapped : &[Lane] -> f64 -> f64 -> f64
 snapped ls f tol =
-  hit = ((ls.iter ()).flat_map (\l -> l.events.iter ())).find (\e -> f >= e.at && f <= e.at + tol)
+  hit = ((ls.iter ()).flat_map (\l -> l.events.iter ())).find (\e -> f >= e.at && f <= e.at + tol && f < 0.999)
   (hit.map (\e -> e.at)).unwrap_or f
 
 -- When the latest request for you (a permission request) was recorded: the
@@ -351,6 +353,8 @@ test "the tooltip names what asked for you while live, the event before the play
   assert_eq! \-> back.1.at \-> first.at
   assert_eq! \-> snapped (&ls) (first.at + 0.005) 0.014 \-> first.at
   assert_eq! \-> snapped (&ls) 0.0001 0.0 \-> 0.0001
+  -- A marker just before the end does not keep the end of the track from live.
+  assert_eq! \-> snapped (&ls) 1.0 2.0 \-> 1.0
 
 test "run bars end at a session's last fact: drakkar 8-28 % and 52-98 %, muninn 64-98 % (Target-History.png)"
   log = crate::demo::target ()

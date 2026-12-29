@@ -133,12 +133,13 @@ to_the_end =
   ].to_vec ())
   scenario "drag-to-end" "the playhead dragged to the end of the track: live again" steps
 
--- Released over the canvas, outside the lanes: the scrub ends there, and the
--- graph stays as of the last time the drag asked for.
+-- Dragged along the lanes and released on the status bar, outside them: the
+-- scrub ends there, and the graph stays as of the last time the drag asked
+-- for. (The path to the canvas leaves the lanes at its first step.)
 released_outside : Scenario
 released_outside =
   steps = joined (opened ()) ([
-    act (&["history.scrub.start@history", "history.scrub.drag@scrubbing", "history.scrub.release-outside@scrubbing"]) (drag "#lane-0" "#canvas"),
+    act (&["history.scrub.start@history", "history.scrub.drag@scrubbing", "history.scrub.release-outside@scrubbing"]) (drag "#lane-0" "#status-live"),
     settle 50,
     sees ".host.past",
     sees "#drawer-history",
@@ -174,7 +175,7 @@ failed =
     clicks (&["history.scrub.start@history", "history.scrub.end@=earlier", "source.as-of@=failed"]) "#lane-0",
     settle 50,
     sees ".hints.err",
-    shows (contains "as of 18:04"),
+    shows (contains "as of 18:04 failed"),
     shows (contains "the graph is gone"),
     status_reads "Live",
   ].to_vec ())
