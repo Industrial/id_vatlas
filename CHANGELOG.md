@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.1
+
+### Fixes and other changes
+
+- chore(deps): bump 3 dependencies to their latest releases (#71) (ece9205)
+- test(spec): history scenarios (#69) (e3f77a1)
+- test(spec): cli scenarios (#68) (d600c77)
+- test(spec): animations scenarios (#65) (8e0ca38)
+- test(spec): cards scenarios (#67) (26ca1c3)
+- test(spec): canvas scenarios (#66) (d7f6fa2)
+- test(spec): keyboard scenarios (#64) (bb05e0c)
+
 ## 0.11.0
 
 ### Features
