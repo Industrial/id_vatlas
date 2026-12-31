@@ -1,17 +1,44 @@
 -- The layout: containment, not forces. A host is a region; its slots are
 -- containers in it (and the sessions that run on the host itself share one
 -- more, "host sessions"); a session is a card in its container, with the
--- subagents it spawned stacked under it; the artifacts a session touched
--- (branch, worktree, file, repository) are chips beside it, in a column at
--- the region's right. What lives outside every host (PRs, issues, tasks)
--- goes in one more region, "elsewhere". Turns, tool calls, messages and
--- permission requests are a session's content: they are drawn inside its
--- card, not as boxes of their own (`owner` says whose they are).
+-- subagents it spawned stacked under it. What lives outside every host
+-- (PRs, issues, tasks) goes in one more region, "elsewhere". Turns, tool
+-- calls, messages and permission requests are a session's content: they are
+-- drawn inside its card, not as boxes of their own (`owner` says whose they
+-- are).
+--
+-- What sessions use is the chain, at the right of their host's region:
+-- slots | repositories | branches | files, a column each, every used thing
+-- once, with an arrow (`Layout.chain`, a `Link`) from a session's card to
+-- each repository it uses, from a repository to each of its branches a
+-- session is on, and from a branch to the files touched on it. Only what a
+-- live (not stopped, not ended) session uses is there: a repository, a
+-- branch, a file or a worktree no live session uses is not laid out at
+-- all. A long column of files (more than `files_plain`) is rows by folder:
+-- each branch's first folder open, its others closed (`Folds` says which
+-- the person flipped); an arrow to a file in a closed folder ends at the
+-- folder's row.
+--
+-- The graph has no edge from a file to a branch. A file is taken to be of
+-- the branches its session is on in the file's repository (`within`); of
+-- every branch of the session when the file's repository is not known;
+-- of its repository when the session is on no branch there; of the
+-- session itself when it has neither. That is an approximation: a session
+-- on two branches of one repository shows each of its files there under
+-- both.
 --
 -- Boxes are in world units, top-left corner and size. The layout depends
--- only on the graph, the view and which cards are opened, never on the
--- zoom: zooming changes how a box is drawn (scene.vlt), not where it is.
--- Everything is ordered by id, so the same graph gives the same picture.
+-- only on the graph, the view, which cards are opened and what is unfolded,
+-- never on the zoom: zooming changes how a box is drawn (scene.vlt), not
+-- where it is. Everything is ordered by id, so the same graph gives the same
+-- picture.
+--
+-- What sessions use is a relation of its own, read from the graph alone
+-- (`uses`; `live_uses` is the live sessions' part of it, which the canvas
+-- and the Columns view both show, kept in `Layout.uses`): session →
+-- repository → branch → file. `used_repos`, `used_branches` and
+-- `used_files` walk it for one session, `used` is all that some session
+-- uses.
 
 import std::collections::{BTreeMap, BTreeSet}
 
@@ -26,6 +53,8 @@ pub data Role
   | Card
   | Chip
   | Content
+  -- A folder's row among a host's files.
+  | Folder
 
 @derive Debug Clone PartialEq
 pub data Body
@@ -37,11 +66,59 @@ pub data Body
   pub parent (Option String)
   pub label  String
 
+-- An arrow of the chain, between two boxes: a session's card to a
+-- repository, a repository to a branch, a branch to a file (or to the row
+-- of the closed folder the file is in); and the sessions whose chain it is.
+-- `lane` is the height (world) it runs at over what stands in its straight
+-- way (`lane_of`); none when that way is free.
+@derive Debug Clone PartialEq
+pub data Link
+  pub from  String
+  pub to    String
+  pub users (BTreeSet String)
+  pub lane  (Option f64)
+
 @derive Debug Clone PartialEq Default
 pub data Layout
   pub bodies (BTreeMap String Body)
   -- A content node's card.
   pub owner  (BTreeMap String String)
+  -- A file in a column of files by folder: its folder's row (the file
+  -- itself is laid out only while that folder is open).
+  pub tucked (BTreeMap String String)
+  -- A region's repositories, branches and files that live sessions use,
+  -- counted: laid out or in a closed folder.
+  pub tally  (BTreeMap String (usize, usize, usize))
+  -- Where each artifact the lens shows is: its region (a host, or
+  -- elsewhere) and the session it is linked to, if any.
+  pub places (BTreeMap String (String, Option String))
+  -- A session's host (its region), when it has one.
+  pub homes  (BTreeMap String String)
+  -- What live sessions use (`live_uses` of the graph laid out).
+  pub uses   Uses
+  -- The chain's arrows, by (from, to).
+  pub chain  (Vec Link)
+
+-- What the person unfolded: `folders` are the folder rows flipped from
+-- their default (a branch's first folder is open, its others closed).
+@derive Debug Clone PartialEq Eq Default
+pub data Folds
+  pub folders (BTreeSet String)
+
+-- A folder's row among the files of `of` (a branch; a repository or a
+-- session when the files are of no branch), as a body.
+pub folder_id : &str -> &str -> String
+folder_id card dir = "dir:{card}|{dir}"
+
+-- A file's folder, from its path: "src/" of "src/app.vlt"; "./" at the root.
+pub folder_of : &str -> String
+folder_of path =
+  | path.rsplit_once '/' is Some (d, _f) = "{d}/"
+  | _                                    = "./".to_string ()
+
+-- A file's name without its folder.
+pub file_name : &str -> String
+file_name path = ((path.rsplit_once '/').map (\p -> p.1.to_string ())).unwrap_or (path.to_string ())
 
 -- Kinds that are a session's content.
 content_kinds : Vec (&'static str)
@@ -118,8 +195,24 @@ rpad = 16.0
 pub rhead : f64
 rhead = 48.0
 
-why_h : f64
+pub why_h : f64
 why_h = 40.0
+
+-- The room a host's figures take under its header, on a region `w` wide:
+-- none for a host without figures (and for the region elsewhere).
+pub region_band : &Graph -> &str -> f64 -> f64
+region_band g r w =
+  | (g.nodes.get r).is_some_and (\n -> crate::sys::has_figures n) = crate::sys::band_h w
+  | _ = 0.0
+
+-- Where a region's own things start under its top: its header, the lines
+-- of why for a host not reached, its figures.
+pub region_top : &Graph -> &str -> f64 -> f64
+region_top g r w =
+  why =
+    | (g.nodes.get r).is_some_and (\n -> not_reached n) = why_h
+    | _ = 0.0
+  rhead + why + region_band g r w
 
 -- The space between a region's columns, and the least between two blocks
 -- in a column.
@@ -178,6 +271,33 @@ outside_lift = 2.0
 -- spawned.
 chips_dy : f64
 chips_dy = 232.0
+
+-- The room between the chain's columns (and between the slots and its
+-- first one): its arrows run there.
+pub chain_gap : f64
+chain_gap = 72.0
+
+-- The space between two chips of one of the chain's columns.
+chain_step : f64
+chain_step = 10.0
+
+-- How many files a host's column lists one by one; more are rows by folder.
+pub files_plain : usize
+files_plain = 8
+
+-- A folder's row, and a file's under it (lower than a chip, close under
+-- its folder and set in).
+folder_h : f64
+folder_h = 24.0
+
+file_h : f64
+file_h = 24.0
+
+file_gap : f64
+file_gap = 4.0
+
+pub file_inset : f64
+file_inset = 16.0
 
 pub subs_dy : f64
 subs_dy = 560.0
@@ -305,9 +425,15 @@ wanted g v =
   hosts = ((containers.iter ().filter_map (\c -> host_of_container g (&ix) c)).chain ((slots.iter ()).filter_map (\s -> host_of_container g (&ix) s))).collect () : BTreeSet String
   ((cards.union (&slots)).cloned ().chain hosts).collect ()
 
--- The layout of what is wanted, with the `opened` cards at their open size.
+-- The layout of what is wanted, with the `opened` cards at their open size
+-- and everything folded.
 pub laid_out : &Graph -> &View -> &BTreeSet String -> Layout
-laid_out g v opened =
+laid_out g v opened = laid_with g v opened (&Folds::default ())
+
+-- The layout of what is wanted, with the `opened` cards at their open size
+-- and what `folds` names unfolded.
+pub laid_with : &Graph -> &View -> &BTreeSet String -> &Folds -> Layout
+laid_with g v opened folds =
   ix = indexed g
   ids = wanted g v
   nodes = ((ids.iter ().filter_map (\id -> g.nodes.get (id.as_str ()))).cloned ()).collect () : Vec Node
@@ -325,12 +451,344 @@ laid_out g v opened =
   chip_place = (((chips.iter ()).map (\c -> (c.clone (), chip_place g (&ix) (&card_group) (&slot_host) (&hosts) c))).filter (\p -> !(stray g p))).collect () : BTreeMap String (String, Option String)
   ranked = ranked_hosts g (&hosts) (&card_group) (&slot_host)
   regions = ((ranked.into_iter ()).chain (region_needed (&card_group) (&chip_place))).collect () : Vec String
-  placed = regions.iter ().fold (Vec::new ()) (\acc r -> acc_region acc g (&ix) r (&slots) (&slot_host) (&card_group) (&chip_place) opened)
-  shelved = shelf (&placed)
-  Layout {
-    bodies = shelved.into_iter ().collect (),
-    owner = contents,
+  -- The chain: what live sessions use, of what the lens shows (a session
+  -- the lens leaves out still uses what it uses: a lens of files alone
+  -- shows the files in use, with no card to draw an arrow from).
+  u = live_uses g
+  users = (((u.repos.keys ()).chain (u.branches.keys ())).chain (u.files.keys ())).collect () : BTreeSet (&String)
+  pairs = ((users.into_iter ().flat_map (\s -> chain_pairs (&u) s)).filter (\p -> chip_place.contains_key (p.1.as_str ()))).collect () : Vec Pair
+  start = Placed {
+    boxes = Vec::new (),
+    tucked = BTreeMap::new (),
+    taken = BTreeSet::new (),
+    tally = BTreeMap::new (),
   }
+  placed = regions.iter ().fold start (\acc r -> acc_region acc g (&ix) r (&slots) (&slot_host) (&card_group) (&chip_place) opened folds (&pairs))
+  bodies = (shelf (&placed.boxes)).into_iter ().collect () : BTreeMap String Body
+  chain = links (&pairs) (&bodies) (&placed.tucked)
+  Layout {
+    bodies,
+    owner = contents,
+    tucked = placed.tucked,
+    tally = placed.tally,
+    places = chip_place.clone (),
+    homes = ((card_group.iter ()).filter_map (\p -> (region_of_group p.1 (&slot_host)).map (\r -> (p.0.clone (), r)))).collect (),
+    uses = u,
+    chain,
+  }
+
+-- The regions laid out so far: their boxes, their closed folders' files,
+-- what of the chain is placed, and how much of it each region holds.
+data Placed
+  boxes   (Vec (String, Body))
+  tucked  (BTreeMap String String)
+  taken   (BTreeSet String)
+  tally   (BTreeMap String (usize, usize, usize))
+
+kind_named : &Graph -> &str -> String
+kind_named g id = ((g.nodes.get (id)).map (\n -> kind_name (&n.kind))).unwrap_or_default ()
+
+-- A session that has not stopped: what it uses is shown. A stopped or an
+-- ended one is gone, as far as what is used goes.
+live : &Graph -> &str -> bool
+live g id = (g.nodes.get (id)).is_some_and (\n -> crate::model::state_of n != "stopped" && crate::model::state_of n != "ended")
+
+-- Whether an artifact's place is beside a session that lives: what the
+-- canvas keeps by that session's card (a worktree, a commit).
+pub linked : &Graph -> &(String, Option String) -> bool
+linked g place = place.1.as_ref ().is_some_and (\c -> live g c)
+
+-- What sessions use ------------------------------------------------------------
+
+-- What each session uses, as a chain: session → repository → branch →
+-- file. By session: its repositories, its branches, its files; and `within`,
+-- a branch's or a file's repository.
+@derive Debug Clone PartialEq Eq Default
+pub data Uses
+  pub repos    (BTreeMap String (BTreeSet String))
+  pub branches (BTreeMap String (BTreeSet String))
+  pub files    (BTreeMap String (BTreeSet String))
+  pub within   (BTreeMap String String)
+
+-- The chain's kinds.
+chained : &Graph -> &str -> bool
+chained g id =
+  k = kind_named g id
+  k == "Repository" || k == "Branch" || k == "File"
+
+-- The sessions that use a thing: each card it shares an edge with, or whose
+-- content it shares one with (a tool call that edited a file).
+users_of : &Graph -> &Index -> &str -> BTreeSet String
+users_of g ix id =
+  ends = (((outs_of ix id).iter ().map (\e -> e.to.clone ())).chain ((ins_of ix id).iter ().map (\e -> e.from.clone ()))).collect () : Vec String
+  (ends.iter ().filter_map (\o -> card_or_owner g ix o)).collect ()
+
+-- A branch's or a file's repository: the one an edge of its own leads to.
+repo_up : &Graph -> &Index -> &str -> Option String
+repo_up g ix id = ((outs_of ix id).iter ().find (\e -> kind_named g (&e.to) == "Repository")).map (\e -> e.to.clone ())
+
+-- (session, kind, thing), for each session that uses the thing.
+use_pairs : &Graph -> &Index -> &str -> Vec (String, String, String)
+use_pairs g ix id =
+  k = kind_named g id
+  ((users_of g ix id).into_iter ().map (\s -> (s, k.clone (), id.to_string ()))).collect ()
+
+with_use : BTreeMap String (BTreeSet String) -> &str -> &str -> BTreeMap String (BTreeSet String)
+with_use acc s id =
+  mut out = acc
+  _ = ((out.entry (s.to_string ())).or_default ()).insert (id.to_string ())
+  out
+
+uses_of_kind : &[(String, String, String)] -> &str -> BTreeMap String (BTreeSet String)
+uses_of_kind pairs kind = (pairs.iter ().filter (\p -> p.1 == kind)).fold (BTreeMap::new ()) (\acc p -> with_use acc (&p.0) (&p.2))
+
+-- What every session of the graph uses (`Uses`). A session uses a branch or
+-- a file it shares an edge with, itself or through its content; it uses a
+-- repository it shares an edge with, and the repository of each branch and
+-- file it uses. It is read from the graph alone: no layout, no lens, and
+-- whether the session still lives is not asked (`live_uses` asks that).
+pub uses : &Graph -> Uses
+uses g =
+  ix = indexed g
+  things = ((g.nodes.keys ().filter (\id -> chained g id)).cloned ()).collect () : Vec String
+  within = (things.iter ().filter_map (\id -> (repo_up g (&ix) id).map (\r -> (id.clone (), r)))).collect () : BTreeMap String String
+  pairs = (things.iter ().flat_map (\id -> use_pairs g (&ix) id)).collect () : Vec (String, String, String)
+  own = uses_of_kind (&pairs) "Repository"
+  Uses {
+    repos = (pairs.iter ().filter_map (\p -> (within.get (p.2.as_str ())).map (\r -> (p.0.clone (), r.clone ())))).fold own (\acc p -> with_use acc (&p.0) (&p.1)),
+    branches = uses_of_kind (&pairs) "Branch",
+    files = uses_of_kind (&pairs) "File",
+    within,
+  }
+
+uses_in : &BTreeMap String (BTreeSet String) -> &str -> Vec String
+uses_in by session = (((by.get (session)).into_iter ().flatten ()).cloned ()).collect ()
+
+-- Whether a thing goes with `repo`: it is of that repository, or of none.
+goes_with : &Uses -> &str -> Option (&str) -> bool
+goes_with u id repo = (u.within.get (id)).is_none_or (\r -> repo == Some (r.as_str ()))
+
+-- The repositories a session uses, by id.
+pub used_repos : &Uses -> &str -> Vec String
+used_repos u session = uses_in (&u.repos) session
+
+-- The branches a session uses that are `repo`'s (or no repository's), by id.
+pub used_branches : &Uses -> &str -> Option (&str) -> Vec String
+used_branches u session repo = ((uses_in (&u.branches) session).into_iter ().filter (\b -> goes_with u b repo)).collect ()
+
+-- The files a session uses that are `repo`'s (or no repository's), by id.
+-- The graph does not say which branch a file was changed on: a file goes
+-- with every branch of its repository the session is on.
+pub used_files : &Uses -> &str -> Option (&str) -> Vec String
+used_files u session repo = ((uses_in (&u.files) session).into_iter ().filter (\f -> goes_with u f repo)).collect ()
+
+-- Everything some session uses: repositories, branches and files.
+pub used : &Uses -> BTreeSet String
+used u = ((((u.repos.values ()).chain (u.branches.values ())).chain (u.files.values ())).flatten ()).cloned ().collect ()
+
+-- What the live sessions use: `uses`, without the sessions that stopped or
+-- ended. It is what both views show: the canvas's chain and the Columns
+-- view's lists, so a thing only a stopped session used is in neither.
+pub live_uses : &Graph -> Uses
+live_uses g = alive g (uses g)
+
+alive : &Graph -> Uses -> Uses
+alive g u = Uses {
+  repos = of_live g u.repos,
+  branches = of_live g u.branches,
+  files = of_live g u.files,
+  within = u.within,
+}
+
+of_live : &Graph -> BTreeMap String (BTreeSet String) -> BTreeMap String (BTreeSet String)
+of_live g by = (by.into_iter ().filter (\p -> live g (&p.0))).collect ()
+
+-- The chain -----------------------------------------------------------------------
+
+-- One arrow of one session's chain: where it comes from, what it reaches,
+-- the session.
+type Pair = (String, String, String)
+
+-- A session's chain as arrows: to each repository it uses from its card,
+-- to each branch it is on from that branch's repository (from its card when
+-- the repository is not known), to each of its files from where the file
+-- is taken to be (`file_from`).
+chain_pairs : &Uses -> &str -> Vec Pair
+chain_pairs u s =
+  branches = uses_in (&u.branches) s
+  to_repos = ((used_repos u s).into_iter ().map (\r -> (s.to_string (), r, s.to_string ()))).collect () : Vec Pair
+  to_branches = (branches.iter ().map (\b -> (((u.within.get (b.as_str ())).cloned ()).unwrap_or (s.to_string ()), b.clone (), s.to_string ()))).collect () : Vec Pair
+  to_files = ((uses_in (&u.files) s).iter ().flat_map (\f -> ((file_from u s f (&branches)).into_iter ().map (\from -> (from, f.clone (), s.to_string ()))).collect () : Vec Pair)).collect () : Vec Pair
+  ((to_repos.into_iter ().chain to_branches).chain to_files).collect ()
+
+-- Where a session's file is taken to be: the branches the session is on in
+-- the file's repository (every branch of the session when the file's
+-- repository is not known, and a branch of no known repository goes with
+-- any); with no such branch its repository; with neither the session.
+file_from : &Uses -> &str -> &str -> &[String] -> Vec String
+file_from u s f branches =
+  repo = (u.within.get (f)).map (\r -> r.as_str ())
+  on = ((branches.iter ().filter (\b -> repo.is_none () || goes_with u b repo)).cloned ()).collect () : Vec String
+  | !on.is_empty () = on
+  | repo is Some r  = [r.to_string ()].to_vec ()
+  | _               = [s.to_string ()].to_vec ()
+
+-- The chain's arrows between the boxes laid out: each pair whose ends are
+-- there (a file in a closed folder stands for that folder's row), once,
+-- with the sessions whose chain it is.
+links : &[Pair] -> &BTreeMap String Body -> &BTreeMap String String -> Vec Link
+links pairs bodies tucked =
+  ends = ((pairs.iter ().filter (\p -> bodies.contains_key (p.0.as_str ()))).filter_map (\p -> (link_end bodies tucked (&p.1)).map (\to -> ((p.0.clone (), to), p.2.clone ())))).collect () : Vec ((String, String), String)
+  by = (ends.into_iter ().fold (BTreeMap::new ()) (\acc e -> with_user acc e)) : BTreeMap (String, String) (BTreeSet String)
+  (by.into_iter ().map (\kv -> Link { lane = lane_of bodies (&kv.0.0) (&kv.0.1), from = kv.0.0, to = kv.0.1, users = kv.1 })).collect ()
+
+-- How far over what is in its way an arrow's lane runs.
+lane_rise : f64
+lane_rise = 10.0
+
+-- The lane of an arrow whose straight way is taken: it leaves its box at
+-- the height of a chip's middle and runs level to the gap before what it
+-- reaches; when a card, a chip or a folder's row stands there (a session
+-- beside the one it forked from, a chip beside a card), the arrow goes
+-- over them all instead, `lane_rise` above the highest of them and of its
+-- own box, each taken with the slot it is in. None when the way is free.
+lane_of : &BTreeMap String Body -> &str -> &str -> Option f64
+lane_of bodies from to =
+  | (bodies.get (from), bodies.get (to)) is (Some a, Some b) =
+    y0 = a.y + (a.h.min chip_h) / 2.0
+    x0 = a.x + a.w
+    gx = b.x - chain_gap
+    blocks = ((bodies.iter ().filter (\kv -> kv.0 != from && kv.0 != to && (kv.1.role == Card || kv.1.role == Chip || kv.1.role == Folder) && kv.1.x < gx && kv.1.x + kv.1.w > x0 && kv.1.y <= y0 && kv.1.y + kv.1.h >= y0)).map (\kv -> kv.0.as_str ())).collect () : Vec (&str)
+    top = (blocks.iter ().map (\id -> outer_top bodies id)).fold (outer_top bodies from) (\m y -> m.min y)
+    (!blocks.is_empty ()).then_some (top - lane_rise)
+  | _ = None
+
+-- The top of a box, or of the outermost container it is in under its region.
+outer_top : &BTreeMap String Body -> &str -> f64
+outer_top bodies id =
+  own = ((bodies.get (id)).map (\b -> b.y)).unwrap_or f64::MAX
+  up = (((bodies.get (id)).and_then (\b -> b.parent.clone ())).filter (\p -> (bodies.get (p.as_str ())).is_some_and (\pb -> pb.role != Region)))
+  | up is Some p = own.min (outer_top bodies (&p))
+  | _            = own
+
+link_end : &BTreeMap String Body -> &BTreeMap String String -> &str -> Option String
+link_end bodies tucked id =
+  | bodies.contains_key (id) = Some (id.to_string ())
+  | _                        = ((tucked.get (id)).filter (\row -> bodies.contains_key (row.as_str ()))).cloned ()
+
+with_user : BTreeMap (String, String) (BTreeSet String) -> ((String, String), String) -> BTreeMap (String, String) (BTreeSet String)
+with_user acc e =
+  mut out = acc
+  _ = ((out.entry (e.0)).or_default ()).insert (e.1)
+  out
+
+-- The chain's things of one kind, in the order given.
+of_kind : &Graph -> &[String] -> &str -> Vec String
+of_kind g ids kind = ((ids.iter ().filter (\id -> kind_named g id == kind)).cloned ()).collect ()
+
+-- Where a thing's first arrow comes from.
+source_of : &[Pair] -> &str -> String
+source_of pairs id = ((pairs.iter ().find (\p -> p.1 == id)).map (\p -> p.0.clone ())).unwrap_or_default ()
+
+-- The height a thing's first arrow comes from: its source's top among
+-- `boxes` (the region's top when it is not there).
+source_y : &[Pair] -> &[(String, Body)] -> &str -> f64
+source_y pairs boxes id =
+  from = source_of pairs id
+  ((boxes.iter ().find (\b -> b.0 == from)).map (\b -> b.1.y)).unwrap_or 0.0
+
+-- One of the chain's columns at x: each thing at the height its arrow
+-- comes from, or under the one above it, so the arrows cross little.
+chain_column : &Graph -> &[Pair] -> &[(String, Body)] -> &[String] -> f64 -> &String -> Vec (String, Body)
+chain_column g pairs boxes ids x r =
+  mut keyed = (ids.iter ().map (\id -> (source_y pairs boxes id, id.clone ()))).collect () : Vec (f64, String)
+  keyed.sort_by (\a b -> (a.partial_cmp b).unwrap_or (std::cmp::Ordering::Equal))
+  keyed.iter ().fold (Vec::new ()) (\acc k -> with_chained acc g k x r)
+
+with_chained : Vec (String, Body) -> &Graph -> &(f64, String) -> f64 -> &String -> Vec (String, Body)
+with_chained acc g k x r =
+  below = (acc.last ().map (\b -> b.1.y + b.1.h + chain_step)).unwrap_or head
+  mut out = acc
+  out.push ((k.1.clone (), chain_body x (k.0.max below) chip_w chip_h Chip r (&label_in g (&k.1))))
+  out
+
+chain_body : f64 -> f64 -> f64 -> f64 -> Role -> &String -> &str -> Body
+chain_body x y w h role r label = Body {
+  x,
+  y,
+  w,
+  h,
+  role,
+  parent = Some r.clone (),
+  label = label.to_string (),
+}
+
+-- A file of a long column: the height its arrow comes from, its source,
+-- its folder, its id.
+type Filed = (f64, String, String, String)
+
+-- The chain's column of files at x, and each file's folder row. A few
+-- files are chips, as a column of branches is. More than `files_plain` are
+-- rows by folder under what they are of: a folder's row, and its files'
+-- under it while it is open (the first folder of each source is, the
+-- others are not, unless flipped: `folds.folders`).
+file_column : &Graph -> &[Pair] -> &[(String, Body)] -> &[String] -> f64 -> &String -> &Folds -> (Vec (String, Body), BTreeMap String String)
+file_column g pairs boxes ids x r folds =
+  mut keyed = (ids.iter ().map (\f -> (source_y pairs boxes f, source_of pairs f, folder_of (&label_in g f), f.clone ()))).collect () : Vec Filed
+  keyed.sort_by (\a b -> (a.partial_cmp b).unwrap_or (std::cmp::Ordering::Equal))
+  tucked = (keyed.iter ().map (\k -> (k.3.clone (), folder_id (&k.1) (&k.2)))).collect () : BTreeMap String String
+  | ids.len () <= files_plain = (chain_column g pairs boxes ids x r, BTreeMap::new ())
+  | _                         = (keyed.iter ().fold (Vec::new ()) (\acc k -> with_filed acc g (&keyed) k x r folds), tucked)
+
+-- One more file of a long column: its folder's row first, when it is the
+-- folder's first file (a source's first folder at the height its arrow
+-- comes from), then the file's own row, set in, while the folder is open.
+with_filed : Vec (String, Body) -> &Graph -> &[Filed] -> &Filed -> f64 -> &String -> &Folds -> Vec (String, Body)
+with_filed acc g keyed k x r folds =
+  row = folder_id (&k.1) (&k.2)
+  first = (keyed.iter ().find (\o -> o.1 == k.1)).is_some_and (\o -> o.2 == k.2)
+  open = first != folds.folders.contains (&row)
+  headed = acc.iter ().any (\b -> b.0 == row)
+  top = ((acc.last ().map (\b -> b.1.y + b.1.h + chip_gap)).unwrap_or head).max (either first k.0 0.0)
+  mut out = acc
+  | !headed =
+    out.push ((row.clone (), chain_body x top chip_w folder_h Folder r (&k.2)))
+  y = (out.last ().map (\b -> b.1.y + b.1.h + file_gap)).unwrap_or head
+  | open =
+    out.push ((k.3.clone (), chain_body (x + file_inset) y (chip_w - file_inset) file_h Chip r (&file_name (&label_in g (&k.3)))))
+  out
+
+-- A region's chain: its repositories, its branches and its files, a column
+-- each (a kind with none takes no room), `chain_gap` apart and that far
+-- from the slots beside it; and each file's folder row, in a long column.
+-- `boxes` are the region's boxes placed so far: its cards, where the first
+-- arrows come from.
+chain_block : &Graph -> &[Pair] -> &[String] -> &[(String, Body)] -> &String -> &Folds -> (Vec Column, BTreeMap String String)
+chain_block g pairs members boxes r folds =
+  repos = of_kind g members "Repository"
+  branches = of_kind g members "Branch"
+  files = of_kind g members "File"
+  step = chip_w + chain_gap
+  x0 = chain_gap - col_gap
+  x1 = x0 + either (repos.is_empty ()) 0.0 step
+  x2 = x1 + either (branches.is_empty ()) 0.0 step
+  c0 = chain_column g pairs boxes (&repos) x0 r
+  with0 = ((boxes.iter ().cloned ()).chain (c0.iter ().cloned ())).collect () : Vec (String, Body)
+  c1 = chain_column g pairs (&with0) (&branches) x1 r
+  with1 = ((with0.into_iter ()).chain (c1.iter ().cloned ())).collect () : Vec (String, Body)
+  c2 = file_column g pairs (&with1) (&files) x2 r folds
+  all = ((c0.into_iter ().chain c1).chain c2.0).collect () : Vec (String, Body)
+  w = (all.iter ().map (\b -> b.1.x + b.1.w)).fold zero (\a b -> a.max b)
+  h = (all.iter ().map (\b -> b.1.y + b.1.h)).fold zero (\a b -> a.max b)
+  | all.is_empty () = (Vec::new (), BTreeMap::new ())
+  | _               = ([(w, h, all)].to_vec (), c2.1)
+
+-- What of the chain a region lays out: what its live sessions' arrows
+-- reach that no region before it placed, each once.
+chain_members : &[Pair] -> &BTreeSet String -> Vec String
+chain_members pairs taken =
+  reached = ((pairs.iter ().map (\p -> p.1.clone ())).filter (\id -> !taken.contains (id.as_str ()))).collect () : BTreeSet String
+  reached.into_iter ().collect ()
 
 -- Hosts in the order their regions are shelved: reachable ones first, the
 -- busiest first among them, then by id.
@@ -408,11 +866,16 @@ region_needed card_group chip_place =
 -- region's own box first, at the origin). Its content is blocks: each slot
 -- (a dashed container with its cards), the host's own sessions, an open
 -- card's chips and subagents (beside it, not in its slot: the open card
--- fills that), and what sits in the region on its own (a repository; a PR
--- or an issue elsewhere). Blocks go top to bottom in columns as tall as the
--- tallest block, left to right; a shorter column spreads its blocks out.
-acc_region : Vec (String, Body) -> &Graph -> &Index -> &String -> &[String] -> &BTreeMap String (Option String) -> &BTreeMap String String -> &BTreeMap String (String, Option String) -> &BTreeSet String -> Vec (String, Body)
-acc_region acc g ix r slots slot_host card_group chip_place opened =
+-- fills that), what sits in the region on its own (a PR or an issue
+-- elsewhere), and last the chain: what the region's live sessions use.
+-- Blocks go top to bottom in columns as tall as the tallest block, left to
+-- right; a shorter column spreads its blocks out.
+--
+-- A card keeps beside it what its session is linked to while that lives
+-- and that is not of the chain (a worktree, a commit). What no live session
+-- uses or is linked to is not laid out.
+acc_region : Placed -> &Graph -> &Index -> &String -> &[String] -> &BTreeMap String (Option String) -> &BTreeMap String String -> &BTreeMap String (String, Option String) -> &BTreeSet String -> &Folds -> &[Pair] -> Placed
+acc_region acc g ix r slots slot_host card_group chip_place opened folds pairs =
   mine = ((slots.iter ().filter (\s -> (slot_host.get (s.as_str ())).cloned ().flatten () == Some (r.clone ()))).cloned ()).collect () : Vec String
   own = host_group r
   has_own = card_group.values ().any (\grp -> *grp == own)
@@ -421,41 +884,53 @@ acc_region acc g ix r slots slot_host card_group chip_place opened =
   here = ((card_group.iter ().filter (\p -> groups.contains (p.1))).map (\p -> p.0.clone ())).collect () : Vec String
   open_here = ((here.iter ().filter (\c -> opened.contains (c.as_str ()))).cloned ()).collect () : BTreeSet String
   sat_cards = ((here.iter ().filter (\c -> !opened.contains (c.as_str ()) && (spawned_by g ix c).is_some_and (\s -> open_here.contains (&s)))).cloned ()).collect () : Vec String
-  sat_chips = (((chip_place.iter ()).filter (\p -> p.1.0 == *r && p.1.1.as_ref ().is_some_and (\c -> open_here.contains (c)))).map (\p -> p.0.clone ())).collect () : Vec String
+  sat_chips = (((chip_place.iter ()).filter (\p -> p.1.0 == *r && !chained g p.0 && p.1.1.as_ref ().is_some_and (\c -> open_here.contains (c)))).map (\p -> p.0.clone ())).collect () : Vec String
   away = ((sat_cards.iter ()).chain (sat_chips.iter ())).cloned ().collect () : BTreeSet String
   -- One busy slot beside free ones (a laptop): it needs no outline to tell it apart.
   busy = ((groups.iter ()).filter (\grp -> !grp.starts_with "group:" && card_group.values ().any (\x -> x == *grp))).count ()
   idle = ((groups.iter ()).filter (\grp -> !grp.starts_with "group:" && !card_group.values ().any (\x -> x == *grp))).count ()
-  containers = ((groups.iter ()).map (\grp -> container_block g ix grp card_group chip_place opened (&away) r (busy == 1 && idle > 0))).collect () : Vec (String, Column)
+  kept = ((chip_place.iter ().filter (\p -> linked g p.1 && !chained g p.0)).map (\p -> (p.0.clone (), p.1.clone ()))).collect () : BTreeMap String (String, Option String)
+  containers = ((groups.iter ()).map (\grp -> container_block g ix grp card_group (&kept) opened (&away) r (busy == 1 && idle > 0))).collect () : Vec (String, Column)
 
   firsts = ((containers.iter ().filter (\c -> holds_open c opened)).map (\c -> c.1.clone ())).collect () : Vec Column
   slots_rest = ((containers.iter ().filter (\c -> !holds_open c opened && !c.0.starts_with "group:")).map (\c -> c.1.clone ())).collect () : Vec Column
   group_rest = ((containers.iter ().filter (\c -> !holds_open c opened && c.0.starts_with "group:")).map (\c -> c.1.clone ())).collect () : Vec Column
   chips_b = chip_block g (&sat_chips) r
   subs_b = sub_block g ix (&sat_cards) opened r
-  -- What is in no block: the region's own chips.
+  -- What is in no block and of the outside world: elsewhere's own chips.
+  outside = *r == elsewhere ()
   inside = ((containers.iter ().flat_map (\c -> c.1.2.iter ().map (\b -> b.0.clone ()))).chain (away.iter ().cloned ())).collect () : BTreeSet String
-  mut loose = ((((chip_place.iter ()).filter (\p -> p.1.0 == *r && !inside.contains (p.0))).map (\p -> p.0.clone ())).collect ()) : Vec String
+  mut loose = ((((chip_place.iter ()).filter (\p -> outside && p.1.0 == *r && !inside.contains (p.0) && !chained g p.0)).map (\p -> p.0.clone ())).collect ()) : Vec String
   loose.sort_by_key (\id -> (loose_rank g id, id.clone ()))
-  loose_b = loose_block g (&loose) (*r == elsewhere ()) r
   -- The open card's top in its block (its block heads the first column).
   open_y = ((firsts.iter ().flat_map (\c -> c.2.iter ())).find (\b -> opened.contains (b.0.as_str ()))).map (\b -> b.1.y)
   chips_pin = open_y.map (\y -> y + chips_dy)
   subs_pin = open_y.map (\y -> y + subs_dy)
   heads = ((pinned_at firsts None).into_iter ().chain (pinned_at slots_rest None)).chain (pinned_at chips_b chips_pin)
-  blocks = (((heads.chain (pinned_at group_rest None)).chain (pinned_at subs_b subs_pin)).chain (pinned_at loose_b None)).collect () : Vec Pinned
-  packed = packed_pinned (&blocks)
-  -- An unreachable host keeps what it last showed, below the lines of why.
-  top =
-    | (g.nodes.get (r.as_str ())).is_some_and (\n -> not_reached n) = rhead + why_h
-    | _ = rhead
-  boxes = moved (&packed.2) rpad top
+  blocks = ((heads.chain (pinned_at group_rest None)).chain (pinned_at subs_b subs_pin)).collect () : Vec Pinned
+  -- What sits in the region on its own is a column of its own: a grid at
+  -- least as tall as what is beside it.
+  rest = packed_pinned (&blocks)
+  tall = either (blocks.is_empty ()) 0.0 rest.1
+  loose_b = loose_block g (&loose) r tall
+  -- The chain is the region's last columns: what its live sessions use;
+  -- and, of a live session the lens does not show, what is placed here.
+  alive = ((here.iter ().filter (\c -> live g c)).cloned ()).collect () : BTreeSet String
+  arrows = ((pairs.iter ().filter (\p -> alive.contains (&p.2) || (!card_group.contains_key (p.2.as_str ()) && (chip_place.get (p.1.as_str ())).is_some_and (\place -> place.0 == *r)))).cloned ()).collect () : Vec Pair
+  members = chain_members (&arrows) (&acc.taken)
+  chain = chain_block g (&arrows) (&members) (&rest.2) r folds
+  nothing = blocks.is_empty () && loose.is_empty ()
+  packed = beside (beside rest loose_b (blocks.is_empty ())) chain.0 false
   w =
-    | blocks.is_empty () = region_min_w
-    | _                  = (rpad + packed.0 + rpad).max region_min_w
+    | nothing = region_min_w
+    | _       = (rpad + packed.0 + rpad).max region_min_w
+  -- An unreachable host keeps what it last showed, below the lines of why;
+  -- a host with figures (src/sys.vlt) has their block under its header.
+  top = region_top g (r.as_str ()) w
+  boxes = moved (&packed.2) rpad top
   h =
-    | blocks.is_empty () = region_min_h
-    | _                  = top + packed.1 + rpad
+    | nothing = region_min_h + region_band g (r.as_str ()) w
+    | _       = top + packed.1 + rpad
   label = ((g.nodes.get (r.as_str ())).map (\n -> n.label.clone ())).unwrap_or ("elsewhere".to_string ())
   region = Body {
     x = 0.0,
@@ -467,9 +942,16 @@ acc_region acc g ix r slots slot_host card_group chip_place opened =
     label,
   }
   mut out = acc
-  out.push ((r.clone (), region))
-  out.extend boxes
+  out.boxes.push ((r.clone (), region))
+  out.boxes.extend boxes
+  out.tucked.extend chain.1
+  _ = out.tally.insert (r.clone ()) (((of_kind g (&members) "Repository").len (), (of_kind g (&members) "Branch").len (), (of_kind g (&members) "File").len ()))
+  out.taken.extend members
   out
+
+-- A node's label (its id when the graph does not have it).
+label_in : &Graph -> &str -> String
+label_in g id = ((g.nodes.get (id)).map (\n -> n.label.clone ())).unwrap_or (id.to_string ())
 
 -- One container as a block at the origin, without what sits beside an open
 -- card (`away`).
@@ -506,30 +988,50 @@ sub_block g ix ids opened r =
   | ids.is_empty () = Vec::new ()
   | _               = [(indent + sub_w, h, bodies)].to_vec ()
 
--- What sits in a region on its own: chips, or (elsewhere) small cards.
-loose_block : &Graph -> &[String] -> bool -> &String -> Vec Column
-loose_block g ids outside r =
-  w =
-    | outside = out_w
-    | _       = chip_w
-  bh =
-    | outside = out_h
-    | _       = chip_h
-  step = bh + gap
-  lift = either outside outside_lift 0.0
+-- What sits in the region elsewhere on its own (PRs, issues, tasks): small
+-- cards, wrapped into a grid filled a column at a time (a few are one
+-- column). `tall` is the height of what is beside it.
+loose_block : &Graph -> &[String] -> &String -> f64 -> Vec Column
+loose_block g ids r tall =
+  step = out_h + gap
+  rows = loose_rows (ids.len ()) out_w step tall
+  cols = ids.len ().div_ceil rows
   bodies = ((ids.iter ().enumerate ()).map (\p -> (p.1.clone (), Body {
-    x = 0.0,
-    y = (p.0 as f64) * step - lift,
-    w,
-    h = bh,
+    x = ((p.0 / rows) as f64) * (out_w + chip_gap),
+    y = ((p.0 % rows) as f64) * step - outside_lift,
+    w = out_w,
+    h = out_h,
     role = Chip,
     parent = Some r.clone (),
     label = ((g.nodes.get (p.1.as_str ())).map (\n -> n.label.clone ())).unwrap_or_default (),
   }))).collect () : Vec (String, Body)
   | ids.is_empty () = Vec::new ()
-  | _               = [(w, (ids.len () as f64) * step - gap - lift, bodies)].to_vec ()
+  | _               = [((cols as f64) * (out_w + chip_gap) - chip_gap, ((rows.min (ids.len ())) as f64) * step - gap - outside_lift, bodies)].to_vec ()
 
--- PRs before issues before tasks before the rest.
+-- A grid's height over its width, when nothing beside it is taller:
+-- regions are shelved side by side, so width is what runs out first.
+grid_shape : f64
+grid_shape = 1.6
+
+-- The rows of a grid of `n` boxes `w` wide, `step` apart down a column: as
+-- many as fit beside what is `tall`, or as its shape asks, whichever is
+-- more; then its columns evened out.
+loose_rows : usize -> f64 -> f64 -> f64 -> usize
+loose_rows n w step tall =
+  by_room = ((tall + gap) / step).floor ()
+  by_shape = ((grid_shape * (n as f64) * (w + chip_gap) / step).sqrt ()).ceil ()
+  most = ((by_room.max by_shape).max 1.0) as usize
+  cols = (n.div_ceil most).max 1
+  (n.div_ceil cols).max 1
+
+-- The packed blocks with the region's own things as one more column.
+beside : Column -> Vec Column -> bool -> Column
+beside packed loose alone =
+  | loose.is_empty () = packed
+  | alone             = loose[0].clone ()
+  | _                 = (packed.0 + col_gap + loose[0].0, packed.1.max loose[0].1, ((packed.2.into_iter ()).chain (moved (&loose[0].2) (packed.0 + col_gap) 0.0)).collect ())
+
+-- PRs before issues before tasks, before the rest.
 loose_rank : &Graph -> &String -> u8
 loose_rank g id =
   k = (g.nodes.get (id.as_str ())).map (\n -> n.kind.clone ())
@@ -758,19 +1260,31 @@ with_subs g ix t members =
   subs = ((members.iter ().filter (\c -> spawner_of g ix c == Some (t.clone ()))).cloned ()).collect () : Vec String
   ([t.clone ()].into_iter ().chain subs).collect ()
 
--- A card's size: open, or by what it shows (a latest line, a todo bar).
+-- A card's size: open, or by what it shows (a latest line; a todo bar, or
+-- Allow once for the request it waits on: the same row under the latest line).
 size_of : &Graph -> &Index -> &String -> &BTreeSet String -> bool -> (f64, f64)
 size_of g ix c opened sub =
   n = g.nodes.get (c.as_str ())
   has_todo = n.is_some_and (\n -> (node_prop n "todo").is_some ())
   latest = n.is_some_and (\n -> (node_prop n "last").is_some ()) || (ins_of ix c).iter ().any (\e -> e.pred == "part_of" || e.pred == "session")
   h =
-    | has_todo = card_todo
+    | has_todo || asks g ix c = card_todo
     | latest = card_h
     | _      = card_short
   _sub = sub
   | opened.contains (c) = (open_w, open_h)
   | _                   = (card_w, h)
+
+-- Whether a card's session waits on a permission request: one that names it
+-- (`session`, `part_of`) or that it `waits_for`.
+asks : &Graph -> &Index -> &str -> bool
+asks g ix c =
+  is_request = \id -> (g.nodes.get (id)).is_some_and (\n -> n.kind == Kind::PermissionRequest)
+  ins = ins_of ix c
+  outs = outs_of ix c
+  named = ins.iter ().any (\e -> is_request (e.from.as_str ()))
+  waited = outs.iter ().any (\e -> is_request (e.to.as_str ()))
+  named || waited
 
 -- Whether a block holds an open card.
 holds_open : &(String, Column) -> &BTreeSet String -> bool
@@ -1012,7 +1526,7 @@ test "a fork sits beside the session whose turn it forked from, both in view"
 test "artifacts sit beside what touched them, outside things go elsewhere"
   t = demo_laid ()
   l = t.1
-  file = &l.bodies["file:src/credential.vlt"]
+  file = &l.bodies["branch:agent/s2-gw-expiry"]
   s2 = &l.bodies["agent:s2"]
   assert_eq! \-> file.role \-> Chip
   assert! \-> inside file (&l.bodies["host:drakkar"])
@@ -1036,7 +1550,10 @@ test "opening a card grows it, and changes no one's membership"
   opened = ["agent:s2".to_string ()].into_iter ().collect () : BTreeSet String
   o = laid_out (&g) (&v) (&opened)
   assert! \-> o.bodies["agent:s2"].h > l.bodies["agent:s2"].h * 3.0
-  assert_eq! \-> (o.bodies.keys ().collect () : Vec (&String)) \-> (l.bodies.keys ().collect () : Vec (&String))
+  assert! \-> l.bodies.keys ().all (\k -> o.bodies.contains_key (k.as_str ()))
+  -- Opening adds no box: its files are in the chain already.
+  more = ((o.bodies.keys ().filter (\k -> !l.bodies.contains_key (k.as_str ()))).cloned ()).collect () : Vec String
+  assert! \-> more.is_empty ()
   -- The rest of the slot's column moves down, still inside the host.
   assert! \-> inside (&o.bodies["agent:review"]) (&o.bodies["host:drakkar"])
 
@@ -1104,29 +1621,29 @@ test "five thousand nodes lay out, and only what is on screen is drawn"
   assert! \-> seen < l.bodies.len () / 10
   assert! \-> ms.len () < 2000
 
-test "a repository and its branch sit in the host they are part of"
-  cs = [ Change::NodeUp (node "host:d" Kind::Host 1)
+test "a session's file under a branch of two sessions: the arrow is of the session that touched it; the branch's is of both"
+  g = graph_of $ [ Change::NodeUp (node "host:d" Kind::Host 1)
+       , Change::NodeUp (node "agent:a" Kind::Agent 1)
+       , Change::EdgeUp (edge "e1" "agent:a" "host:d" "on" 1)
+       , Change::NodeUp (node "agent:b" Kind::Agent 1)
+       , Change::EdgeUp (edge "e2" "agent:b" "host:d" "on" 1)
        , Change::NodeUp (node "repo:r" Kind::Repository 1)
-       , Change::EdgeUp (edge "e1" "repo:r" "host:d" "part_of" 1)
-       , Change::NodeUp (node "branch:b" (crate::model::kind_of "Branch") 1)
-       , Change::EdgeUp (edge "e2" "branch:b" "repo:r" "part_of" 1)
+       , Change::NodeUp (node "branch:m" (crate::model::kind_of "Branch") 1)
+       , Change::EdgeUp (edge "e3" "branch:m" "repo:r" "part_of" 1)
+       , Change::EdgeUp (edge "e4" "agent:a" "branch:m" "on_branch" 1)
+       , Change::EdgeUp (edge "e5" "agent:b" "branch:m" "on_branch" 1)
+       , Change::NodeUp (node "file:f" (crate::model::kind_of "File") 1)
+       , Change::EdgeUp (edge "e6" "file:f" "repo:r" "part_of" 1)
+       , Change::EdgeUp (edge "e7" "agent:b" "file:f" "edited" 1)
        ].to_vec ()
-  ds = ((cs.into_iter ().enumerate ()).map (\p -> delta ((p.0 as u64) + 1) 1 p.1)).collect () : Vec Delta
-  g = apply_all empty (&ds)
   v = view_of (&g) Lens::Everything (&BTreeSet::new ())
   l = laid_out (&g) (&v) (&BTreeSet::new ())
-  assert_eq! \-> l.bodies["repo:r"].parent \-> Some ("host:d".to_string ())
-  assert_eq! \-> l.bodies["branch:b"].parent \-> Some ("host:d".to_string ())
-  assert! \-> !l.bodies.contains_key (elsewhere ().as_str ())
-
-test "a session's chips sit right beside it, in its container"
-  t = demo_laid ()
-  l = t.1
-  s2 = &l.bodies["agent:s2"]
-  file = &l.bodies["file:src/credential.vlt"]
-  assert_eq! \-> file.parent \-> s2.parent
-  assert! \-> file.x > s2.x + s2.w && file.x < s2.x + s2.w + 40.0
-  assert! \-> (file.y - s2.y).abs () < s2.h
+  both = [s "agent:a", s "agent:b"].to_vec ()
+  assert_eq! \-> arrow (&l) "repo:r" "branch:m" \-> Some (both)
+  assert_eq! \-> arrow (&l) "branch:m" "file:f" \-> Some ([s "agent:b"].to_vec ())
+  assert_eq! \-> (l.chain.len (), l.tally["host:d"]) \-> (4, (1, 1, 1))
+  -- Each thing once.
+  assert_eq! \-> (l.bodies.keys ().filter (\k -> k.starts_with "repo:" || k.starts_with "branch:" || k.starts_with "file:")).count () \-> 3
 
 test "an offline host keeps what it showed, below why it is not reachable"
   t = demo_laid ()
@@ -1137,6 +1654,26 @@ test "an offline host keeps what it showed, below why it is not reachable"
   off = laid_out (&g) (&v) (&BTreeSet::new ())
   dy = off.bodies["agent:s2"].y - off.bodies["host:drakkar"].y - (t.1.bodies["agent:s2"].y - t.1.bodies["host:drakkar"].y)
   assert! \-> (dy - why_h).abs () < 0.01
+
+test "a host with figures has their room under its header: its sessions lower, an empty region taller, no region over another"
+  t = demo_laid ()
+  g = apply_all empty (&crate::demo::figures ())
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  host = &l.bodies["host:drakkar"]
+  band = region_band (&g) "host:drakkar" host.w
+  assert! \-> band > 0.0 && band == crate::sys::band_h host.w
+  dy = l.bodies["agent:s2"].y - host.y - (t.1.bodies["agent:s2"].y - t.1.bodies["host:drakkar"].y)
+  assert! \-> (dy - band).abs () < 0.01
+  assert! \-> (region_top (&g) "host:drakkar" host.w - region_top (&t.0) "host:drakkar" host.w - band).abs () < 0.01
+  -- Without figures, and for what is no node: no room.
+  assert_eq! \-> [region_band (&t.0) "host:drakkar" host.w, region_band (&g) "host:none" host.w].to_vec () \-> [0.0, 0.0].to_vec ()
+  -- mimir holds nothing: it is taller by its figures' room.
+  m = &l.bodies["host:mimir"]
+  assert! \-> (m.h - t.1.bodies["host:mimir"].h - crate::sys::band_h m.w).abs () < 0.01
+  regions = ((l.bodies.values ()).filter (\b -> b.role == Role::Region)).collect () : Vec (&Body)
+  assert! \-> regions.len () >= 4
+  assert! \-> (regions.iter ().enumerate ()).all (\p -> ((regions.iter ()).skip (p.0 + 1)).all (\o -> !overlap p.1 o))
 
 test "the target: muninn's one session fills its region, an open card's chips line up with it"
   g = apply_all empty (&crate::demo::target ())
@@ -1153,7 +1690,8 @@ test "the target: muninn's one session fills its region, an open card's chips li
   s2 = &l.bodies["agent:s2"]
   branch = &l.bodies["branch:agent/s2-gw-expiry"]
   review = &l.bodies["agent:review"]
-  assert! \-> (branch.y - s2.y - chips_dy).abs () < 0.01
+  -- Its branch is in the chain, at the open card's height, right of it.
+  assert! \-> (branch.y - s2.y).abs () < 0.01 && branch.x >= s2.x + s2.w + chain_gap
   assert! \-> (review.y - s2.y - subs_dy).abs () < 0.01
   pr = &l.bodies["pr:2"]
   gh = &l.bodies[elsewhere ().as_str ()]
@@ -1186,3 +1724,408 @@ test "a file or a commit left behind by a session that went is not drawn elsewhe
   lp = laid_out (&pr) (&view_of (&pr) Lens::Everything (&BTreeSet::new ())) (&BTreeSet::new ())
   assert! \-> lp.bodies.contains_key ("pr:2")
   assert! \-> lp.bodies.contains_key (elsewhere ().as_str ())
+
+@cfg test
+crowded_laid : (Graph, Layout)
+crowded_laid =
+  g = apply_all empty (&crate::demo::crowded ())
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  (g, l)
+
+-- The sessions an arrow of the chain is of, when it is there.
+@cfg test
+arrow : &Layout -> &str -> &str -> Option (Vec String)
+arrow l from to = (l.chain.iter ().find (\k -> k.from == from && k.to == to)).map (\k -> (k.users.iter ().cloned ()).collect ())
+
+@cfg test
+graph_of : Vec Change -> Graph
+graph_of cs = apply_all empty (&(((cs.into_iter ().enumerate ()).map (\p -> delta ((p.0 as u64) + 1) 1 p.1)).collect () : Vec Delta))
+
+test "the chain: what a live session uses is a column a kind at the right of its host, an arrow from the session to its branch and from the branch to each file"
+  t = demo_laid ()
+  l = t.1
+  host = s "host:drakkar"
+  s2 = &l.bodies["agent:s2"]
+  branch = &l.bodies["branch:agent/s2-gw-expiry"]
+  cred = &l.bodies["file:src/credential.vlt"]
+  proxy = &l.bodies["file:src/proxy.vlt"]
+  -- The host's own, not the slot's, right of every card by the arrows' room.
+  assert_eq! \-> [branch.parent.clone (), proxy.parent.clone ()].to_vec () \-> [Some (host.clone ()), Some (host.clone ())].to_vec ()
+  right = ((l.bodies.iter ().filter (\kv -> kv.1.role == Card && (ancestors (&l) kv.0).contains (&host))).map (\kv -> kv.1.x + kv.1.w)).fold zero (\a b -> a.max b)
+  assert! \-> branch.x >= right + chain_gap - 0.01
+  -- A column a kind, `chain_gap` apart; no repository is known, so none has room.
+  assert! \-> (cred.x - branch.x - chip_w - chain_gap).abs () < 0.01 && (proxy.x - cred.x).abs () < 0.01
+  -- The branch at its session's height, its files from the branch's height down.
+  assert! \-> (branch.y - s2.y).abs () < 0.01 && (cred.y - branch.y).abs () < 0.01
+  assert! \-> (proxy.y - cred.y - chip_h - chain_step).abs () < 0.01
+  -- Three arrows, all s2's; none skips the branch.
+  assert_eq! \-> l.chain.len () \-> 3
+  assert_eq! \-> arrow (&l) "agent:s2" "branch:agent/s2-gw-expiry" \-> Some ([s "agent:s2"].to_vec ())
+  assert_eq! \-> arrow (&l) "branch:agent/s2-gw-expiry" "file:src/proxy.vlt" \-> Some ([s "agent:s2"].to_vec ())
+  assert_eq! \-> arrow (&l) "agent:s2" "file:src/proxy.vlt" \-> None
+  assert_eq! \-> (l.tally["host:drakkar"], l.tally["host:muninn"]) \-> ((0, 1, 2), (0, 0, 0))
+  assert! \-> l.tucked.is_empty ()
+  assert_eq! \-> l.uses \-> live_uses (&t.0)
+  -- Sessions stand beside s2, between it and the chain: its arrow has a
+  -- lane over them, above its slot and under the host's header. The
+  -- branch's arrows have a free way.
+  own = (l.chain.iter ().find (\k -> k.from == "agent:s2")).and_then (\k -> k.lane)
+  assert! \-> own.is_some_and (\y -> y < s2.y && y > l.bodies[host.as_str ()].y)
+  assert! \-> (l.chain.iter ().filter (\k -> k.from.starts_with "branch:")).all (\k -> k.lane.is_none ())
+
+@cfg test
+boxed : f64 -> f64 -> f64 -> f64 -> Role -> Option (&str) -> Body
+boxed x y w h role parent = Body {
+  x,
+  y,
+  w,
+  h,
+  role,
+  parent = parent.map (\p -> p.to_string ()),
+  label = String::new (),
+}
+
+test "an arrow's lane: none while its way is free; over a card that stands in it, above that card and above the slot its own card is in"
+  mut bodies = BTreeMap::new ()
+  bodies.insert (s "h") (boxed 0.0 0.0 1100.0 400.0 Region None)
+  bodies.insert (s "slot") (boxed 16.0 50.0 300.0 200.0 Container (Some "h"))
+  bodies.insert (s "a") (boxed 32.0 70.0 280.0 100.0 Card (Some "slot"))
+  bodies.insert (s "t") (boxed 800.0 70.0 chip_w chip_h Chip (Some "h"))
+  bodies.insert (s "u") (boxed 1108.0 70.0 chip_w chip_h Chip (Some "h"))
+  assert_eq! \-> lane_of (&bodies) "a" "t" \-> None
+  -- A card beside it, lower than the slot's top: the lane is over the slot.
+  bodies.insert (s "b") (boxed 340.0 60.0 280.0 100.0 Card (Some "h"))
+  assert_eq! \-> lane_of (&bodies) "a" "t" \-> Some (50.0 - lane_rise)
+  assert_eq! \-> (outer_top (&bodies) "a", outer_top (&bodies) "b", outer_top (&bodies) "nope") \-> (50.0, 60.0, f64::MAX)
+  -- A higher one: over that.
+  bodies.insert (s "b") (boxed 340.0 30.0 280.0 100.0 Card (Some "h"))
+  assert_eq! \-> lane_of (&bodies) "a" "t" \-> Some (30.0 - lane_rise)
+  -- One that is not at the arrow's height is not in its way.
+  bodies.insert (s "b") (boxed 340.0 200.0 280.0 100.0 Card (Some "h"))
+  assert_eq! \-> lane_of (&bodies) "a" "t" \-> None
+  -- A chip of the chain between a card and what it reaches a column on is in the way too.
+  assert_eq! \-> lane_of (&bodies) "a" "u" \-> Some (50.0 - lane_rise)
+  -- Chip to chip, a column on: free. An end that is not laid out: none.
+  assert_eq! \-> (lane_of (&bodies) "t" "u", lane_of (&bodies) "a" "nope") \-> (None, None)
+
+test "once the branch's repository is known the chain is three columns: session, repository, branch, files"
+  g0 = apply_all empty (&crate::demo::history ())
+  more = [ delta 900 9 (Change::NodeUp (node "repo:id_vgateway" Kind::Repository 9))
+         , delta 901 9 (Change::EdgeUp (edge "in" "branch:agent/s2-gw-expiry" "repo:id_vgateway" "in" 9))
+         ].to_vec ()
+  g = apply_all g0 (&more)
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  repo = &l.bodies["repo:id_vgateway"]
+  branch = &l.bodies["branch:agent/s2-gw-expiry"]
+  proxy = &l.bodies["file:src/proxy.vlt"]
+  assert! \-> (branch.x - repo.x - chip_w - chain_gap).abs () < 0.01 && (proxy.x - branch.x - chip_w - chain_gap).abs () < 0.01
+  assert! \-> (repo.y - l.bodies["agent:s2"].y).abs () < 0.01 && (branch.y - repo.y).abs () < 0.01
+  assert_eq! \-> l.chain.len () \-> 4
+  assert_eq! \-> arrow (&l) "agent:s2" "repo:id_vgateway" \-> Some ([s "agent:s2"].to_vec ())
+  assert_eq! \-> arrow (&l) "repo:id_vgateway" "branch:agent/s2-gw-expiry" \-> Some ([s "agent:s2"].to_vec ())
+  assert_eq! \-> arrow (&l) "agent:s2" "branch:agent/s2-gw-expiry" \-> None
+  assert_eq! \-> l.tally["host:drakkar"] \-> (1, 1, 2)
+
+test "a repository and a branch no session uses are not laid out; their host is, and the lens still shows them"
+  g = graph_of $ [ Change::NodeUp (node "host:d" Kind::Host 1)
+       , Change::NodeUp (node "repo:r" Kind::Repository 1)
+       , Change::EdgeUp (edge "e1" "repo:r" "host:d" "part_of" 1)
+       , Change::NodeUp (node "branch:b" (crate::model::kind_of "Branch") 1)
+       , Change::EdgeUp (edge "e2" "branch:b" "repo:r" "part_of" 1)
+       , Change::NodeUp (node "worktree:w" Kind::Worktree 1)
+       , Change::EdgeUp (edge "e3" "worktree:w" "repo:r" "checkout_of" 1)
+       ].to_vec ()
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  keys = (l.bodies.keys ().cloned ()).collect () : Vec String
+  assert_eq! \-> keys \-> [s "host:d"].to_vec ()
+  assert! \-> l.places.contains_key ("repo:r") && l.places.contains_key ("branch:b")
+  assert! \-> l.chain.is_empty () && l.tally["host:d"] == (0, 0, 0)
+
+test "the crowded host: only what its sessions use is laid out, a repository two sessions share once, its long column of files by folder"
+  t = crowded_laid ()
+  l = t.1
+  host = s "host:drakkar"
+  own = \role -> (l.bodies.values ().filter (\b -> b.role == role && b.parent == Some (host.clone ()))).count ()
+  -- 3 repositories, 4 branches and 13 files of the 4, 24 and 24 there are.
+  assert_eq! \-> l.tally[host.as_str ()] \-> (3, 4, 13)
+  assert_eq! \-> (own Chip, own Folder) \-> (20, 3)
+  assert! \-> !l.bodies.contains_key ("repo:id_vpilot") && !l.bodies.contains_key ("branch:id_vatlas/agent/v03-work") && !l.bodies.contains_key ("file:id_vgateway/src/part2.vlt")
+  -- id_vatlas is there once: c1's arrow and c5's both end at it, and it has an arrow to the branch of each.
+  assert_eq! \-> arrow (&l) "agent:c1" "repo:id_vatlas" \-> Some ([s "agent:c1"].to_vec ())
+  assert_eq! \-> arrow (&l) "agent:c5" "repo:id_vatlas" \-> Some ([s "agent:c5"].to_vec ())
+  assert_eq! \-> arrow (&l) "repo:id_vatlas" "branch:id_vatlas/agent/v01-work" \-> Some ([s "agent:c1"].to_vec ())
+  assert_eq! \-> arrow (&l) "repo:id_vatlas" "branch:id_vatlas/agent/v02-work" \-> Some ([s "agent:c5"].to_vec ())
+  assert_eq! \-> arrow (&l) "branch:id_vatlas/agent/v01-work" "file:id_vatlas/src/part1.vlt" \-> Some ([s "agent:c1"].to_vec ())
+  -- c5 is on v02 and touched nothing of id_vatlas: no file under that branch.
+  assert! \-> !l.chain.iter ().any (\k -> k.from == "branch:id_vatlas/agent/v02-work")
+  -- Four from a session to a repository, four on to a branch, thirteen to a file.
+  assert_eq! \-> l.chain.len () \-> 4 + 4 + 13
+  -- Thirteen files are more than a column lists: rows by folder, each branch's first (its only) folder open.
+  row = folder_id "branch:id_vatlas/agent/v01-work" "src/"
+  assert_eq! \-> (l.tucked.len (), l.bodies[row.as_str ()].role) \-> (13, Folder)
+  -- Left to right: the sessions, the repositories, the branches, the files.
+  kind_x = \prefix -> ((l.bodies.iter ().filter (\kv -> kv.0.starts_with prefix && kv.1.parent == Some (host.clone ()))).map (\kv -> kv.1.x as i64)).collect () : BTreeSet i64
+  cards = ((l.bodies.values ().filter (\b -> b.role == Card)).map (\b -> b.x + b.w)).fold zero (\a b -> a.max b)
+  repos = kind_x "repo:"
+  branches = kind_x "branch:"
+  dirs = kind_x "dir:"
+  assert_eq! \-> (repos.len (), branches.len (), dirs.len ()) \-> (1, 1, 1)
+  assert! \-> cards < repos.iter ().next ().copied ().unwrap_or 0 as f64
+  assert! \-> repos.iter ().next () < branches.iter ().next () && branches.iter ().next () < dirs.iter ().next ()
+  assert! \-> l.bodies.values ().all (\b -> b.parent != Some (host.clone ()) || inside b (&l.bodies[host.as_str ()]))
+  -- Nothing overlaps.
+  bs = l.bodies.iter ().collect () : Vec (&String, &Body)
+  clash = (bs.iter ().flat_map (\a -> ((bs.iter ().filter (\b -> a.0 < b.0 && a.1.parent == b.1.parent && overlap a.1 b.1)).map (\b -> (a.0.to_string (), b.0.to_string ()))).collect () : Vec (String, String))).collect () : Vec (String, String)
+  assert_eq! \-> clash \-> Vec::new ()
+  -- A folder closed: its six files are in its row, and one arrow to the row stands for the six.
+  folds = Folds {
+    folders = [row.clone ()].into_iter ().collect (),
+  }
+  shut = laid_with (&t.0) (&view_of (&t.0) Lens::Everything (&BTreeSet::new ())) (&BTreeSet::new ()) (&folds)
+  assert! \-> !shut.bodies.contains_key ("file:id_vatlas/src/part1.vlt") && shut.bodies.contains_key (row.as_str ())
+  assert_eq! \-> arrow (&shut) "branch:id_vatlas/agent/v01-work" (&row) \-> Some ([s "agent:c1"].to_vec ())
+  assert_eq! \-> (shut.chain.len (), shut.tally[host.as_str ()]) \-> (4 + 4 + 13 - 5, (3, 4, 13))
+  -- Its sessions are one column right before the chain: every arrow's way is free.
+  assert! \-> l.chain.iter ().all (\k -> k.lane.is_none ())
+
+test "what sessions that went opened is elsewhere; a branch on no host is nowhere"
+  t = crowded_laid ()
+  l = t.1
+  assert_eq! \-> l.bodies["pr:71"].parent \-> Some (elsewhere ())
+  assert_eq! \-> l.bodies["pr:73"].parent \-> Some (elsewhere ())
+  assert! \-> !l.bodies.contains_key ("branch:gone/agent/left-behind")
+  -- Elsewhere holds the PRs and nothing else.
+  there = (l.bodies.values ().filter (\b -> b.parent == Some (elsewhere ()))).count ()
+  assert_eq! \-> there \-> 2
+
+test "a lens that leaves the sessions out still shows what the live ones use: the things, the arrows between them, none from a card"
+  t = demo_laid ()
+  mut v = view_of (&t.0) Lens::Everything (&BTreeSet::new ())
+  v.nodes.retain (\id -> id.starts_with "host:" || id.starts_with "branch:" || id.starts_with "file:")
+  l = laid_out (&t.0) (&v) (&BTreeSet::new ())
+  assert! \-> !l.bodies.contains_key ("agent:s2")
+  assert! \-> l.bodies.contains_key ("branch:agent/s2-gw-expiry") && l.bodies.contains_key ("file:src/proxy.vlt") && l.bodies.contains_key ("file:src/credential.vlt")
+  assert_eq! \-> l.chain.len () \-> 2
+  assert_eq! \-> arrow (&l) "branch:agent/s2-gw-expiry" "file:src/proxy.vlt" \-> Some ([s "agent:s2"].to_vec ())
+test "a stopped session uses nothing: its branch is not laid out, opened or not; a live one's is, with its arrow"
+  mut gone = node "agent:b" Kind::Agent 1
+  gone.props := [("state".to_string (), "stopped".to_string ())].to_vec ()
+  g = graph_of $ [ Change::NodeUp (node "host:d" Kind::Host 1)
+       , Change::NodeUp (node "agent:a" Kind::Agent 1)
+       , Change::EdgeUp (edge "e1" "agent:a" "host:d" "on" 1)
+       , Change::NodeUp gone
+       , Change::EdgeUp (edge "e2" "agent:b" "host:d" "on" 1)
+       , Change::NodeUp (node "branch:x" (crate::model::kind_of "Branch") 1)
+       , Change::EdgeUp (edge "e3" "agent:a" "branch:x" "on_branch" 1)
+       , Change::NodeUp (node "branch:y" (crate::model::kind_of "Branch") 1)
+       , Change::EdgeUp (edge "e4" "agent:b" "branch:y" "on_branch" 1)
+       , Change::NodeUp (node "worktree:a" Kind::Worktree 1)
+       , Change::EdgeUp (edge "e5" "agent:a" "worktree:a" "works_in" 1)
+       , Change::NodeUp (node "worktree:b" Kind::Worktree 1)
+       , Change::EdgeUp (edge "e6" "agent:b" "worktree:b" "works_in" 1)
+       ].to_vec ()
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  assert! \-> l.bodies.contains_key ("branch:x") && !l.bodies.contains_key ("branch:y")
+  assert_eq! \-> arrow (&l) "agent:a" "branch:x" \-> Some ([s "agent:a"].to_vec ())
+  assert_eq! \-> (l.chain.len (), l.tally["host:d"]) \-> (1, (0, 1, 0))
+  -- The whole relation still knows what b was on; the live part does not.
+  assert_eq! \-> used_branches (&uses (&g)) "agent:b" None \-> [s "branch:y"].to_vec ()
+  assert! \-> (used_branches (&l.uses) "agent:b" None).is_empty ()
+  assert_eq! \-> used_branches (&l.uses) "agent:a" None \-> [s "branch:x"].to_vec ()
+  assert_eq! \-> used (&l.uses) \-> [s "branch:x"].into_iter ().collect ()
+  -- A live session's worktree stays by its card; a stopped one's is not laid out.
+  assert_eq! \-> l.bodies["worktree:a"].parent \-> l.bodies["agent:a"].parent
+  assert! \-> !l.bodies.contains_key ("worktree:b")
+  -- Opened, the stopped session still uses nothing of the chain.
+  o = laid_out (&g) (&v) (&(["agent:b".to_string ()].into_iter ().collect () : BTreeSet String))
+  assert! \-> !o.bodies.contains_key ("branch:y") && o.bodies.contains_key ("branch:x")
+  -- An ended one is gone the same way.
+  mut over = node "agent:b" Kind::Agent 1
+  over.props := [("state".to_string (), "ended".to_string ())].to_vec ()
+  ended = apply_all g (&[delta 99 2 (Change::NodeUp over)].to_vec ())
+  assert! \-> (used_branches (&live_uses (&ended)) "agent:b" None).is_empty ()
+
+@cfg test
+s : &str -> String
+s x = x.to_string ()
+test "what a session uses: its repositories, their branches, its files; what no session uses is in no chain"
+  g = graph_of $ [ Change::NodeUp (node "host:d" Kind::Host 1)
+       , Change::NodeUp (node "agent:a" Kind::Agent 1)
+       , Change::EdgeUp (edge "e1" "agent:a" "host:d" "on" 1)
+       , Change::NodeUp (node "agent:b" Kind::Agent 1)
+       , Change::EdgeUp (edge "e2" "agent:b" "host:d" "on" 1)
+       , Change::NodeUp (node "repo:r" Kind::Repository 1)
+       , Change::NodeUp (node "repo:q" Kind::Repository 1)
+       , Change::NodeUp (node "repo:unused" Kind::Repository 1)
+       -- a is on a branch of r, and on one of no repository it knows.
+       , Change::NodeUp (node "branch:r/x" (crate::model::kind_of "Branch") 1)
+       , Change::EdgeUp (edge "e3" "branch:r/x" "repo:r" "part_of" 1)
+       , Change::EdgeUp (edge "e4" "agent:a" "branch:r/x" "on_branch" 1)
+       , Change::NodeUp (node "branch:loose" (crate::model::kind_of "Branch") 1)
+       , Change::EdgeUp (edge "e5" "agent:a" "branch:loose" "on_branch" 1)
+       -- r has a branch nobody is on.
+       , Change::NodeUp (node "branch:r/old" (crate::model::kind_of "Branch") 1)
+       , Change::EdgeUp (edge "e6" "branch:r/old" "repo:r" "part_of" 1)
+       -- A tool call of a's turn edited one file; nobody touched the other.
+       , Change::NodeUp (node "turn:a/1" (crate::model::kind_of "Turn") 1)
+       , Change::EdgeUp (edge "e7" "turn:a/1" "agent:a" "part_of" 1)
+       , Change::NodeUp (node "tool:a/1" (crate::model::kind_of "ToolCall") 1)
+       , Change::EdgeUp (edge "e8" "tool:a/1" "turn:a/1" "part_of" 1)
+       , Change::NodeUp (node "file:r/a.vlt" (crate::model::kind_of "File") 1)
+       , Change::EdgeUp (edge "e9" "tool:a/1" "file:r/a.vlt" "edited" 1)
+       , Change::EdgeUp (edge "e10" "file:r/a.vlt" "repo:r" "part_of" 1)
+       , Change::NodeUp (node "file:r/b.vlt" (crate::model::kind_of "File") 1)
+       , Change::EdgeUp (edge "e11" "file:r/b.vlt" "repo:r" "part_of" 1)
+       -- b works in q itself, on no branch, and wrote a file of q and one of no repository.
+       , Change::EdgeUp (edge "e12" "agent:b" "repo:q" "works_in" 1)
+       , Change::NodeUp (node "file:q/c.vlt" (crate::model::kind_of "File") 1)
+       , Change::EdgeUp (edge "e13" "agent:b" "file:q/c.vlt" "wrote" 1)
+       , Change::EdgeUp (edge "e14" "file:q/c.vlt" "repo:q" "part_of" 1)
+       , Change::NodeUp (node "file:notes" (crate::model::kind_of "File") 1)
+       , Change::EdgeUp (edge "e15" "agent:b" "file:notes" "wrote" 1)
+       ].to_vec ()
+  u = uses (&g)
+  assert_eq! \-> used_repos (&u) "agent:a" \-> [s "repo:r"].to_vec ()
+  assert_eq! \-> used_repos (&u) "agent:b" \-> [s "repo:q"].to_vec ()
+  -- A repository's branches the session is on; one of no repository goes with any.
+  assert_eq! \-> used_branches (&u) "agent:a" (Some "repo:r") \-> [s "branch:loose", s "branch:r/x"].to_vec ()
+  assert_eq! \-> used_branches (&u) "agent:a" None \-> [s "branch:loose"].to_vec ()
+  assert! \-> (used_branches (&u) "agent:b" (Some "repo:q")).is_empty ()
+  -- Its files of that repository; one of no repository goes with any.
+  assert_eq! \-> used_files (&u) "agent:a" (Some "repo:r") \-> [s "file:r/a.vlt"].to_vec ()
+  assert_eq! \-> used_files (&u) "agent:b" (Some "repo:q") \-> [s "file:notes", s "file:q/c.vlt"].to_vec ()
+  assert_eq! \-> used_files (&u) "agent:b" (Some "repo:r") \-> [s "file:notes"].to_vec ()
+  -- A thing's repository, by its own edge.
+  assert_eq! \-> (u.within.get ("branch:r/x"), u.within.get ("branch:loose")) \-> (Some (&s "repo:r"), None)
+  -- What some session uses; the rest is nobody's.
+  all = used (&u)
+  assert_eq! \-> all.len () \-> 7
+  assert! \-> !all.contains ("repo:unused") && !all.contains ("branch:r/old") && !all.contains ("file:r/b.vlt")
+  -- A session that uses nothing, and one that is not there.
+  assert! \-> (used_repos (&u) "agent:none").is_empty () && (used_files (&u) "agent:none" None).is_empty ()
+  assert_eq! \-> uses (&graph_of (Vec::new ())) \-> Uses::default ()
+  -- All of them live: the live sessions' part is the whole.
+  assert_eq! \-> live_uses (&g) \-> u
+  -- a's chain as arrows: to its repository; to its branch there from the
+  -- repository, to the one of no repository from itself; to its file from
+  -- both branches (one is r's, the other goes with any).
+  assert_eq! \-> chain_pairs (&u) "agent:a" \-> [(s "agent:a", s "repo:r", s "agent:a"), (s "agent:a", s "branch:loose", s "agent:a"), (s "repo:r", s "branch:r/x", s "agent:a"), (s "branch:loose", s "file:r/a.vlt", s "agent:a"), (s "branch:r/x", s "file:r/a.vlt", s "agent:a")].to_vec ()
+  -- b is on no branch: its file of q comes from q, the one of no repository from b itself.
+  assert_eq! \-> chain_pairs (&u) "agent:b" \-> [(s "agent:b", s "repo:q", s "agent:b"), (s "agent:b", s "file:notes", s "agent:b"), (s "repo:q", s "file:q/c.vlt", s "agent:b")].to_vec ()
+  assert! \-> (chain_pairs (&u) "agent:none").is_empty ()
+
+@cfg test
+file_up : &str -> &str -> Change
+file_up id label = Change::NodeUp (Node {
+  label = label.to_string (),
+  ...node id (crate::model::kind_of "File") 1
+})
+
+@cfg test
+filed : Graph
+filed =
+  graph_of $ [ Change::NodeUp (node "host:d" Kind::Host 1)
+       , Change::NodeUp (node "agent:a" Kind::Agent 1)
+       , Change::EdgeUp (edge "e1" "agent:a" "host:d" "on" 1)
+       , file_up "file:1" "src/a.vlt"
+       , Change::EdgeUp (edge "e2" "agent:a" "file:1" "edited" 1)
+       , file_up "file:2" "src/b.vlt"
+       , Change::EdgeUp (edge "e3" "agent:a" "file:2" "edited" 1)
+       , file_up "file:3" "docs/x.md"
+       , Change::EdgeUp (edge "e4" "agent:a" "file:3" "edited" 1)
+       , file_up "file:4" "README.md"
+       , Change::EdgeUp (edge "e5" "agent:a" "file:4" "edited" 1)
+       ].to_vec ()
+
+test "a few files are chips of their own, shown without opening a card; with no branch and no repository their arrows come from the session"
+  g = filed ()
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  keys = (l.bodies.keys ().cloned ()).collect () : Vec String
+  assert_eq! \-> keys \-> [s "agent:a", s "file:1", s "file:2", s "file:3", s "file:4", host_group "host:d", s "host:d"].to_vec ()
+  assert! \-> l.tucked.is_empty ()
+  assert_eq! \-> l.tally["host:d"] \-> (0, 0, 4)
+  assert_eq! \-> l.chain.len () \-> 4
+  assert_eq! \-> arrow (&l) "agent:a" "file:3" \-> Some ([s "agent:a"].to_vec ())
+  -- One column, `chain_gap` right of the card, top to bottom from the card's height.
+  a = &l.bodies["agent:a"]
+  f1 = &l.bodies["file:1"]
+  assert! \-> (f1.x - a.x - a.w - pad - chain_gap).abs () < 0.01
+  assert! \-> (f1.y - a.y).abs () < 0.01 && f1.role == Chip && f1.parent == Some (s "host:d")
+  assert! \-> ["file:2", "file:3", "file:4"].iter ().all (\f -> (l.bodies[*f].x - f1.x).abs () < 0.01 && l.bodies[*f].y > f1.y)
+  -- Opening the card moves none of it out of the chain.
+  opened = ["agent:a".to_string ()].into_iter ().collect () : BTreeSet String
+  o = laid_out (&g) (&v) (&opened)
+  okeys = (o.bodies.keys ().cloned ()).collect () : Vec String
+  assert_eq! \-> okeys \-> keys
+  assert_eq! \-> o.chain \-> l.chain
+
+-- One session on a branch, with ten files under three folders: more than
+-- a column lists one by one.
+@cfg test
+filed_long : Graph
+filed_long =
+  base = [ Change::NodeUp (node "host:d" Kind::Host 1)
+         , Change::NodeUp (node "agent:a" Kind::Agent 1)
+         , Change::EdgeUp (edge "e1" "agent:a" "host:d" "on" 1)
+         , Change::NodeUp (node "branch:b" (crate::model::kind_of "Branch") 1)
+         , Change::EdgeUp (edge "e2" "agent:a" "branch:b" "on_branch" 1)
+         ].to_vec ()
+  paths = ["Cargo.toml", "README.md", "docs/x.md", "docs/y.md", "src/a.vlt", "src/b.vlt", "src/c.vlt", "src/d.vlt", "src/e.vlt", "src/f.vlt"]
+  files = ((paths.iter ().enumerate ()).flat_map (\p -> [file_up (&"file:{p.0}") p.1, Change::EdgeUp (edge (&"f{p.0}") "agent:a" (&"file:{p.0}") "edited" 1)])).collect () : Vec Change
+  graph_of ((base.into_iter ().chain files).collect ())
+
+test "a long column of files is rows by folder under their branch: its first folder open, the others closed; an arrow to a closed folder's file ends at the folder's row"
+  g = filed_long ()
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  root = folder_id "branch:b" "./"
+  docs = folder_id "branch:b" "docs/"
+  src = folder_id "branch:b" "src/"
+  assert_eq! \-> [l.bodies[root.as_str ()].role, l.bodies[docs.as_str ()].role, l.bodies[src.as_str ()].role].to_vec () \-> [Folder, Folder, Folder].to_vec ()
+  assert_eq! \-> l.bodies[src.as_str ()].label \-> "src/"
+  -- The first folder is at its branch's height; its files are rows under it, set in.
+  readme = &l.bodies["file:1"]
+  assert_eq! \-> readme.label \-> "README.md"
+  assert! \-> (l.bodies[root.as_str ()].y - l.bodies["branch:b"].y).abs () < 1e-9
+  assert! \-> readme.y > l.bodies[root.as_str ()].y && readme.y < l.bodies[docs.as_str ()].y
+  assert! \-> (readme.x - l.bodies[root.as_str ()].x - file_inset).abs () < 1e-9
+  assert! \-> l.bodies[docs.as_str ()].y < l.bodies[src.as_str ()].y
+  -- The other folders are closed: their files are known and counted, not laid out.
+  assert! \-> !l.bodies.contains_key ("file:2") && !l.bodies.contains_key ("file:4")
+  assert_eq! \-> l.tucked["file:4"] \-> src
+  assert_eq! \-> (l.tucked.len (), l.tally["host:d"]) \-> (10, (0, 1, 10))
+  -- Arrows: the session to its branch, the branch to the two files shown
+  -- and, once each, to the two closed rows; none to the open folder's row.
+  assert_eq! \-> l.chain.len () \-> 5
+  assert_eq! \-> arrow (&l) "agent:a" "branch:b" \-> Some ([s "agent:a"].to_vec ())
+  assert_eq! \-> arrow (&l) "branch:b" (&src) \-> Some ([s "agent:a"].to_vec ())
+  assert_eq! \-> arrow (&l) "branch:b" "file:1" \-> Some ([s "agent:a"].to_vec ())
+  assert_eq! \-> arrow (&l) "branch:b" (&root) \-> None
+  -- Flipped: src/ opens, the root closes.
+  folds = Folds {
+    folders = [src.clone (), root.clone ()].into_iter ().collect (),
+  }
+  f = laid_with (&g) (&v) (&BTreeSet::new ()) (&folds)
+  assert! \-> f.bodies.contains_key ("file:4") && f.bodies.contains_key ("file:9") && !f.bodies.contains_key ("file:1")
+  assert_eq! \-> f.bodies["file:4"].label \-> "a.vlt"
+  assert! \-> f.bodies["file:4"].y < f.bodies["file:5"].y
+  assert_eq! \-> arrow (&f) "branch:b" (&root) \-> Some ([s "agent:a"].to_vec ())
+  -- Nothing overlaps.
+  bs = f.bodies.iter ().collect () : Vec (&String, &Body)
+  clash = (bs.iter ().flat_map (\a -> ((bs.iter ().filter (\b -> a.0 < b.0 && a.1.parent == b.1.parent && overlap a.1 b.1)).map (\b -> (a.0.to_string (), b.0.to_string ()))).collect () : Vec (String, String))).collect () : Vec (String, String)
+  assert_eq! \-> clash \-> Vec::new ()
+
+test "a file's folder and name are its path's"
+  assert_eq! \-> folder_of "src/app.vlt" \-> "src/"
+  assert_eq! \-> folder_of "a/b/c.vlt" \-> "a/b/"
+  assert_eq! \-> folder_of "Cargo.toml" \-> "./"
+  assert_eq! \-> file_name "a/b/c.vlt" \-> "c.vlt"
+  assert_eq! \-> file_name "Cargo.toml" \-> "Cargo.toml"
+  assert_eq! \-> folder_id "branch:b" "src/" \-> "dir:branch:b|src/"
+  -- A file the graph does not have reads as its id.
+  assert_eq! \-> label_in (&empty ()) "file:x" \-> "file:x"

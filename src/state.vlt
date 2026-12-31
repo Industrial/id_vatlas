@@ -6,14 +6,14 @@
 
 import std::collections::BTreeSet
 
-import crate::layout::{Layout, laid_out}
+import crate::layout::{Folds, Layout, laid_with}
 import crate::lens::{Lens, View, view_with, waiting_count}
 import crate::query::Saved
 import crate::nav::{Place, minimap_jump, visited}
 import crate::model::{Delta, Graph, Node, apply_all, empty, kind_name}
 import crate::actions::Action
-import crate::chat::{Chat, armed_stop, closed_reason, disarmed, mentioned, opened_reason, scrolled, toggled_thought, wanted, with_reason}
-import crate::scene::{Mark, detail_at, detail_name, marks}
+import crate::chat::{Chat, armed_stop, closed_reason, disarmed, in_past, mentioned, opened_reason, scrolled, toggled_thought, wanted, with_reason}
+import crate::scene::{Mark, detail_at, detail_name}
 import crate::view::{Camera, camera, centred_on, fitted, hit_test, panned, resized, zoomed_at}
 import crate::motion::{Motion, camera_shown, carried, drawer_shown, moving, moving_on, pulse_shown, pulsed, settled, stopped_at, ticked}
 
@@ -24,8 +24,31 @@ pub data Drawer
   = Lenses
   | History
 
+-- How the fleet is shown: the graph on the canvas (the default), or as
+-- columns (src/columns.vlt). The top bar's first control and `v` switch.
+@derive Debug Clone Copy PartialEq Eq
+pub data ViewMode
+  = Graph
+  | Columns
+
+-- A view's name: what is kept between launches, and its button's id.
+pub mode_name : ViewMode -> &'static str
+mode_name m =
+  | m == ViewMode::Columns = "columns"
+  | _                      = "graph"
+
+-- The view a name is (anything else: the graph).
+pub mode_named : &str -> ViewMode
+mode_named name =
+  | name.trim () == "columns" = ViewMode::Columns
+  | _                         = ViewMode::Graph
+
 @derive Debug Clone PartialEq
 pub data Atlas
+  -- Which view shows: the graph, or the columns.
+  pub mode     ViewMode
+  -- What is flipped on the canvas: the folder rows among a host's files.
+  pub folds    Folds
   -- The live graph, as the subscription has delivered it.
   pub graph    Graph
   -- The graph at `as_of`, while the timeline is rewound.
@@ -73,9 +96,17 @@ pub data Atlas
   pub span     crate::history::Span
   -- What is moving on screen (src/motion.vlt): off unless the window turns it on.
   pub motion   Motion
+  -- The Columns view's own: its switch, what is picked in each column,
+  -- what its pane shows, the New session form (src/columns.vlt).
+  pub cols     crate::columns::Cols
+  -- The hosts' figures: this machine's own reading, every host's trail
+  -- (src/sys.vlt).
+  pub sys      crate::sys::Sys
 
 pub atlas : i64 -> i64 -> f64 -> f64 -> Atlas
 atlas start latest width height = Atlas {
+  mode = ViewMode::Graph,
+  folds = Folds::default (),
   graph = empty (),
   past = None,
   as_of = None,
@@ -104,6 +135,8 @@ atlas start latest width height = Atlas {
   log = Vec::new (),
   span = crate::history::Span::SixHours,
   motion = Motion::default (),
+  cols = crate::columns::fresh (),
+  sys = crate::sys::Sys::default (),
 }
 
 -- The graph on screen: the past while rewound, else the live one.
@@ -122,7 +155,7 @@ pub relaid : Atlas -> Atlas
 relaid a =
   v = view (&a)
   g = (shown (&a)).clone ()
-  l = laid_out (&g) (&v) (&a.opened)
+  l = laid_with (&g) (&v) (&a.opened) (&a.folds)
   cam =
     | a.follow = fitted a.camera (&l)
     | _        = a.camera
@@ -135,29 +168,91 @@ relaid a =
   }
 
 -- A batch from the subscription. While rewound, the live graph still moves
--- on; the screen does not.
+-- on; the screen does not. A host's figures (src/sys.vlt) arrive this way
+-- every two seconds: a delta that only renews them is kept out of History
+-- and the status bar, a batch of nothing else lays nothing out again
+-- (`figures_arrived`), and this machine's own reading stays on its host
+-- where it is the newer one.
 pub received : Atlas -> Vec Delta -> Atlas
 received a batch =
+  told = crate::sys::loud (&a.graph) (&batch)
   | batch.is_empty () = a
+  | told.is_empty ()  = figures_arrived a (&batch)
   | _                 =
     latest = (((batch.iter ()).map (\d -> d.at)).max ().unwrap_or a.latest).max a.latest
     -- A selected or opened session that goes (stopped) leaves a hole where
     -- the camera was: fit what is left.
     there = ((((a.selected.iter ()).chain (a.opened.iter ())).filter (\id -> a.graph.nodes.contains_key (id.as_str ()))).cloned ()).collect () : Vec String
-    g = apply_all a.graph (&batch)
+    g = crate::sys::with_local (apply_all a.graph (&batch)) (&a.sys)
     gone = (there.iter ()).any (\id -> !g.nodes.contains_key (id.as_str ()))
-    status = "{batch.len ()} new facts, cursor {g.cursor}"
-    log = kept_log (&a.log) (&batch)
+    status = "{told.len ()} new facts, cursor {g.cursor}"
+    log = kept_log (&a.log) (&told)
+    sys = crate::sys::trailed (crate::sys::trailed_batch a.sys (&batch)) (&g)
     next = Atlas {
       graph = g,
       latest,
       status,
       log,
       follow = a.follow || gone,
+      sys,
       ...a
     }
     | next.past.is_some () = next
-    | _                    = relaid next
+    | _                    = crate::columns::arrived (relaid next)
+
+-- A batch that only renews hosts' figures: the graph and the trails move
+-- on, History, the status bar and the minimap's pulse do not, and the layout
+-- is the same unless a host's figures are its first (their room on its
+-- region, src/layout.vlt).
+figures_arrived : Atlas -> &[Delta] -> Atlas
+figures_arrived a batch =
+  latest = (((batch.iter ()).map (\d -> d.at)).max ().unwrap_or a.latest).max a.latest
+  before = crate::sys::figured (&a.graph)
+  seen = crate::sys::quiet_cursor (&a.sys) a.graph.cursor
+  g = crate::sys::with_local (apply_all a.graph (&batch)) (&a.sys)
+  kept = crate::sys::trailed (crate::sys::trailed_batch a.sys (&batch)) (&g)
+  same = crate::sys::figured (&g) == before
+  next = Atlas {
+    sys = crate::sys::Sys {
+      hush = (seen, g.cursor),
+      ...kept
+    },
+    graph = g,
+    latest,
+    ...a
+  }
+  | same || next.past.is_some () = next
+  | _                            = relaid next
+
+-- A sample of this machine (src/sys.vlt, every two seconds): its name and
+-- its figures. They go on the Host node of that name where they are newer
+-- than what the graph says of it, their time is the clock stale figures are
+-- judged against, and the trails grow.
+pub sampled_here : Atlas -> String -> Vec (String, String) -> Atlas
+sampled_here a host props =
+  before = crate::sys::figured (&a.graph)
+  now = ((crate::sys::at_of (&props)).unwrap_or a.sys.now).max a.sys.now
+  mine = crate::sys::Sys {
+    host,
+    local = props,
+    now,
+    ...a.sys
+  }
+  g = crate::sys::with_local a.graph (&mine)
+  sys = crate::sys::trailed mine (&g)
+  same = crate::sys::figured (&g) == before
+  next = Atlas {
+    graph = g,
+    sys,
+    ...a
+  }
+  | same || next.past.is_some () = next
+  | _                            = relaid next
+
+-- The time figures are judged stale against: the time History rewound to,
+-- else the later of the latest fact and this machine's last sample.
+pub figures_now : &Atlas -> i64
+figures_now a = a.as_of.unwrap_or (a.latest.max a.sys.now)
 
 pub chose_lens : Atlas -> Lens -> Atlas
 chose_lens a l = relaid $ Atlas {
@@ -205,7 +300,7 @@ hot_at ms x y = ((ms.iter ().rev ()).find_map (\m -> (hot_hit m x y).filter (\h 
 -- an open chat has prompt rows, so with none open nothing is drawn to ask.
 pub hover_under : &Atlas -> f64 -> f64 -> Option String
 hover_under a x y =
-  | a.opened.is_empty () = None
+  | (a.opened.is_empty () && a.mode != ViewMode::Columns) || a.as_of.is_some () = None
   | _                    = hover_at (&marks_of a) x y
 
 pub hover_at : &[Mark] -> f64 -> f64 -> Option String
@@ -266,12 +361,20 @@ hot_hit m px py =
 pub hotted : Atlas -> &str -> f64 -> f64 -> Atlas
 hotted a h x y =
   | h == "minimap" = minimap_jump a x y
+  -- A folder's row among a host's files opens or closes. The layout
+  -- changes; the camera stays.
+  | (h.strip_prefix "dir:") is Some _row = toggled_folder a h
   | (h.strip_prefix "think:") is Some id = Atlas {
     chat = toggled_thought (a.chat.clone ()) (id.to_string ()),
     ...a
   }
   -- A tool call's row selects the call (its breadcrumb shows) and folds or
   -- unfolds its output.
+  -- (In the Columns view the selection is the session picked: it stays.)
+  | (h.strip_prefix "row:") is Some id && a.mode == ViewMode::Columns = Atlas {
+    chat = toggled_thought (a.chat.clone ()) (id.to_string ()),
+    ...a
+  }
   | (h.strip_prefix "row:") is Some id = Atlas {
     selected = Some (id.to_string ()),
     chat = toggled_thought (a.chat.clone ()) (id.to_string ()),
@@ -287,6 +390,8 @@ hotted a h x y =
   }
   -- Stop asks first: the icon arms it (or, again, disarms it); Stop session
   -- beside it is the command (the shell's), and disarms.
+  -- The past offers no actions: nothing arms, no reason field opens.
+  | a.as_of.is_some () && is_act h = a
   | (h.strip_prefix "stop:") is Some id = Atlas {
     chat = armed_stop (a.chat.clone ()) (id.to_string ()),
     ...a
@@ -301,7 +406,23 @@ hotted a h x y =
     chat = opened_reason (a.chat.clone ()) (id.to_string ()),
     ...a
   }
+  -- A session's directory chip opens its directory field with the
+  -- directory in it (again: closes it); "Start a new session here" in the
+  -- field is the New session form, with what the field holds.
+  | (h.strip_prefix "cwd:") is Some id = Atlas {
+    chat = crate::chat::toggled_cwd (a.chat.clone ()) (id.to_string ()) ((((shown (&a)).nodes.get (id)).map (\n -> crate::scene::dir_text n (&a.chat))).unwrap_or_default ()),
+    ...a
+  }
+  | (h.strip_prefix "newhere:") is Some id && (a.chat.dirs.cwd.clone ()) is Some (_card, text) = crate::columns::new_here (a.clone ()) id text
   | _ = a
+
+-- A hotspot that acts on a session, a request or a slot (or readies an act:
+-- Stop's arming, a reason field, the composer), not one that only changes
+-- what the window shows (a fold, a scroll, a copy, the minimap).
+pub is_act : &str -> bool
+is_act h =
+  verb = ((h.split_once ':').map (\p -> p.0)).unwrap_or h
+  ["allow", "always", "deny", "reason", "send", "compose", "fork", "retry", "edit", "stop", "stop!", "start", "cwd", "cwdfield", "newhere"].contains (&verb)
 
 -- The reason field's text changed.
 pub with_reason_text : Atlas -> String -> Atlas
@@ -310,6 +431,36 @@ with_reason_text a text = Atlas {
   ...a
 }
 
+-- A folder's row (its body's id) flipped: open to closed, closed to open.
+pub toggled_folder : Atlas -> &str -> Atlas
+toggled_folder a row = relaid $ Atlas {
+  folds = Folds {
+    folders = flipped (&a.folds.folders) row,
+  },
+  follow = false,
+  ...a
+}
+
+-- A set with `x` in it when it was not, without it when it was.
+flipped : &BTreeSet String -> &str -> BTreeSet String
+flipped set x =
+  was = set.contains (x)
+  kept = (set.iter ().filter (\s -> s.as_str () != x)).cloned ()
+  (kept.chain (([x.to_string ()].into_iter ()).filter (\_x -> !was))).collect ()
+
+-- The view switched to `mode`.
+pub with_mode : Atlas -> ViewMode -> Atlas
+with_mode a mode = Atlas {
+  mode,
+  ...a
+}
+
+-- The other view.
+pub other_mode : ViewMode -> ViewMode
+other_mode m =
+  | m == ViewMode::Graph = ViewMode::Columns
+  | _                    = ViewMode::Graph
+
 -- The reason field closed (sent, or Esc).
 pub reason_closed : Atlas -> Atlas
 reason_closed a = Atlas {
@@ -317,11 +468,15 @@ reason_closed a = Atlas {
   ...a
 }
 
--- A hotspot that is a command: an answer to a request, a send.
+-- A hotspot that is a command: an answer to a request, a send, a start in
+-- an empty slot. The past has none: what it shows is not what a command
+-- would reach now.
 pub hot_command : &Atlas -> &str -> Option (Node, Action)
 hot_command a h =
   parts = (h.split_once ':').unwrap_or ((h, ""))
   action =
+    | a.as_of.is_some ()  = None
+    | parts.0 == "start"  = Some Action::Start
     | parts.0 == "allow"  = Some Action::Allow
     | parts.0 == "always" = Some Action::AllowAlways
     | parts.0 == "send"   = Some Action::SendPrompt
@@ -389,18 +544,95 @@ composer_of m = box_of m "compose:"
 pub reason_box : &Atlas -> Option (String, f64, f64, f64, f64)
 reason_box a = (marks_of a).iter ().find_map (\m -> box_of m "reason:")
 
+-- The open directory field (its session), and its box (canvas pixels).
+pub cwd_box : &Atlas -> Option (String, f64, f64, f64, f64)
+cwd_box a = (marks_of a).iter ().find_map (\m -> box_of m "cwdfield:")
+
+-- The directory field's text box changed: what is typed is after what the
+-- field opened with (src/chat.vlt, `with_cwd`).
+pub with_cwd_text : Atlas -> String -> Atlas
+with_cwd_text a typed = Atlas {
+  chat = crate::chat::with_cwd (a.chat.clone ()) typed,
+  ...a
+}
+
+-- Backspace in the directory field's empty text box.
+pub cwd_backspaced : Atlas -> Atlas
+cwd_backspaced a = Atlas {
+  chat = crate::chat::cwd_back (a.chat.clone ()),
+  ...a
+}
+
+-- The directory field closed (Esc, or its directory went).
+pub cwd_closed : Atlas -> Atlas
+cwd_closed a = Atlas {
+  chat = crate::chat::closed_cwd (a.chat.clone ()),
+  ...a
+}
+
+-- The path `/cd PATH` in a composer asks for, when this action would send
+-- that draft as a prompt: it is the window's, not Claude's (src/ui.vlt, act).
+pub cd_wanted : &Atlas -> &Node -> Action -> Option String
+cd_wanted a n act =
+  | act == Action::SendPrompt = crate::chat::cd_of (&reply_of a (&n.id))
+  | _                         = None
+
+-- `/cd PATH` sent from a session's composer: its directory field opens
+-- with the path (none given: the session's directory), and the draft is
+-- gone: it was no prompt.
+pub cd_asked : Atlas -> &str -> String -> Atlas
+cd_asked a card path =
+  own = (((shown (&a)).nodes.get (card)).map (\n -> crate::scene::dir_text n (&a.chat))).unwrap_or_default ()
+  text =
+    | path.is_empty () = own
+    | _                = path
+  b = with_reply a (card.to_string ()) (String::new ())
+  Atlas {
+    chat = crate::chat::toggled_cwd (crate::chat::closed_cwd (b.chat.clone ())) (card.to_string ()) text,
+    ...b
+  }
+
+-- A directory went to a running session (`/add-dir`): it is one of its
+-- chip's, and the field closes.
+pub dir_added : Atlas -> &str -> &str -> Atlas
+dir_added a card path = Atlas {
+  chat = crate::chat::closed_cwd (crate::chat::with_added (a.chat.clone ()) (card.to_string ()) (path.to_string ())),
+  ...a
+}
+
+-- The person's home directory, said as `~` in a directory chip (none
+-- known: paths stay whole).
+pub at_home : Atlas -> Option String -> Atlas
+at_home a home =
+  | home is Some h = Atlas {
+    chat = crate::chat::with_home (a.chat.clone ()) h,
+    ...a
+  }
+  | _ = a
+
+-- Where a hotspot is drawn now (canvas pixels: x, y, w, h), if it is.
+pub hot_box : &Atlas -> &str -> Option (f64, f64, f64, f64)
+hot_box a name = ((marks_of a).iter ().find_map (\m -> (box_of m name).filter (\b -> b.0.is_empty ()))).map (\b -> (b.1, b.2, b.3, b.4))
+
 box_of : &Mark -> &str -> Option (String, f64, f64, f64, f64)
 box_of m prefix =
   | m is Mark::Hot x y w h action = (action.strip_prefix prefix).map (\id -> (id.to_string (), *x, *y, *w, *h))
   | _ = None
 
--- The blobs the open chats need now.
+-- The blobs the chats being read need now.
 pub blobs_wanted : &Atlas -> Vec String
-blobs_wanted a = wanted (shown a) (&a.layout) (&a.opened) (&a.chat)
+blobs_wanted a = wanted (shown a) (&a.layout) (&reading a) (&a.chat)
+
+-- The sessions whose chats are read now: the cards opened on the canvas;
+-- in the Columns view the selected session, whose chat is its pane.
+pub reading : &Atlas -> BTreeSet String
+reading a =
+  | a.mode == ViewMode::Columns = ((a.selected.iter ()).cloned ()).collect ()
+  | _                           = a.opened.clone ()
 
 pub with_chat : Atlas -> Chat -> Atlas
 with_chat a chat = Atlas {
-  chat,
+  chat = in_past chat (a.as_of.is_some ()),
   ...a
 }
 
@@ -497,15 +729,33 @@ notch_scroll = 60.0
 -- A wheel turned over the canvas at (x, y), `notches` up (positive) or
 -- down. Over an open chat whose thread scrolls (it has ▲ or ▼) it scrolls
 -- the thread, up into the past; elsewhere, or with Ctrl held (`zoom`), it
--- zooms about the pointer, in for up.
+-- zooms about the pointer, in for up. In the Columns view the canvas is
+-- the pane's chat: over it a wheel scrolls its thread (when it scrolls),
+-- and nothing zooms.
 pub wheeled : Atlas -> f64 -> f64 -> f64 -> bool -> Atlas
 wheeled a x y notches zoom =
+  | a.mode == ViewMode::Columns = pane_wheeled a x y notches
+  | _                           = canvas_wheeled a x y notches zoom
+
+canvas_wheeled : Atlas -> f64 -> f64 -> f64 -> bool -> Atlas
+canvas_wheeled a x y notches zoom =
   over = (hit_test (shown (&a)) (&a.layout) (&a.camera) x y).filter (\id -> a.opened.contains (id.as_str ()) && scrolls (&a) id)
   | !zoom && over is Some id = Atlas {
     chat = scrolled (a.chat.clone ()) id (notches * notch_scroll ()),
     ...a
   }
   | _ = zoomed_about a (notch_zoom ().powf notches) x y
+
+pane_wheeled : Atlas -> f64 -> f64 -> f64 -> Atlas
+pane_wheeled a x y notches =
+  r = crate::columns::pane_rect a.camera.width a.camera.height
+  inside = x >= r.0 && y >= r.1 && x <= r.0 + r.2 && y <= r.1 + r.3
+  over = (((crate::columns::chat_shown (&a)).map (\n -> n.id)).filter (\_id -> inside)).filter (\id -> scrolls (&a) id)
+  | over is Some id = Atlas {
+    chat = scrolled (a.chat.clone ()) id (notches * notch_scroll ()),
+    ...a
+  }
+  | _ = a
 
 -- A pinch's magnification (winit's delta: 0.1 is 10 % larger) as notches:
 -- the same zoom.
@@ -564,6 +814,7 @@ pub rewound : Atlas -> i64 -> Graph -> Atlas
 rewound a t g = relaid $ Atlas {
   past = Some g,
   as_of = Some t,
+  chat = in_past (a.chat.clone ()) true,
   status = "as of {crate::model::clock t}",
   ...a
 }
@@ -572,6 +823,7 @@ pub live : Atlas -> Atlas
 live a = relaid $ Atlas {
   past = None,
   as_of = None,
+  chat = in_past (a.chat.clone ()) false,
   status = "live".to_string (),
   ...a
 }
@@ -597,9 +849,18 @@ with_status a text = Atlas {
 -- What the canvas draws.
 pub marks_of : &Atlas -> Vec Mark
 marks_of a =
-  c = camera_now a
-  ms = marks (shown a) (&view a) (&a.layout) (&c) (a.selected.clone ()) (&a.opened) (a.as_of.unwrap_or a.latest) (&a.chat)
-  pulsed ms (crate::nav::minimap_frame (&a.layout) (&c)) (pulse_shown (&a.motion))
+  | a.mode == ViewMode::Columns = crate::columns::pane_marks a
+  | _ =
+    c = camera_now a
+    ms = crate::scene::marks_with (shown a) (&view a) (&a.layout) (&c) (a.selected.clone ()) (&a.opened) (a.as_of.unwrap_or a.latest) (&a.chat) (&a.sys) (figures_now a)
+    pulsed ms (crate::nav::minimap_frame (&a.layout) (&c)) (pulse_shown (&a.motion))
+
+-- The zoom a chat is drawn at: the camera's on the graph, 100 % in the
+-- Columns view's pane (the shell sizes its text boxes by it).
+pub chat_zoom : &Atlas -> f64
+chat_zoom a =
+  | a.mode == ViewMode::Columns = 1.0
+  | _                           = a.camera.zoom
 
 -- Motion (src/motion.vlt, spec §4.2). The camera on screen: `camera` is
 -- where the transitions put it, this is where it is on its way there.
@@ -640,12 +901,12 @@ drawer_shows a d = (drawer_now a).is_some_and (\v -> v.0 == d)
 
 -- Whether the frame clock has to keep ticking.
 pub in_motion : &Atlas -> bool
-in_motion a = moving (&a.motion) (&a.camera) a.drawer a.graph.cursor
+in_motion a = moving (&a.motion) (&a.camera) a.drawer (crate::sys::quiet_cursor (&a.sys) a.graph.cursor)
 
 -- A frame of the frame clock at `now` (ms).
 pub framed : Atlas -> f64 -> Atlas
 framed a now = Atlas {
-  motion = ticked a.motion (&a.camera) a.drawer a.graph.cursor now,
+  motion = ticked a.motion (&a.camera) a.drawer (crate::sys::quiet_cursor (&a.sys) a.graph.cursor) now,
   ...a
 }
 
@@ -767,14 +1028,20 @@ with_span a s = Atlas {
 -- palette, a drawer that Esc would close). Otherwise Esc is `escaped`.
 pub esc_interrupts : &Atlas -> Option String -> Option String
 esc_interrupts a focus =
-  over = a.palette.is_some () || a.chat.reason.is_some () || (a.drawer.is_some () && !(a.drawer == Some Drawer::Lenses && a.pinned))
+  over = a.palette.is_some () || a.chat.reason.is_some () || a.chat.dirs.cwd.is_some () || (a.drawer.is_some () && !(a.drawer == Some Drawer::Lenses && a.pinned))
+  columns = a.mode == ViewMode::Columns
   open_sel = (a.selected.clone ()).filter (\id -> a.opened.contains (id))
   is_running = \id -> ((shown a).nodes.get (id)).is_some_and (\n -> crate::model::state_of n == "running")
   -- Nothing focused or selected (a click on empty canvas): an open card that runs.
   open_running = ((a.opened.iter ()).rfind (\id -> is_running (id.as_str ()))).cloned ()
-  session = (focus.or open_sel).or open_running
+  -- The Columns view shows one chat, its pane's: Esc is that session's, and
+  -- never stops a card of the graph that is not seen.
+  in_pane = (crate::columns::chat_shown a).map (\n -> n.id)
+  session =
+    | columns = in_pane
+    | _       = (focus.or open_sel).or open_running
   running = (session.as_ref ()).is_some_and (\id -> is_running (id.as_str ()))
-  | over    = None
+  | over || a.as_of.is_some () = None
   | running = session
   | _       = None
 
@@ -786,10 +1053,12 @@ escaped a =
   last_open = open_sel.or ((a.opened.iter ().next_back ()).cloned ())
   | a.palette.is_some () = crate::nav::closed_palette a
   | a.chat.reason.is_some () = reason_closed a
+  | a.chat.dirs.cwd.is_some () = cwd_closed a
   | a.drawer.is_some () && !(a.drawer == Some Drawer::Lenses && a.pinned) = Atlas {
     drawer = None,
     ...a
   }
+  | a.mode == ViewMode::Columns = a
   | last_open is Some id = toggled_open a id
   | _ = Atlas {
     selected = None,
@@ -844,14 +1113,17 @@ test "the history arrives: the graph, its layout, a fitted camera, everything sh
   assert_eq! \-> a.graph.nodes.len () \-> (apply_all (empty ()) (&crate::demo::history ())).nodes.len ()
   assert_eq! \-> a.lens \-> Lens::Everything
   assert! \-> a.layout.bodies.contains_key ("host:mimir")
-  assert! \-> a.layout.bodies.contains_key ("file:src/credential.vlt")
+  assert! \-> a.layout.bodies.contains_key ("branch:agent/s2-gw-expiry")
+  -- What a live session uses is laid out whether its card is open or not: s2's files are in the chain.
+  assert! \-> a.layout.bodies.contains_key ("file:src/credential.vlt") && a.layout.chain.len () == 3
+  assert! \-> (toggled_open (a.clone ()) ("agent:s2".to_string ())).layout.bodies.contains_key ("file:src/credential.vlt")
   assert_eq! \-> needing (&a) \-> 1
 
 test "a lens narrows what is laid out, and keeps its hosts"
   a = chose_lens (demo ()) Lens::Fleet
   assert! \-> a.layout.bodies.contains_key ("host:drakkar")
   assert! \-> a.layout.bodies.contains_key ("agent:s2")
-  assert! \-> !a.layout.bodies.contains_key ("file:src/credential.vlt")
+  assert! \-> !a.layout.bodies.contains_key ("branch:agent/s2-gw-expiry")
 
 @cfg test
 centre_of : &Atlas -> &str -> (f64, f64)
@@ -1129,6 +1401,50 @@ test "the open card's Stop asks first: Stop arms it, Stop session stops, Stop ag
   -- Stopping disarms too.
   assert_eq! \-> (clicked armed confirm.0 confirm.1).chat.stopping \-> None
 
+test "an empty slot's Start a session is the command that starts one there"
+  a = demo ()
+  c = (hot_command (&a) "start:slot:muninn/agent-2").expect "a start"
+  assert_eq! \-> (c.0.id.clone (), c.1) \-> ("slot:muninn/agent-2".to_string (), Action::Start)
+  -- The click itself changes nothing in the window: the session arrives as facts.
+  assert_eq! \-> hotted (a.clone ()) "start:slot:muninn/agent-2" 0.0 0.0 \-> a
+  assert! \-> (hot_command (&a) "start:slot:nowhere").is_none ()
+
+test "the past offers no actions: no act hotspot is drawn, none is a command, nothing arms, Esc interrupts nothing"
+  a0 = toggled_open (demo ()) ("agent:s2".to_string ())
+  spot = hot_spot (&a0) "stop:agent:s2"
+  armed = clicked (a0.clone ()) spot.0 spot.1
+  now = crate::demo::now ()
+  r = rewound armed now (crate::model::as_of (&crate::demo::history ()) now)
+  assert! \-> r.opened.contains ("agent:s2") && (shown (&r)).nodes.contains_key ("agent:s2")
+  acts = ((((marks_of (&r)).iter ().filter_map (\m -> box_of m "")).map (\b -> b.0)).filter (\h -> is_act (h.as_str ()))).collect () : Vec String
+  assert_eq! \-> acts \-> (Vec::new () : Vec String)
+  assert! \-> (composer_boxes (&r)).is_empty ()
+  -- What was armed before is not armed in the past, and a click there arms nothing.
+  assert_eq! \-> r.chat.stopping \-> None
+  assert_eq! \-> (clicked (r.clone ()) spot.0 spot.1).chat.stopping \-> None
+  assert_eq! \-> (hotted (r.clone ()) "stop:agent:s2" 0.0 0.0).chat.stopping \-> None
+  assert_eq! \-> (hotted (r.clone ()) "deny:perm:s2/2" 0.0 0.0).chat.reason \-> None
+  assert! \-> (hot_command (&r) "allow:perm:s2/2").is_none ()
+  assert! \-> (hot_command (&r) "send:agent:s2").is_none ()
+  assert! \-> (hot_command (&r) "start:slot:muninn/agent-2").is_none ()
+  -- Folds and scrolls still work: they only change what the window shows.
+  assert! \-> (hotted (r.clone ()) "think:think:s2/2" 0.0 0.0).chat.unfolded.contains ("think:s2/2")
+  -- A running session shown in the past is not interrupted by Esc.
+  run = toggled_open (demo ()) ("agent:s1".to_string ())
+  assert_eq! \-> esc_interrupts (&run) None \-> Some ("agent:s1".to_string ())
+  assert_eq! \-> esc_interrupts (&(rewound run now (crate::model::as_of (&crate::demo::history ()) now))) None \-> None
+  -- A chat set meanwhile stays the past's; live again, the card offers its acts again.
+  kept = with_chat (r.clone ()) (Chat { past = false, ...r.chat.clone () })
+  assert! \-> kept.chat.past
+  back = live kept
+  assert! \-> !back.chat.past
+  assert! \-> (hot_command (&back) "send:agent:s2").is_some ()
+  assert_eq! \-> hot_under (&back) spot.0 spot.1 \-> Some ("stop:agent:s2".to_string ())
+
+test "act hotspots are the ones that reach a session, a request or a slot"
+  assert! \-> ["allow:x", "always:x", "deny:x", "reason:x", "send:x", "compose:x", "fork:x", "retry:x", "edit:x", "stop:x", "stop!:x", "start:x", "cwd:x", "cwdfield:x", "newhere:x"].iter ().all (\h -> is_act h)
+  assert! \-> !(["think:x", "row:x", "up:x", "down:x", "copy:x", "hover:x", "minimap"].iter ().any (\h -> is_act h))
+
 test "when the selected session goes (stopped), the camera fits what is left"
   a0 = toggled_open (demo ()) ("agent:s2".to_string ())
   a = Atlas { follow = false, camera = Camera { x = a0.camera.x + 900.0, ...a0.camera }, ...a0 }
@@ -1138,3 +1454,249 @@ test "when the selected session goes (stopped), the camera fits what is left"
   assert! \-> gone.follow
   assert_eq! \-> gone.camera \-> fitted gone.camera (&gone.layout)
 
+-- A host with far more history than sessions (Industrial/id_vatlas#58).
+@cfg test
+crowded_demo : Atlas
+crowded_demo = received (atlas (crate::demo::t0 ()) (crate::demo::now ()) 1344.0 818.0) (crate::demo::crowded ())
+
+-- Whether the canvas draws this line of text.
+@cfg test
+says : &Atlas -> &str -> bool
+says a text = (marks_of a).iter ().any (\m -> mark_says m text)
+
+@cfg test
+mark_says : &Mark -> &str -> bool
+mark_says m text =
+  | m is Mark::Text _x _y _s _c t _w _a && t.as_str () == text = true
+  | _ = false
+@cfg test
+own_chips : &Atlas -> &str -> usize
+own_chips a host = (a.layout.bodies.values ().filter (\b -> b.role == crate::layout::Role::Chip && b.parent.as_deref () == Some host)).count ()
+
+test "what no live session uses is not on the canvas: no box, no pile, no word of it"
+  a = crowded_demo ()
+  -- Of drakkar's 4 repositories, 24 branches and 24 files: the 3, 4 and 13 its sessions use.
+  assert_eq! \-> (own_chips (&a) "host:drakkar", a.layout.tally["host:drakkar"]) \-> (20, (3, 4, 13))
+  assert! \-> !a.layout.bodies.contains_key ("repo:id_vpilot") && !a.layout.bodies.keys ().any (\k -> k.starts_with "pile:")
+  assert! \-> !says (&a) "Unfold" && !says (&a) "24 branches without a session" && says (&a) "id_vatlas" && !says (&a) "id_vpilot"
+  assert! \-> !(marks_of (&a)).iter ().any (\m -> matches!(m, Mark::Hot(_, _, _, _, h) if h.starts_with("pile:")))
+  -- A hotspot of that name does nothing.
+  assert! \-> hotted (a.clone ()) "pile:host:drakkar" 0.0 0.0 == a
+
+test "a folder's row among a host's files closes at a click and opens at the next"
+  a = crowded_demo ()
+  row = crate::layout::folder_id "branch:id_vatlas/agent/v01-work" "src/"
+  -- Its branch's first (here its only) folder is open: its files are rows under it.
+  assert! \-> a.layout.bodies.contains_key (row.as_str ()) && a.layout.bodies.contains_key ("file:id_vatlas/src/part1.vlt")
+  p = hot_spot (&a) (&row)
+  shut = clicked (a.clone ()) p.0 p.1
+  assert! \-> shut.layout.bodies.contains_key (row.as_str ())
+  assert! \-> !shut.layout.bodies.contains_key ("file:id_vatlas/src/part1.vlt") && !shut.layout.bodies.contains_key ("file:id_vatlas/src/part6.vlt")
+  assert_eq! \-> shut.layout.tucked.len () \-> 13
+  assert_eq! \-> (shut.camera, shut.follow, shut.opened.clone (), shut.selected.clone ()) \-> (a.camera, false, a.opened.clone (), a.selected.clone ())
+  again = clicked (shut.clone ()) p.0 p.1
+  assert! \-> again.layout.bodies.contains_key ("file:id_vatlas/src/part1.vlt")
+  assert! \-> again.folds.folders.is_empty ()
+  -- What is unfolded is the window's, not the zoom's: it stays through a zoom and a batch.
+  far = zoomed shut 0.5
+  assert! \-> !far.layout.bodies.contains_key ("file:id_vatlas/src/part1.vlt")
+
+test "the view is the graph until it is switched; its name is what is kept"
+  a = demo ()
+  assert_eq! \-> a.mode \-> ViewMode::Graph
+  b = with_mode (a.clone ()) (other_mode a.mode)
+  assert_eq! \-> b.mode \-> ViewMode::Columns
+  assert_eq! \-> other_mode b.mode \-> ViewMode::Graph
+  -- Nothing else changes: the graph is as it was left when the person comes back.
+  assert_eq! \-> with_mode b ViewMode::Graph \-> a
+  assert_eq! \-> [mode_name ViewMode::Graph, mode_name ViewMode::Columns].to_vec () \-> ["graph", "columns"].to_vec ()
+  assert_eq! \-> [mode_named "columns\n", mode_named "graph", mode_named ""].to_vec () \-> [ViewMode::Columns, ViewMode::Graph, ViewMode::Graph].to_vec ()
+
+test "in the Columns view the pane is the chat: a wheel scrolls its thread and never zooms, Esc interrupts the session it shows and closes no card"
+  run = with_mode (toggled_open (demo ()) ("agent:s1".to_string ())) ViewMode::Columns
+  assert_eq! \-> wheeled (run.clone ()) 100.0 100.0 2.0 true \-> run
+  assert_eq! \-> wheeled (run.clone ()) 100.0 100.0 (-1.0) false \-> run
+  -- The pane shows the running s1: Esc is its interrupt, and closes nothing.
+  assert_eq! \-> esc_interrupts (&run) None \-> Some ("agent:s1".to_string ())
+  assert_eq! \-> escaped (run.clone ()) \-> run
+  -- With the New session form in the pane no chat is seen: Esc stops nothing.
+  form = Atlas {
+    cols = crate::columns::Cols { pane = crate::columns::Pane::New, ...run.cols.clone () },
+    ...run.clone ()
+  }
+  assert_eq! \-> esc_interrupts (&form) None \-> None
+  -- What is over the view still closes: the palette, a drawer.
+  assert_eq! \-> (escaped (crate::nav::opened_palette (run.clone ()))).palette \-> None
+  assert_eq! \-> (escaped (toggled_drawer (run.clone ()) Drawer::History)).drawer \-> None
+  -- Back in the graph, Esc is the card's again.
+  assert_eq! \-> esc_interrupts (&with_mode (run.clone ()) ViewMode::Graph) None \-> Some ("agent:s1".to_string ())
+  -- A long thread in the pane: a wheel over the pane scrolls it, with Ctrl too (the pane has no zoom); off the pane nothing.
+  long = with_mode (long_thread ()) ViewMode::Columns
+  r = crate::columns::pane_rect long.camera.width long.camera.height
+  up = wheeled (long.clone ()) (r.0 + 40.0) (r.1 + 200.0) 2.0 false
+  assert_eq! \-> ((up.chat.scroll.get ("agent:s2")).copied (), up.camera) \-> (Some (2.0 * notch_scroll ()), long.camera)
+  assert_eq! \-> ((wheeled (long.clone ()) (r.0 + 40.0) (r.1 + 200.0) 1.0 true).chat.scroll.get ("agent:s2")).copied () \-> Some (notch_scroll ())
+  assert_eq! \-> wheeled (long.clone ()) 40.0 200.0 2.0 false \-> long
+  -- The pointer over a prompt of the pane shows its fork, retry and edit, with no card opened on the graph.
+  seen = with_mode (select (sized (demo ()) 1440.0 1200.0) ("agent:s2".to_string ())) ViewMode::Columns
+  assert! \-> seen.opened.is_empty ()
+  row = ((marks_of (&seen)).iter ().find_map (\m -> hover_row m)).expect "the pane's chat has a prompt row"
+  assert_eq! \-> hover_under (&seen) row.1 row.2 \-> Some (row.0.clone ())
+
+test "a session's directory field: its chip opens it with the directory, again closes it; /cd in the composer opens it with the path; Esc closes it before anything else; an added directory is kept"
+  a = at_home (toggled_open (demo ()) ("agent:s2".to_string ())) (Some ("/home/tom".to_string ()))
+  assert_eq! \-> a.chat.dirs.home \-> "/home/tom"
+  assert_eq! \-> (at_home (a.clone ()) None).chat.dirs.home \-> "/home/tom"
+  b = hotted (a.clone ()) "cwd:agent:s2" 0.0 0.0
+  dir = crate::scene::dir_text (&a.graph.nodes["agent:s2"]) (&a.chat)
+  assert_eq! \-> b.chat.dirs.cwd.clone () \-> Some (("agent:s2".to_string (), dir))
+  assert! \-> (cwd_box (&b)).is_some_and (\f -> f.0 == "agent:s2") && (cwd_box (&a)).is_none ()
+  assert_eq! \-> (hotted (b.clone ()) "cwd:agent:s2" 0.0 0.0).chat.dirs.cwd \-> None
+  -- A click on the field itself is its text box's: nothing changes.
+  assert_eq! \-> hotted (b.clone ()) "cwdfield:agent:s2" 0.0 0.0 \-> b
+  t = with_cwd_text (b.clone ()) ("/work/docs".to_string ())
+  assert_eq! \-> (t.chat.dirs.cwd.clone ()).map (\c -> c.1) \-> Some ("/work/docs".to_string ())
+  -- Opened by /cd with a path, what is typed goes after it, and Backspace in the empty box takes from it.
+  on = with_cwd_text (cd_asked (a.clone ()) "agent:s2" ("/work".to_string ())) ("/x".to_string ())
+  assert_eq! \-> (on.chat.dirs.cwd.clone ()).map (\c -> c.1) \-> Some ("/work/x".to_string ())
+  assert_eq! \-> ((cwd_backspaced (cd_asked (a.clone ()) "agent:s2" ("/work".to_string ()))).chat.dirs.cwd.clone ()).map (\c -> c.1) \-> Some ("/wor".to_string ())
+  -- Esc closes the field first; a running session is not interrupted under it.
+  assert_eq! \-> esc_interrupts (&t) (Some ("agent:s2".to_string ())) \-> None
+  shut = escaped (t.clone ())
+  assert_eq! \-> (shut.chat.dirs.cwd.clone (), shut.opened.contains ("agent:s2")) \-> (None, true)
+  -- /cd in the composer: the field, with the path typed; the draft is not a prompt.
+  typed = with_reply (a.clone ()) ("agent:s2".to_string ()) ("/cd ~/src/x".to_string ())
+  asked = cd_asked (typed.clone ()) "agent:s2" ("~/src/x".to_string ())
+  assert_eq! \-> (asked.chat.dirs.cwd.clone (), reply_of (&asked) "agent:s2") \-> (Some (("agent:s2".to_string (), "~/src/x".to_string ())), String::new ())
+  assert_eq! \-> ((cd_asked (typed.clone ()) "agent:s2" (String::new ())).chat.dirs.cwd.clone ()).map (\c -> c.0) \-> Some ("agent:s2".to_string ())
+  assert_eq! \-> cd_wanted (&typed) (&typed.graph.nodes["agent:s2"]) Action::SendPrompt \-> Some ("~/src/x".to_string ())
+  assert_eq! \-> cd_wanted (&typed) (&typed.graph.nodes["agent:s2"]) Action::Stop \-> None
+  assert_eq! \-> cd_wanted (&a) (&a.graph.nodes["agent:s2"]) Action::SendPrompt \-> None
+  -- The directory went to the session: it is one of the chip's, and the field closes.
+  done = dir_added (t.clone ()) "agent:s2" "/work/docs"
+  assert_eq! \-> (done.chat.dirs.cwd.clone (), (done.chat.dirs.added.get ("agent:s2")).cloned ()) \-> (None, Some (["/work/docs".to_string ()].to_vec ()))
+  -- Start a new session here: the New session form, in the Columns view.
+  new = hotted (t.clone ()) "newhere:agent:s2" 0.0 0.0
+  assert_eq! \-> (new.mode, new.cols.pane, new.cols.form.dir.clone ()) \-> (ViewMode::Columns, crate::columns::Pane::New, Some ("/work/docs".to_string ()))
+  assert_eq! \-> hotted (a.clone ()) "newhere:agent:s2" 0.0 0.0 \-> a
+  -- The past opens no field.
+  now = crate::demo::now ()
+  r = rewound a now (crate::model::as_of (&crate::demo::history ()) now)
+  assert_eq! \-> (hotted (r.clone ()) "cwd:agent:s2" 0.0 0.0).chat.dirs.cwd \-> None
+
+
+-- A host of the state saying figures: its node as it is, with these `sys.*`.
+@cfg test
+figure_delta : &Atlas -> &str -> i64 -> &str -> Delta
+figure_delta a host at cpu =
+  props = [("sys.at".to_string (), at.to_string ()), ("sys.cpu".to_string (), cpu.to_string ()), ("sys.mem_used".to_string (), "1".to_string ()), ("sys.mem_total".to_string (), "4".to_string ())].to_vec ()
+  Delta {
+    cursor = a.graph.cursor + 1,
+    at,
+    change = crate::model::Change::NodeUp (crate::sys::with_figures (&a.graph.nodes[host]) (&props)),
+  }
+
+@cfg test
+cpu_of : &Atlas -> &str -> Option f64
+cpu_of a host = (crate::sys::figures_of (&a.graph.nodes[host])).and_then (\f -> f.cpu)
+
+test "a host's figures arriving are quiet: the graph and its trail move on, History, the status bar and the pulse do not; the first make room on its region"
+  a = demo ()
+  now = crate::demo::now ()
+  b = received (a.clone ()) ([figure_delta (&a) "host:muninn" (now + 2000) "10.0"].to_vec ())
+  assert_eq! \-> cpu_of (&b) "host:muninn" \-> Some 10.0
+  assert_eq! \-> (b.log.len (), b.status.clone (), b.said) \-> (a.log.len (), a.status.clone (), a.said)
+  assert_eq! \-> (b.latest, b.graph.cursor) \-> (now + 2000, a.graph.cursor + 1)
+  -- The pulse sees the cursor before it: nothing new to show on the minimap.
+  assert_eq! \-> crate::sys::quiet_cursor (&b.sys) b.graph.cursor \-> a.graph.cursor
+  assert_eq! \-> in_motion (&animated (b.clone ())) \-> in_motion (&animated (a.clone ()))
+  -- Its region is taller by the block's room; the others are as they were.
+  was = a.layout.bodies["host:muninn"].clone ()
+  assert_eq! \-> b.layout.bodies["host:muninn"].h \-> was.h + crate::sys::band_h was.w
+  assert_eq! \-> b.layout.bodies["host:drakkar"].h \-> a.layout.bodies["host:drakkar"].h
+  -- The next reading lays nothing out again, and the trail has both.
+  c = received (b.clone ()) ([figure_delta (&b) "host:muninn" (now + 4000) "30.0"].to_vec ())
+  assert_eq! \-> c.layout \-> b.layout
+  assert_eq! \-> c.sys.trails["host:muninn"].cpu \-> [10.0, 30.0].to_vec ()
+  assert_eq! \-> crate::sys::quiet_cursor (&c.sys) c.graph.cursor \-> a.graph.cursor
+  assert_eq! \-> c.log.len () \-> a.log.len ()
+  -- With something else in the batch, that is what History and the status are told.
+  other = Delta {
+    cursor = c.graph.cursor + 2,
+    at = now + 6000,
+    change = crate::demo::n "repo:x" crate::model::Kind::Repository "x" (&[]) (now + 6000),
+  }
+  e = received (c.clone ()) ([figure_delta (&c) "host:muninn" (now + 6000) "50.0", other].to_vec ())
+  assert_eq! \-> e.log.len () \-> a.log.len () + 1
+  at_cursor = e.graph.cursor
+  said = "1 new facts, cursor {at_cursor}"
+  assert_eq! \-> e.status \-> said
+  assert_eq! \-> crate::sys::quiet_cursor (&e.sys) e.graph.cursor \-> e.graph.cursor
+  assert_eq! \-> e.sys.trails["host:muninn"].cpu \-> [10.0, 30.0, 50.0].to_vec ()
+  -- While History has rewound, the live graph moves on and the screen does not.
+  past = Atlas {
+    past = Some (a.graph.clone ()),
+    as_of = Some now,
+    ...a.clone ()
+  }
+  held = received (past.clone ()) ([figure_delta (&a) "host:muninn" (now + 2000) "10.0"].to_vec ())
+  assert_eq! \-> (held.layout == a.layout, cpu_of (&held) "host:muninn") \-> (true, Some 10.0)
+  assert_eq! \-> figures_now (&held) \-> now
+
+@cfg test
+own_sample : i64 -> &str -> Vec (String, String)
+own_sample at cpu = [("sys.at".to_string (), at.to_string ()), ("sys.cpu".to_string (), cpu.to_string ())].to_vec ()
+test "this machine's own sample is on its host at once, the newer of two readings wins, and its time is the clock stale figures are judged by"
+  a = demo ()
+  now = crate::demo::now ()
+  sample = \t cpu -> own_sample (now + t) cpu
+  b = sampled_here (a.clone ()) ("drakkar".to_string ()) (sample 2000 "23.0")
+  assert_eq! \-> cpu_of (&b) "host:drakkar" \-> Some 23.0
+  assert_eq! \-> (b.sys.now, figures_now (&b), b.sys.host.as_str ()) \-> (now + 2000, now + 2000, "drakkar")
+  assert_eq! \-> b.sys.trails["host:drakkar"].cpu \-> [23.0].to_vec ()
+  -- No fact arrived: History, the status and the cursor are as they were; the block has its room.
+  assert_eq! \-> (b.log.len (), b.status.clone (), b.graph.cursor, b.latest) \-> (a.log.len (), a.status.clone (), a.graph.cursor, a.latest)
+  assert! \-> b.layout.bodies["host:drakkar"].h > a.layout.bodies["host:drakkar"].h
+  -- The graph says a newer reading: that one shows.
+  c = received (b.clone ()) ([figure_delta (&b) "host:drakkar" (now + 3000) "61.0"].to_vec ())
+  assert_eq! \-> cpu_of (&c) "host:drakkar" \-> Some 61.0
+  -- An own sample older than it changes nothing on the host; a newer one does.
+  d = sampled_here (c.clone ()) ("drakkar".to_string ()) (sample 2500 "24.0")
+  assert_eq! \-> (cpu_of (&d) "host:drakkar", d.sys.now) \-> (Some 61.0, now + 2500)
+  e = sampled_here (d.clone ()) ("drakkar".to_string ()) (sample 4000 "25.0")
+  assert_eq! \-> cpu_of (&e) "host:drakkar" \-> Some 25.0
+  -- The graph's older reading arriving late does not take its place.
+  f = received (e.clone ()) ([figure_delta (&e) "host:drakkar" (now + 3500) "70.0"].to_vec ())
+  assert_eq! \-> cpu_of (&f) "host:drakkar" \-> Some 25.0
+  assert_eq! \-> f.sys.trails["host:drakkar"].cpu \-> [23.0, 61.0, 25.0].to_vec ()
+  -- A machine that is no host of the graph: nothing on any host, the clock still moves.
+  away = sampled_here (a.clone ()) ("nowhere".to_string ()) (sample 2000 "23.0")
+  assert_eq! \-> (away.graph == a.graph, away.layout == a.layout, away.sys.now) \-> (true, true, now + 2000)
+  -- A sample without a time is no reading.
+  none = sampled_here (a.clone ()) ("drakkar".to_string ()) (Vec::new ())
+  assert_eq! \-> (none.graph == a.graph, none.sys.now) \-> (true, 0)
+  assert_eq! \-> figures_now (&none) \-> a.latest
+  -- Rewound, figures are judged against the time shown, and the screen holds.
+  past = Atlas {
+    past = Some (a.graph.clone ()),
+    as_of = Some (now - 60000),
+    ...a.clone ()
+  }
+  held = sampled_here (past) ("drakkar".to_string ()) (sample 2000 "23.0")
+  assert_eq! \-> (figures_now (&held), held.layout == a.layout) \-> (now - 60000, true)
+
+test "a host's trail in the state never holds more than sixty readings"
+  a = demo ()
+  now = crate::demo::now ()
+  z = (1..101).fold a (\acc i -> sampled_here acc ("drakkar".to_string ()) ([("sys.at".to_string (), (now + 2000 * i).to_string ()), ("sys.cpu".to_string (), "{i}.0")].to_vec ()))
+  t = z.sys.trails["host:drakkar"].clone ()
+  assert_eq! \-> (t.cpu.len (), t.cpu[0], t.cpu[59], t.at) \-> (60, 41.0, 100.0, now + 200000)
+  -- The canvas judges them against the last sample's time: much later, they are drawn dimmed.
+  later = Atlas {
+    sys = crate::sys::Sys {
+      now = now + 400000,
+      ...z.sys.clone ()
+    },
+    ...z.clone ()
+  }
+  assert! \-> marks_of (&later) != marks_of (&z) && marks_of (&z) == marks_of (&z.clone ())

@@ -337,3 +337,9 @@ test "needs you when a request's session is an edge, not a property: one pending
   g2 = apply_all empty (&log2)
   assert_eq! \-> session_of (&g2) (&g2.nodes["p1"]) \-> Some ("s1".to_string ())
   assert_eq! \-> waiting_count (&g2) \-> 1
+
+test "every lens has its name in the pane and the query the status line shows; a saved one is Datalog"
+  named = [Lens::WaitingOnMe, Lens::Fleet, Lens::ByTicket, Lens::RunningNow, Lens::ChangedToday, Lens::ByRepository, Lens::Everything, Lens::Custom 3].map (\l -> lens_name l)
+  assert_eq! \-> named \-> ["Waiting on me", "Fleet", "By ticket", "Running now", "Changed today", "By repository", "Everything", "Saved lens"]
+  asked = [Lens::WaitingOnMe, Lens::Fleet, Lens::ByTicket, Lens::RunningNow, Lens::ChangedToday, Lens::ByRepository, Lens::Everything, Lens::Custom 3].map (\l -> lens_query l)
+  assert_eq! \-> asked \-> ["waiting-on-me: PermissionRequest | Question | Agent(waits for an answer), 2 hops", "fleet: Host, Slot, Agent", "by-ticket: Task, Issue, PullRequest, Agent", "running-now: Agent(state=running), 1 hop", "changed-today: since >= today", "by-repository: Repository, Branch, PullRequest, Agent", "everything", "datalog"]

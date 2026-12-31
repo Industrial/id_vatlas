@@ -198,6 +198,10 @@ Errors replace the hints for 6 s in `red`, then go to the History log. No URLs o
 | Esc | close the topmost drawer, else interrupt the focused session, else close the open card |
 | Space+drag, middle-drag | pan; wheel zooms around the pointer |
 | `F` / Fit | fit everything the lens shows |
+| Fleet / Host / Session (top bar) | every host; the selection's host (else the first with sessions); the selected session opened (else the one that waits longest) |
+| `V` / Graph · Columns (first in the top bar) | the other view; the choice is kept between runs |
+| Select a session, or a repository, branch or file of the chain | its arrows (session → repository → branch → file) are in the accent, the others quiet |
+| Click a folder's row among a host's files | put its files away; again shows them |
 | `1`…`6` | pick lens 1…6 from the rail |
 
 ### 4.2 Motion

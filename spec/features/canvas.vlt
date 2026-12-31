@@ -13,7 +13,7 @@
 -- (`inject`, spec/ids.md): a Shift-click, a pointer move, a touchpad's
 -- scroll, a pinch, and `cut` (the source's subscription ends or fails).
 
-import id_vbdd::tree::{Feature, Scenario, Step, click, contains, count, drag, feature, given_act, given_fixture, hidden, inject, rule, scenario, text, wheel}
+import id_vbdd::tree::{Feature, Scenario, Step, click, contains, count, drag, feature, given_act, given_fixture, hidden, inject, output, rule, run_cli, scenario, text, then, wheel}
 
 import crate::spec::steps::{act, clicks, has, lacks_node, sees, settle, shows, vpilot_act, vpilot_says}
 
@@ -35,7 +35,7 @@ zoom_reads pct = shows (text "#zoom-pct" pct)
 
 -- The evening demo, its camera settled on the fit.
 fitted : Vec Step
-fitted = [given_fixture "evening", settle 300, sees "#node:agent:s2", zoom_reads "65%"].to_vec ()
+fitted = [given_fixture "evening", settle 300, sees "#node:agent:s2", zoom_reads "55%"].to_vec ()
 
 -- The evening demo with s2 open in place (its camera settled).
 opened_s2 : Vec Step
@@ -63,25 +63,25 @@ joined base more =
 buttons : Scenario
 buttons = scenario "buttons" "+ zooms in by 1.25, − out by as much, fit goes back to the whole graph" (joined (fitted ()) ([
     clicks (&["zoom.in"]) "#zoom-in",
-    zoom_reads "82%",
+    zoom_reads "69%",
     settle 300,
     clicks (&["zoom.out"]) "#zoom-out",
-    zoom_reads "65%",
+    zoom_reads "55%",
     settle 300,
     given_act (click "#zoom-in"),
     given_act (click "#zoom-in"),
     settle 300,
-    zoom_reads "102%",
+    zoom_reads "87%",
     clicks (&["zoom.fit"]) "#zoom-fit",
-    zoom_reads "65%",
+    zoom_reads "55%",
   ].to_vec ()))
 
 wheel_zooms : Scenario
 wheel_zooms = scenario "wheel" "a wheel notch up over the graph zooms in, one down zooms out" (joined (fitted ()) ([
     act (&["canvas.wheel@=zooms"]) (wheel "#canvas" (-1) false),
-    zoom_reads "72%",
+    zoom_reads "61%",
     act (&["canvas.wheel@=zooms"]) (wheel "#canvas" 1 false),
-    zoom_reads "65%",
+    zoom_reads "55%",
   ].to_vec ()))
 
 wheel_ctrl : Scenario
@@ -101,7 +101,7 @@ wheel_scrolls = scenario "wheel-scrolls" "over an open chat that scrolls the whe
 touchpad_zooms : Scenario
 touchpad_zooms = scenario "touchpad" "a touchpad's scroll zooms, 40 px a notch" (joined (fitted ()) ([
     injects (&["canvas.touchpad@=zooms"]) "{{\"touchpad\":{{\"sel\":\"#canvas\",\"dy\":-80}}}}",
-    zoom_reads "79%",
+    zoom_reads "67%",
   ].to_vec ()))
 
 touchpad_scrolls : Scenario
@@ -114,9 +114,9 @@ touchpad_scrolls = scenario "touchpad-scrolls" "over an open chat that scrolls a
 pinched : Scenario
 pinched = scenario "pinch" "fingers spread zoom in about the pointer; closed, out" (joined (fitted ()) ([
     injects (&["canvas.pinch"]) "{{\"pinch\":{{\"sel\":\"#canvas\",\"delta\":0.25}}}}",
-    zoom_reads "82%",
+    zoom_reads "69%",
     injects (&["canvas.pinch"]) "{{\"pinch\":{{\"sel\":\"#canvas\",\"delta\":-0.2}}}}",
-    zoom_reads "65%",
+    zoom_reads "55%",
   ].to_vec ()))
 
 -- The camera: pan, a press, the minimap, a chip.
@@ -127,17 +127,17 @@ panned = scenario "pan" "a drag on the graph pans the camera with it" (joined (f
     act (&["canvas.press@live", "canvas.pan"]) (drag "#node:host:mimir" "#node:agent:s1"),
     shows (hidden "#node:agent:s1"),
     sees "#node:host:mimir",
-    zoom_reads "65%",
+    zoom_reads "55%",
   ].to_vec ()))
 
 press_stops : Scenario
 press_stops = scenario "press" "a press stops the camera's flight where it is" (joined (fitted ()) ([
     given_act (click "#zoom-in"),
-    zoom_reads "82%",
+    zoom_reads "69%",
     settle 64,
     injects (&["canvas.press@live", "canvas.mark@=unmarked"]) (&shift_click "#node:agent:s1"),
     settle 400,
-    zoom_reads "66%",
+    zoom_reads "56%",
   ].to_vec ()))
 
 minimap : Scenario
@@ -146,13 +146,13 @@ minimap = scenario "minimap" "a click on the minimap moves the camera there" (jo
     clicks (&["canvas.minimap"]) "#hot:minimap",
     settle 300,
     shows (hidden "#node:host:mimir"),
-    zoom_reads "65%",
+    zoom_reads "55%",
   ].to_vec ()))
 
 chip : Scenario
 chip = scenario "chip" "a grabbed chip follows the pointer: the camera does not pan" (joined (fitted ()) ([
     sees "#node:agent:s1",
-    act (&["canvas.press@live", "canvas.chip-drag@chip"]) (drag "#node:file:src/proxy.vlt" "#node:agent:s1"),
+    act (&["canvas.press@live", "canvas.chip-drag@chip"]) (drag "#node:branch:agent/s2-gw-expiry" "#node:agent:s1"),
     sees "#node:agent:s1",
     sees "#node:host:mimir",
   ].to_vec ()))
@@ -322,6 +322,45 @@ failed_subscription = scenario "failed" "the subscription failing says why in th
     sees "#node:agent:s2",
   ].to_vec ()))
 
+-- A host with far more history than sessions (changes/0600-history-grid,
+-- Industrial/id_vatlas#58): the crowded demo's drakkar runs five sessions
+-- and keeps 4 repositories, 24 branches and 24 files, most of them of
+-- sessions that went. Only what its sessions use is laid out, as its chain
+-- (changes/0704-graph-chain, spec/features/views.vlt): the rest is not on
+-- the canvas, so the fit stays a glance.
+
+history_grid : Scenario
+history_grid = scenario "grid" "a host with far more history than sessions shows what its sessions use and no more: the fit is a glance, every session a card in view" ([
+    given_fixture "crowded",
+    settle 300,
+    zoom_reads "77%",
+    sees "#node:agent:c1",
+    sees "#node:agent:c5",
+    sees "#node:repo:id_vatlas",
+    sees "#node:branch:id_vatlas/agent/v01-work",
+    lacks_node "#node:file:id_vpilot/src/part6.vlt",
+    lacks_node "#node:branch:id_vatlas/agent/v03-work",
+    -- What sessions that went opened is elsewhere; a branch on no host is nowhere.
+    sees "#node:pr:71",
+    sees "#node:pr:73",
+    lacks_node "#node:branch:gone/agent/left-behind",
+    given_act (click "#zoom-in"),
+    settle 300,
+    zoom_reads "97%",
+    clicks (&["zoom.fit"]) "#zoom-fit",
+    zoom_reads "77%",
+    sees "#node:agent:c1",
+    sees "#node:agent:c5",
+  ].to_vec ())
+
+history_shot : Scenario
+history_shot = scenario "shot" "--demo crowded: a screenshot of that host, only what its sessions use on it, every session readable" ([
+    given_fixture "none",
+    act (&["cli.demo@=crowded"]) (run_cli (&["--screenshot", "$ROOT/crowded.png", "--demo", "crowded"])),
+    then (output ()) (contains "  zoom: 0.77"),
+    then (output ()) (contains "  hosts: host:drakkar, host:mimir"),
+  ].to_vec ())
+
 pub area : Feature
 area =
   rules = [
@@ -330,5 +369,6 @@ area =
     rule "select" "Clicks select and open; the breadcrumbs go back up; the hover shows a prompt's actions; Shift-click marks" ([crumb_selected (), crumb_open (), closed (), hovered (), marked ()].to_vec ()),
     rule "rewound" "History rewound: the canvas shows the past, still to look at, not to act on" ([rewound_select (), rewound_no_actions ()].to_vec ()),
     rule "facts" "What the source sends: nodes, edges, retractions; held while rewound; its end or failure" ([facts_live (), facts_rewound (), gone_selected (), closed_subscription (), failed_subscription ()].to_vec ()),
+    rule "history" "A host with far more history than sessions: its chips wrap into a grid, fit keeps the sessions readable" ([history_grid (), history_shot ()].to_vec ()),
   ].to_vec ()
   feature "canvas" "The canvas: pan, zoom, select, open, the minimap; what the source sends it" rules

@@ -1,0 +1,11 @@
+-- Save lens and Enter refuse a draft that is no `Name = rules` ("write it
+-- as: Name = show(X) :- …", src/nav.vlt saved_draft) or that has a broken
+-- atom ("not an atom: …", src/query.vlt) by setting the status, but the
+-- status bar only shows a status that reads as an error (src/ui.vlt
+-- is_error: "failed", "refused", "no …"). Of the three reasons only "no
+-- show(…) rule" is ever seen; the other two refuse without a word.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0200-lens-refusal-shown" "Every refused lens says why on screen" "A draft that is no Name = rules, or has a broken atom, is refused silently: its reason is a status the status bar does not show.") (&["lenses/saved/refusal-shown"])

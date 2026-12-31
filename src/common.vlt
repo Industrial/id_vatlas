@@ -10,3 +10,9 @@ pub errors SourceError
 pub errors CommandError
   Refused String    "refused: {0}"
   Offline String    "vpilot unreachable: {0}"
+
+test "an error says which capability failed, and how"
+  assert_eq! \-> (SourceError::Unreachable ("no route to muninn".to_string ())).to_string () \-> "graph source unreachable: no route to muninn"
+  assert_eq! \-> (SourceError::Malformed ("a row of two".to_string ())).to_string () \-> "graph source sent something Atlas cannot read: a row of two"
+  assert_eq! \-> (CommandError::Refused ("the session is gone".to_string ())).to_string () \-> "refused: the session is gone"
+  assert_eq! \-> (CommandError::Offline ("no socket".to_string ())).to_string () \-> "vpilot unreachable: no socket"

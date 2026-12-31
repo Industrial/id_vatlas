@@ -1,0 +1,30 @@
+-- The Columns view was a heading and one line. Now it is the fleet as
+-- lists, with the picked session beside them (src/columns.vlt).
+--
+-- - Hosts › Sessions › Repositories › Branches › Files changed: each a
+--   list with its count, of the same graph and layout the canvas draws; a
+--   pick in one drives the next, and the session picked is the selection,
+--   the graph's too.
+-- - At first a switch, "Only what open sessions touch", hid the rest
+--   behind each column's last row ("4 more on drakkar");
+--   changes/0703-columns-chain took both away: a column lists what belongs
+--   to the pick before it, and only what a session uses.
+-- - The pane is the picked session: its chat, the request it waits on with
+--   the card's answers (Deny with a reason too), its composer on the
+--   session's own draft, Send, Interrupt, and Stop, which asks first. A
+--   picked file shows what the calls that touched it kept.
+-- - "+ New session on HOST": a form (directory, kept per host beside the
+--   view file; branch; first prompt) that starts a session in the host's
+--   idle VM slot. vpilot's start takes no prompt, so the first prompt is
+--   put in the new session's composer. No idle slot: it says so, and
+--   starts nothing.
+-- - ← → ↑ ↓ and Enter move through the columns; in a text box they type.
+-- - A session on no branch is linked to the repository its directory is in
+--   (src/graph.vlt, `derived_repo`), so its repository is by its card and
+--   not in the pile (cards/graph/waiting reads as it did before the pile).
+-- - A host's row ends with an empty `host-sys`, the place for its load.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0701-columns" "The Columns view: the fleet as lists, the picked session's chat beside them, and a form that starts a session" "A fleet is easier to read and to work as lists than as a canvas once there is much of it, and the Columns view was only a heading.") (&["columns/lists/lists", "columns/lists/selection", "columns/lists/hosts", "columns/pane/chat", "columns/pane/send", "columns/pane/allow", "columns/pane/always", "columns/pane/deny", "columns/pane/stop", "columns/pane/interrupt", "columns/pane/file", "columns/keys/arrows", "columns/keys/typing", "columns/new/start", "columns/new/no-slot"])

@@ -1,0 +1,12 @@
+-- A closed card whose session waits on a request is meant to offer Allow
+-- once on the card (src/scene.vlt, glance_marks: `hot allow`; the model's
+-- card.allow). The button is drawn only when the card is taller than 130
+-- units and has no todo bar, and no such card exists: a card is 96 or 112
+-- high (src/layout.vlt, card_short, card_h), or 148 with a todo bar, which
+-- takes the button's place. So the hotspot is never drawn, and a request
+-- can only be answered after opening its card.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0400-card-allow" "A closed waiting card offers Allow once" "The closed card's Allow once is never drawn: its condition (a card taller than 130 with no todo bar) fits no card the layout makes, so answering always needs the card opened first.") (&["permissions/allow/closed-card"])

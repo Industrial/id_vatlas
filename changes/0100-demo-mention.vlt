@@ -1,0 +1,12 @@
+-- The composer's `@` suggests the graph's files whose path holds what is
+-- typed (src/chat.vlt, suggestions), but only files that carry a `path`
+-- property. The demos' files (and any source's file known by its label
+-- alone) have none, so `@cred` suggests nothing while src/credential.vlt is
+-- on the canvas, though dropping that chip mentions it (`mentioned` falls
+-- back on the label). `@` should suggest a file by its label when it has no
+-- path, as a drop does.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0100-demo-mention" "@ suggests a file without a path by its label" "The composer's @ suggestions skip every file that has no path property, so on the demos @ suggests nothing; a dropped chip is mentioned by its label, and the placeholder promises anything in the graph.") (&["composer/suggest/demo-mention"])

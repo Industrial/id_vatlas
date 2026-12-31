@@ -1,0 +1,210 @@
+-- Area: host-figures. A host's live figures (src/sys.vlt,
+-- changes/0702-host-figures): CPU, memory, disk, load, IO, network and
+-- uptime, as vpilot says them on its Host node (`sys.*`) and as vatlas
+-- samples them itself, every two seconds, for the machine it runs on.
+--
+-- On the figures demo: the evening's hosts saying their figures. drakkar
+-- (42 of 64 GB, 71% of /home) and muninn (14 of 16 GB) said theirs up to
+-- "now", mimir's are 45 s old. The demo's own machine is drakkar: a scripted
+-- meter samples it on the test clock (never the real /proc), at once and
+-- then every 2 s; from its second sample it has what needs two readings
+-- (CPU 23%, IO ↓ 1 MB/s ↑ 256 KB/s, network ↓ 2 MB/s ↑ 340 KB/s). Nothing
+-- renews muninn's, so they go stale 10 s after its last.
+
+import id_vbdd::tree::{Feature, Scenario, Step, advance, contains, count, feature, given_fixture, output, rule, run_cli, scenario, text, then}
+
+import crate::spec::steps::{act, clicks, has, lacks_node, sees, settle, shows}
+
+joined : Vec Step -> Vec Step -> Vec Step
+joined base more =
+  mut s = base
+  s.extend more
+  s
+
+-- Two seconds of the test clock: the meter's next sample.
+sampled : Step
+sampled = act (&["timer.sample@driven", "timer.test-clock@driven"]) (advance 2000)
+
+-- The figures demo, its first sample taken (mimir's figures are 45 s old).
+figures : Vec Step
+figures = [given_fixture "figures", settle 300, sees "#node:host:drakkar", shows (contains "stale · 45s ago")].to_vec ()
+
+-- The same, one sample on: drakkar's own figures have their rates.
+metered : Vec Step
+metered = joined (figures ()) ([sampled (), shows (contains "↓ 1 MB/s ↑ 256 KB/s")].to_vec ())
+
+-- The same, in the Columns view.
+columns : Vec Step
+columns = joined (metered ()) ([clicks (&["view.columns"]) "#view-columns", sees "#columns"].to_vec ())
+
+-- Four more samples, then the Columns view: muninn last said its figures
+-- 12 s ago. (mimir, whose figures are older still, has no session: its row
+-- says so from the start.)
+gone_quiet : Vec Step
+gone_quiet = joined (metered ()) ([sampled (), sampled (), sampled (), sampled (), clicks (&["view.columns"]) "#view-columns", sees "#columns"].to_vec ())
+
+zoom_out : Vec Step
+zoom_out = [clicks (&["zoom.out"]) "#zoom-out", settle 300].to_vec ()
+
+-- The graph --------------------------------------------------------------------
+
+block : Scenario
+block = scenario "block" "a host's region shows what it said: memory used of total, the disk's share and mount, the load with its cores, its uptime" (joined (figures ()) ([
+    shows (contains "MEM"),
+    shows (contains "42/64 GB"),
+    shows (contains "14/16 GB"),
+    shows (contains "71% /home"),
+    shows (contains "16 cores"),
+    shows (contains "8 cores"),
+  ].to_vec ()))
+
+own : Scenario
+own = scenario "own" "the machine vatlas runs on is sampled every 2 s, onto its own host: the CPU and the rates from the second sample on" (joined (figures ()) ([
+    sampled (),
+    shows (contains "23%"),
+    shows (contains "↓ 1 MB/s ↑ 256 KB/s"),
+    shows (contains "↓ 2 MB/s ↑ 340 KB/s"),
+    shows (contains "1.23 · 0.98 · 0.80 · 16 cores"),
+    shows (contains "12d 19h"),
+    -- The clock moved with the sample: mimir's are 2 s older.
+    shows (contains "stale · 47s ago"),
+  ].to_vec ()))
+
+stale : Scenario
+stale = scenario "stale" "figures older than 10 s say how old they are; a host that stops saying them goes stale" (joined (figures ()) ([
+    shows (contains "stale · 45s ago"),
+    sampled (),
+    shows (contains "stale · 47s ago"),
+    sampled (),
+    shows (contains "stale · 49s ago"),
+    sampled (),
+    shows (contains "stale · 51s ago"),
+    sampled (),
+    shows (contains "stale · 53s ago"),
+    sampled (),
+    shows (contains "stale · 55s ago"),
+    -- muninn last said its own 2 s before the demo's "now".
+    shows (contains "stale · 12s ago"),
+  ].to_vec ()))
+
+far : Scenario
+far = scenario "far" "far out a host's summary keeps the figures that fit under it; farther out only its bars are left, no text" (joined (joined (metered ()) (joined (joined (zoom_out ()) (zoom_out ())) (zoom_out ()))) (joined ([
+    has ".vb.l-fleet.on",
+    shows (contains "5 sessions · 1 running"),
+    shows (contains "42/64 GB"),
+  ].to_vec ()) (joined (joined (zoom_out ()) (zoom_out ())) (joined (joined (zoom_out ()) (zoom_out ())) ([
+    shows (text "#canvas-text" "drakkar\nmimir\nmuninn\nelsewhere"),
+  ].to_vec ())))))
+
+none : Scenario
+none = scenario "none" "a host that says no figures shows none: no zeros, in the graph or in its row" ([
+    given_fixture "evening",
+    settle 300,
+    sees "#node:host:drakkar",
+    lacks_node "#host-card",
+    clicks (&["view.columns"]) "#view-columns",
+    has ".host-sys.none",
+    shows (text "#host-sys-host:drakkar" ""),
+    lacks_node "#host-card",
+  ].to_vec ())
+
+-- The Columns view -------------------------------------------------------------
+
+row : Scenario
+row = scenario "row" "a host's row says its CPU and memory; stale figures say how old instead" (joined (columns ()) ([
+    shows (text "#host-sys-host:drakkar" "cpu 23% · mem 66%"),
+    shows (text "#host-sys-host:muninn" "cpu 16% · mem 88%"),
+    -- A host without a session is listed too: its first one is started from there.
+    sees "#cols-host:mimir",
+    shows (text "#host-sys-host:mimir" "stale · 47s ago"),
+    shows (count ".host-sys.stale" 1),
+    has ".sys-bar.high",
+    -- Four samples on (in the graph, where the clock is quick to move).
+    clicks (&["view.graph"]) "#view-graph",
+    sampled (),
+    sampled (),
+    sampled (),
+    sampled (),
+    clicks (&["view.columns"]) "#view-columns",
+    shows (text "#host-sys-host:muninn" "stale · 12s ago"),
+    has ".host-sys.stale",
+  ].to_vec ()))
+
+card : Scenario
+card = scenario "card" "the picked host's figures, whole, are a card over its sessions, above New session" (joined (columns ()) ([
+    sees "#host-card",
+    shows (text "#host-card-title" "drakkar"),
+    lacks_node "#host-card-note",
+    shows (text "#host-card-cpu" "CPU 23%"),
+    shows (text "#host-card-mem" "MEM 42/64 GB"),
+    shows (text "#host-card-load" "LOAD 1.23 · 0.98 · 0.80 · 16 cores"),
+    shows (text "#host-card-up" "UP 12d 19h"),
+    shows (text "#host-card-disk" "DISK 71% /home"),
+    shows (text "#host-card-io" "IO ↓ 1 MB/s ↑ 256 KB/s"),
+    shows (text "#host-card-net" "NET ↓ 2 MB/s ↑ 340 KB/s"),
+    has ".sys-spark",
+    sees "#cols-new",
+  ].to_vec ()))
+
+card_stale : Scenario
+card_stale = scenario "card-stale" "a host whose figures are old: its card says how old, dimmed" (joined (gone_quiet ()) ([
+    clicks (&["cols.row@=host"]) "#cols-host:muninn",
+    shows (text "#host-card-title" "muninn"),
+    shows (text "#host-card-note" "stale · 12s ago"),
+    has ".host-card.stale",
+    shows (text "#host-card-mem" "MEM 14/16 GB"),
+  ].to_vec ()))
+
+-- The chat and the keys' hint -------------------------------------------------
+
+-- Since changes/0705-chat-and-dir the pane's thread is the graph's card,
+-- painted: a prompt is its bubble at the right, a reply its text at the
+-- left, as in the card. The "You" and "Claude" headings were the pane's
+-- own DOM chat's, and went with it.
+who : Scenario
+who = scenario "who" "the pane's thread is the card's: the session's prompt and Claude's reply, painted in the pane, with no headings of its own" (joined (columns ()) ([
+    clicks (&["cols.row@=session"]) "#cols-agent:s2",
+    sees "#cols-chat",
+    shows (contains "Tests pass"),
+    lacks_node ".turn-who",
+    lacks_node ".turn.you",
+  ].to_vec ()))
+
+hint : Scenario
+hint = scenario "hint" "the status bar says the keys of the view that shows" (joined (figures ()) ([
+    shows (text "#status-hint" "Space+drag pans · scroll zooms · double-click opens in place · ⌫ goes back"),
+    clicks (&["view.columns"]) "#view-columns",
+    shows (text "#status-hint" "←/→ columns · ↑/↓ within · Enter picks · V graph"),
+    clicks (&["view.graph"]) "#view-graph",
+    shows (text "#status-hint" "Space+drag pans · scroll zooms · double-click opens in place · ⌫ goes back"),
+  ].to_vec ()))
+
+-- The window and the command line -----------------------------------------------
+
+-- The window is smaller than the driver's: drakkar's region is what shows.
+window : Scenario
+window = scenario "window" "in the real window the meter ticks on the test clock too" ([
+    given_fixture "figures+window",
+    sees "#node:host:drakkar",
+    shows (contains "42/64 GB"),
+    act (&["timer.sample@window"]) (advance 2000),
+    shows (contains "CPU\n23%"),
+  ].to_vec ())
+
+shot : Scenario
+shot = scenario "shot" "--demo figures: a screenshot of the hosts with their figures" ([
+    given_fixture "none",
+    act (&["cli.demo@=figures"]) (run_cli (&["--screenshot", "$ROOT/figures.png", "--demo", "figures"])),
+    then (output ()) (contains "vatlas: wrote $ROOT/figures.png"),
+    then (output ()) (contains "  hosts: host:drakkar, host:mimir, host:muninn"),
+  ].to_vec ())
+
+pub area : Feature
+area =
+  rules = [
+    rule "graph" "A host's region shows its figures: a block where it is readable, only its bars far out, nothing for a host that says none" ([block (), own (), stale (), far (), none ()].to_vec ()),
+    rule "columns" "The Columns view says a host's figures in its row, and whole in a card over the picked host's sessions" ([row (), card (), card_stale ()].to_vec ()),
+    rule "chat" "The pane's thread says who speaks; the status bar says the keys of the view that shows" ([who (), hint ()].to_vec ()),
+    rule "run" "The meter runs in the window as under the driver; the demo is a scene of the command line" ([window (), shot ()].to_vec ()),
+  ].to_vec ()
+  feature "host-figures" "Host figures: CPU, memory, disk, load, IO, network and uptime, live on every host" rules

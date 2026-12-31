@@ -208,3 +208,12 @@ test "saved lenses are lines of their file"
   assert_eq! \-> ls.len () \-> 1
   assert_eq! \-> ls[0].name \-> "Waiting"
   assert_eq! \-> saved_in (&saved_text (&ls[0])) \-> ls
+
+test "an atom of another arity matches nothing; a constant in the head is shown as it is; the atom a rule falls back on is empty"
+  g = little ()
+  short = (parsed "show(S) :- kind(S).").expect "parses"
+  assert! \-> (shown_by (&g) (&short)).is_empty ()
+  named = (parsed "show(s2) :- kind(S, \"Agent\").").expect "parses"
+  assert_eq! \-> named[0].head.args \-> [Term::Val ("s2".to_string ())].to_vec ()
+  assert_eq! \-> shown_by (&g) (&named) \-> (["s2".to_string ()].into_iter ()).collect ()
+  assert_eq! \-> empty_atom () \-> Atom { pred = String::new (), args = Vec::new () }

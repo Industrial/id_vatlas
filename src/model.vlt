@@ -257,3 +257,8 @@ test "times read as a person reads them"
   assert_eq! \-> age 40000 \-> "40s"
   assert_eq! \-> age 240000 \-> "4m"
   assert_eq! \-> age 7200000 \-> "2h"
+
+test "the store's name stands for its kind and back; a name Atlas does not know is kept as it is"
+  assert_eq! \-> ["Host", "Slot", "Agent", "PermissionRequest", "PullRequest", "Task", "Issue", "Repository", "Worktree"].map (\n -> kind_of n) \-> [Kind::Host, Kind::Slot, Kind::Agent, Kind::PermissionRequest, Kind::PullRequest, Kind::Task, Kind::Issue, Kind::Repository, Kind::Worktree]
+  assert_eq! \-> kind_of "Turn" \-> Kind::Other ("Turn".to_string ())
+  assert_eq! \-> ["Host", "Slot", "Agent", "PermissionRequest", "PullRequest", "Task", "Issue", "Repository", "Worktree", "Turn"].map (\n -> kind_name (&kind_of n)) \-> ["Host", "Slot", "Agent", "PermissionRequest", "PullRequest", "Task", "Issue", "Repository", "Worktree", "Turn"]

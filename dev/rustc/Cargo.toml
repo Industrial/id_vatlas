@@ -1,0 +1,23 @@
+# `rustc` for Hot Module Reloading (docs/decisions/0002-hmr.md): development
+# tooling, built by `devenv shell -- dev`; not part of vatlas, its package or its
+# lockfile. Standalone (its own workspace and Cargo.lock).
+[package]
+name = "vatlas-hmr-rustc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+build = "build.rs"
+
+[dependencies]
+voltaic-driver = "=3.1.0"
+voltaic-diag = "=3.1.0"
+
+[build-dependencies]
+voltaic-driver = "=3.1.0"
+voltaic-diag = "=3.1.0"
+
+[[bin]]
+name = "vatlas-hmr-rustc"
+path = "src/main.rs"
+
+[workspace]

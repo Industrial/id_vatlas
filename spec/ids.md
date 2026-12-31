@@ -83,17 +83,31 @@ canvas its own, each drawer its slide.
 | Id | What |
 |----|------|
 | `app` | the whole window; `data-anim` with every animation |
-| `logo` | the mark top left |
+| `view`, `view-graph`, `view-columns` | the view switch, first in the bar (classes `v-graph`, `v-columns`; `on` for the current one). Key: `v` |
+| `logo` | the mark, after the view switch |
 | `back`, `forward` | history of where you looked |
-| `crumbs`, `crumb-{node id}` | the breadcrumbs, one per ancestor |
-| `search` | opens the jump palette (⌘K) |
+| `crumbs`, `crumb-{node id}` | the breadcrumbs, one per ancestor (a session by its title, else as its card names it) |
+| `search`, `search-hint` | opens the jump palette (⌘K); its hint, one line always: cut with an ellipsis where long breadcrumbs leave the box less than its 382 px (to 140) |
 | `needs` | "N needs you": jumps to the next waiting thing |
-| `zoom`, `zoom-out`, `zoom-pct`, `zoom-in`, `zoom-fit` | the zoom control; `zoom-pct`'s text is the zoom |
+| `level`, `level-fleet`, `level-host`, `level-session` | the level of detail (classes `l-fleet`, `l-host`, `l-session`; `on` where the camera is): every host, one host, one session opened. Graph view only |
+| `zoom`, `zoom-out`, `zoom-pct`, `zoom-in`, `zoom-fit` | the zoom control; `zoom-pct`'s text is the zoom. Graph view only |
 | `history-toggle` | opens the History drawer |
 | `rail`, `rail-lenses`, `rail-saved` | the left rail, its lens button, saved lenses |
 | `rail-lens-{slug}` | a lens on the rail (slugs below) |
-| `canvas-box`, `canvas` | the canvas's box and the canvas itself |
-| `status`, `status-live`, `status-hint` | the status bar, the live dot, the hint |
+| `canvas-box`, `canvas` | the canvas's box and the canvas itself (no `canvas` in the Columns view) |
+| `columns`, `cols-head`, `columns-title`, `cols-hint` | the Columns view, in the canvas's box: its header, its heading, its keys |
+| `cols-list`, `col-{0..4}`, `col-count-{0..4}` | the columns (Hosts, Sessions, Repositories, Branches, Files changed; class `focus` where the arrow keys are) and each one's count ("2": how many things it lists). A column lists what belongs to the pick in the column before it, and only what a session uses: the hosts with sessions, the picked host's sessions, the picked session's repositories, the picked repository's branches the session is on, the session's files of that repository |
+| `cols-{graph id}` | a row: a host, session, repository, branch or file (class `crow`; `on` when picked, `at` where the arrow keys are) |
+| `cols-new` | "+ New session on HOST" (first in Sessions; class `new`) |
+| `cols-none` | in Hosts, when there is no host at all: "No host yet." (class `col-none`). A host without a session is a row like any other |
+| `host-sys-{host id}` | in a host's row: its figures (class `host-sys`). "cpu 23% · mem 66%" (class `sys-text`) over two tiny bars (`sys-bars`: a `sys-bar` each, also `high` from 80%, `full` from 95%; its fill a `sys-fill`). Figures older than 10 s: "stale · 45s ago", and class `stale`. A host that says none: empty, class `none` |
+| `host-card`, `host-card-title`, `host-card-note` | the picked host's figures, whole, at the top of Sessions above `cols-new` (none for a host without figures): its name, and "stale · 45s ago" when they are older than 10 s (then `host-card` has class `stale`; no `host-card-note` while fresh) |
+| `host-card-{cpu,mem,load,up,disk,io,net}` | a figure of the card (class `sys-cell`; only those the host read): its label and what it says ("CPU 23%", "MEM 42/64 GB", "LOAD 1.23 · 0.98 · 0.80 · 16 cores", "UP 12d 19h", "DISK 71% /home", "IO ↓ 1 MB/s ↑ 256 KB/s", "NET ↓ 2 MB/s ↑ 340 KB/s"); CPU, memory and disk with a `sys-bar`, CPU and memory with their last readings beside it (`sys-spark`, a `sys-tick` each, 60 at most) |
+| `cols-pane` | the pane at the right: the picked session, a picked file, or the New session form; `cols-empty` when nothing is picked. With a session it has class `chat` |
+| `cols-chat` | the picked session's chat: a canvas, on which the graph's open card is painted (the same header, thread, request, composer; src/columns.vlt, `pane_marks`). What is in it is the canvas's: `hot:{action}` for its clickable parts (`hot:allow:{request}`, `hot:always:…`, `hot:deny:…`, `hot:stop:{card}`, `hot:stop!:{card}`, `hot:send:{card}`, `hot:cwd:{card}`), `canvas-text` for what it says, and the shell's text boxes over it (`composer-{card}`, `reason-{request}`, `cwd-{card}`). Esc interrupts the running session it shows |
+| `cols-file-head`, `cols-file-path`, `cols-file`, `cols-file-none`, `cols-back` | a picked file: its path, what the calls that touched it kept (lines of class `dl`, `add`, `del`), Back to the chat |
+| `cols-new-head`, `cols-new-title`, `cols-new-form`, `cols-new-from`, `cols-new-dir`, `cols-new-branch`, `cols-new-prompt`, `cols-new-slot`, `cols-new-none`, `cols-start`, `cols-cancel` | the New session form: its fields, the free slot it starts in or the line that there is none (then `cols-start` has class `off`), Start, Cancel. `cols-new-from` only when it was opened by "Start a new session here": which session it stands beside. `/cd PATH` as the first prompt is the directory, not a prompt |
+| `status`, `status-live`, `status-hint` | the status bar, the live dot, the hint (the keys of the view that shows: the graph's, or the Columns view's "←/→ columns · ↑/↓ within · Enter picks · V graph") |
 | `drawer-lenses` | the lens drawer |
 | `drawer-pin`, `drawer-close` | pin, close (either drawer's header) |
 | `drawer-lens-{slug}`, `drawer-lens-saved-{i}` | a lens, a saved lens |
@@ -110,9 +124,10 @@ canvas its own, each drawer its slide.
 | `empty`, `empty-clear` | nothing in this lens, clear the filter |
 | `palette`, `palette-input`, `palette-count`, `palette-empty` | the jump palette |
 | `hit-{node id}` | a palette result |
-| `composer-box-{card}`, `composer-{card}`, `caret-{card}` | an open card's composer, its input, caret |
+| `composer-box-{card}`, `composer-{card}`, `caret-{card}` | an open card's composer, its input, caret (in the Columns view: the pane's chat's) |
 | `suggest-{card}`, `suggest-{card}-{i}` | the composer's `/` and `@` suggestions |
 | `reason-{request}` | "Deny with a reason": the field |
+| `cwd-{card}` | a session's directory field (its chip clicked, or `/cd PATH` sent from its composer): its text box, over the painted field. The path the field opened with is painted before the box (in `canvas-text`), and the box holds what is typed on after it, so its text is only that; Backspace in the empty box takes from the painted path. Enter sends the session `/add-dir PATH`, Esc closes it |
 
 Lens slugs: `all`, `waiting`, `running`, `today`, `repo`, `ticket`, `fleet`,
 `saved-{i}`. Action slugs (as `--act` names them): `allow`, `always`, `deny`,
@@ -122,9 +137,11 @@ Lens slugs: `all`, `waiting`, `running`, `today`, `repo`, `ticket`, `fleet`,
 
 | Id | Tag | What |
 |----|-----|------|
-| `node:{graph id}` | `node` | a laid-out thing: host region, slot, session card, artifact chip, a turn or tool call in an open card. Classes: its role (`region`, `container`, `card`, `chip`, `content`), its kind (`agent`, `host`, `slot`, `file` …), its state (`waiting`, `running`, `idle`, `stopped` …), `selected`, `open`. Text: its label |
-| `hot:{action}` | `hot` | a clickable part of the canvas. Class: its verb (the part before `:`) |
-| `canvas-text` | `text` | every line of text the canvas draws on screen, one a line (a card's title and latest line, a chat's prompts, replies, rows, folds): what `contains` reads |
+| `node:{graph id}` | `node` | a laid-out thing: host region, slot, session card, artifact chip, a turn or tool call in an open card. Classes: its role (`region`, `container`, `card`, `chip`, `content`, `folder`), its kind (`agent`, `host`, `slot`, `repository`, `branch`, `file` …), its state (`waiting`, `running`, `idle`, `stopped` …), `selected`, `open`. Text: its label. The repositories, branches and files a host's live sessions use are chips (the chain), there whether a card is open or not; what no live session uses is no node. A folder's row is `node:dir:{source}\|{folder}`, and a file in a closed folder is no node. None in the Columns view |
+| `link:{from}>{to}` | `link` | an arrow of the chain, from what uses to what is used (`link:agent:s2>branch:agent/s2-gw-expiry`, `link:branch:agent/s2-gw-expiry>file:src/proxy.vlt`; to a closed folder's row `link:{branch}>dir:…`). Class `lit` and the text `selected` while it is the selection's (drawn in the accent): the selected session's arrows, or the ones that start or end at the selected thing. None far out (the fleet level), where no arrow is drawn. Not clickable |
+| `hot:{action}` | `hot` | a clickable part of the canvas. Class: its verb (the part before `:`). In an open chat's header `hot:cwd:{card}` is its directory chip (a click opens the directory field, again closes it); in the open field `hot:cwdfield:{card}` is the path's box and `hot:newhere:{card}` "Start a new session here". In the Columns view the hotspots are the pane's chat's (`hot:allow:…`, `hot:stop:…`, `hot:send:…`, `hot:cwd:…`), in the pane |
+| `canvas-text` | `text` | every line of text the canvas draws on screen, one a line (a card's title and latest line, a chat's prompts, replies, rows, folds; a host's figures on its region, each label and what it says a line: "CPU", "23%", "MEM", "42/64 GB", …, and "stale · 45s ago" before them when they are older than 10 s; their bars and the CPU's sparkline are no text, and far out only the CPU and memory bars are drawn): what `contains` reads. In the Columns view it is the text of the pane's chat |
+| `notice:{node id}` | `notice` | under the driver, a desktop notification that would have been shown (nothing goes to D-Bus): one per thing that newly needs the person (`notice:perm:…`, `notice:agent:…`), stacked top right, always visible. Text: its summary, a newline, its body. A click is the notification's Show: the notice goes and the app flies to the node (drives `notify.show`). Not a DOM element: `move` and `drag` do nothing with it |
 
 Graph ids are the source's: `agent:s2` (demo), `agent:v…` (vpilot),
 `file:src/x.vlt`, `perm:s2/2`. Hot verbs:
@@ -144,6 +161,7 @@ Graph ids are the source's: `agent:s2` (demo), `agent:v…` (vpilot),
 | `reason:{req}` | the reason line under a denied request |
 | `up:{session}`, `down:{session}` | scroll an open card's chat |
 | `minimap` | the minimap: jump there |
+| `dir:{source}\|{folder}` | a folder's row among a host's files, under the branch (else the repository, else the session) they are of (`dir:branch:id_vatlas/agent/v01-work\|src/`): put its files away, or show them |
 
 ## Running it
 

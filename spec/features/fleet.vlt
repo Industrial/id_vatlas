@@ -1,7 +1,318 @@
--- Area: fleet. The fleet: several hosts as one, their links.
--- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+-- Area: fleet. The fleet: several hosts as one, their links; and what a
+-- source says by itself, with nobody clicking: a session ended, a request
+-- asked and answered, a link lost and found again.
+--
+-- These are events and timers, not clicks. The graph's and the mesh's timers
+-- (the Graph service dialled again 2 s after a failure, the mesh's hello
+-- every 5 s and its 5 s bound, its dial given 10 s, its connection looked at
+-- every second) wait on the wiring's clock, so under the driver they move
+-- only when a scenario's `ticks` step advances the test clock. What a daemon
+-- does (it stops, it answers a dial) still takes real time: `paused` lets
+-- that land (the failed attempt's next wait is on the clock) before the
+-- clock moves, and the runner asks a failing `then` again for 15 s.
+-- vpilot's list is still polled in real time (src/vpilot.vlt, polling).
+--
+-- Fixtures (spec/driver.vlt, `fleet_setup`): `graph` and `vpilot` as in the
+-- other areas; `mesh` (the daemon as host `bdd`, reached only over the mesh:
+-- vatlas's one source is that remote); `mesh-nocookie` (the same, vatlas's
+-- mesh directory without its cookie until a scenario copies it in);
+-- `graph-away` (the daemon's graph here, and a remote `away` nobody answers
+-- for). `daemon stop|start|pause|resume` acts on the fixture's daemon itself:
+-- stopped it ends its sessions and closes its connections; paused (SIGSTOP)
+-- it keeps its connections and answers nothing.
+--
+-- A host is the node `.region.host` with its link as a class (`online`,
+-- `reconnecting`, `offline`); a host never reached is a stand-in,
+-- `#node:atlas:host/NAME`. Why a link is down is drawn in its region
+-- (`canvas-text`, wrapped: the steps read a part that never wraps).
 
-import id_vbdd::tree::{Feature, feature}
+import id_vbdd::tree::{Feature, Scenario, Step, advance, click, contains, count, exit_code, feature, given_act, given_fixture, lacks, rule, run_cli, run_query, scenario, then}
+
+import crate::spec::steps::{act, clicks, has, lacks_node, sees, settle, shows, vpilot_act, vpilot_says}
+
+-- The prompt the permission play asks a permission for (spec/driver.vlt, PROMPT).
+pub const ASK : &str = "Use the Bash tool to run: touch probe.txt"
+
+-- `daemon VERB` on the fixture's daemon, exercising these model ids.
+daemon : &[&str] -> &str -> Step
+daemon ids verb = act ids (run_cli (&["daemon", verb]))
+
+-- The test clock moves on by `ms`, exercising these model ids (a timer of a
+-- source runs out meanwhile).
+ticks : &[&str] -> u64 -> Step
+ticks ids ms = act ids (advance ms)
+
+-- Half a second of real time, exercising nothing: what a source was doing
+-- (a dial refused, a hello sent) lands, and its next wait is on the clock.
+paused : Step
+paused = given_act (run_cli (&["sh", "-c", "sleep 0.5"]))
+
+-- A bash script in the scratch root, exercising these model ids.
+script : &[&str] -> &str -> Step
+script ids s = act ids (run_cli (&["sh", "-c", s]))
+
+-- The fixture's daemon answers again (after `daemon start`).
+daemon_up : Step
+daemon_up = then (run_query (&["vpilot", "ls"])) (exit_code 0)
+
+-- the graph's events --------------------------------------------------------
+
+-- The graph fixture's session waits on its Bash permission prompt
+-- (waits_for, to a PermissionRequest): answered, the request and its edge go;
+-- a second session asked the same opens another.
+request : Scenario
+request =
+  steps = [
+    given_fixture "graph",
+    sees ".card.agent.waiting",
+    has "#needs",
+    shows (contains "Bash wants: touch probe.txt"),
+    vpilot_act (&["graph.permission@=answered", "graph.edge.waits-for@=closed"]) (&["answer", "$S", "allow"]),
+    lacks_node "#needs",
+    shows (lacks "Bash wants: touch probe.txt"),
+    given_act (run_cli (&["vpilot", "start", "$WORK", "--backend", "host"])),
+    shows (count ".card.agent" 2),
+    vpilot_says (&["ls"]) (contains "$S\tidle\t"),
+    vpilot_act (&["graph.permission@=waited-for", "graph.edge.waits-for@=opened"]) (&["send", "$S", ASK]),
+    has "#needs",
+    shows (contains "Bash wants: touch probe.txt"),
+  ].to_vec ()
+  scenario "request" "a permission request shows while its session waits for it, and goes once answered" steps
+
+-- A session stopped is ended in the graph: it leaves the live view, its
+-- host stays.
+ended : Scenario
+ended =
+  steps = [
+    given_fixture "graph:idle",
+    sees ".card.agent.waiting",
+    vpilot_act (&["graph.session.ended"]) (&["stop", "$S"]),
+    lacks_node ".card.agent",
+    has ".region.host.online",
+  ].to_vec ()
+  scenario "ended" "an ended session leaves the live view" steps
+
+-- On vpilot's socket a session whose claude exited by itself is still
+-- listed, stopped: its card says so.
+stopped : Scenario
+stopped =
+  steps = [
+    given_fixture "vpilot:idle",
+    sees "#node:agent:$S",
+    has ".card.agent.waiting",
+    vpilot_act (&["vpilot.state.stopped"]) (&["send", "$S", "/exit"]),
+    has ".card.agent.stopped",
+    shows (contains "stopped"),
+    vpilot_says (&["ls"]) (contains "\tstopped\t"),
+  ].to_vec ()
+  scenario "stopped" "a listed session that stopped shows as stopped" steps
+
+-- the graph's link ----------------------------------------------------------
+
+-- The daemon gone: the watch fails, the link is reconnecting (the host's
+-- region says why), the Graph service is dialled again when the clock has
+-- moved on 2 s, and the third failure in a row makes it offline; the daemon
+-- back, the next dial reaches it (its new token read again) and the host is
+-- online. Nothing is dialled while the clock stands still.
+graph_lost : Scenario
+graph_lost =
+  steps = [
+    given_fixture "graph:idle",
+    has ".region.host.online",
+    shows (contains "online"),
+    daemon (&["link.reconnecting@graph", "timer.graph-retry@graph"]) "stop",
+    has ".region.host.reconnecting",
+    shows (contains "Lost the connection"),
+    paused (),
+    ticks (&["timer.graph-retry@reconnecting"]) 2000,
+    paused (),
+    has ".region.host.reconnecting",
+    ticks (&["link.offline@graph", "timer.graph-retry@reconnecting"]) 2000,
+    has ".region.host.offline",
+    shows (contains "Not reachable"),
+    lacks_node ".region.host.reconnecting",
+    given_act (run_cli (&["daemon", "start"])),
+    daemon_up (),
+    paused (),
+    -- The clock stood still: nothing dialled the daemon that is back.
+    has ".region.host.offline",
+    ticks (&["link.online@graph", "timer.graph-retry@offline"]) 2000,
+    has ".region.host.online",
+    shows (lacks "Not reachable"),
+  ].to_vec ()
+  scenario "lost" "the Graph service lost: reconnecting, offline after three tries, online once it is back" steps
+
+-- the mesh ------------------------------------------------------------------
+
+-- The mesh fixture, its host reached: online, over the mesh, its session there.
+reached : Vec Step
+reached = [
+  given_fixture "mesh:idle",
+  has ".region.host.online",
+  sees ".card.agent.waiting",
+].to_vec ()
+
+joined : Vec Step -> Vec Step -> Vec Step
+joined base more =
+  mut s = base
+  s.extend more
+  s
+
+-- Another host's daemon over the mesh: dialled, greeted (Pilot.hello), its
+-- graph read (Pilot.query) and followed (Pilot.watch: a session started
+-- there shows here), every batch forwarded into the fleet's log. While it
+-- answers its hello every 5 s and its connection is open, it stays online.
+mesh_online : Scenario
+mesh_online = scenario "online" "a host over the mesh: read, followed, and online while it answers" (joined (reached ()) ([
+    clicks (&["canvas.click@live", "link.online@mesh", "mesh.hello@online", "mesh.query", "fleet.subscribe@fleet"]) ".card.agent",
+    shows (contains "over the mesh"),
+    shows (contains "waits for a prompt"),
+    lacks_node "#node:atlas:host/bdd",
+    vpilot_act (&["mesh.watch", "fleet.subscribe@fleet"]) (&["start", "$WORK", "--backend", "host"]),
+    shows (count ".card.agent" 2),
+    shows (contains "work · 2"),
+    -- 5 s on: the hello is sent, bounded, and answered; a second later the
+    -- connection is looked at again and is open.
+    paused (),
+    ticks (&["timer.mesh-heartbeat@mesh", "timer.mesh-timeout@mesh"]) 5000,
+    paused (),
+    ticks (&["timer.mesh-pump@mesh"]) 1000,
+    paused (),
+    has ".region.host.online",
+    lacks_node ".region.host.reconnecting",
+    shows (count ".card.agent" 2),
+  ].to_vec ()))
+
+-- A host that stops answering (its daemon paused: the connection stays, no
+-- hello comes back within its 5 s): reconnecting, and it keeps what it
+-- showed. It is dialled again 2 s later, the dial given 10 s; answering
+-- again, the next dial reaches it. All of it on the clock: the hello goes
+-- out when the clock is 5 s on, its bound runs out 5 s after that.
+mesh_silent : Scenario
+mesh_silent = scenario "silent" "a host that stops answering is noticed by its hello, dialled again, and found again" (joined (reached ()) ([
+    given_act (run_cli (&["daemon", "pause"])),
+    paused (),
+    ticks (&["timer.mesh-heartbeat@mesh"]) 5000,
+    paused (),
+    -- Sent, not answered, and its 5 s not over: still online.
+    has ".region.host.online",
+    ticks (&["mesh.hello@offline", "timer.mesh-timeout@mesh", "timer.clock-bound@driven", "link.reconnecting@mesh", "timer.mesh-retry@mesh"]) 5000,
+    has ".region.host.reconnecting",
+    shows (contains "stopped answering"),
+    sees ".card.agent.waiting",
+    paused (),
+    ticks (&["timer.mesh-retry@reconnecting"]) 2000,
+    paused (),
+    ticks (&["timer.mesh-dial@mesh", "timer.clock-bound@driven"]) 10000,
+    shows (contains "dialling"),
+    lacks_node ".region.host.online",
+    given_act (run_cli (&["daemon", "resume"])),
+    paused (),
+    ticks (&["link.online@mesh", "mesh.hello@online", "timer.mesh-retry@reconnecting"]) 2000,
+    has ".region.host.online",
+    shows (lacks "Lost the connection"),
+    sees ".card.agent.waiting",
+  ].to_vec ()))
+
+-- A host whose daemon stops: its watch ends (the session it stopped is
+-- retracted first), the link is reconnecting (why names Pilot.watch until the
+-- next dial fails, so the steps do not read it); started again, it is dialled,
+-- read and online.
+mesh_ended : Scenario
+mesh_ended = scenario "watch-ended" "a host's watch ending is its link's failure: dialled again until it is back" (joined (reached ()) ([
+    daemon (&["mesh.watch.ended@reconnecting", "link.reconnecting@mesh"]) "stop",
+    has ".region.host.reconnecting",
+    shows (contains "Lost the connection"),
+    lacks_node ".card.agent",
+    given_act (run_cli (&["daemon", "start"])),
+    daemon_up (),
+    paused (),
+    ticks (&["timer.mesh-retry@reconnecting", "link.online@mesh"]) 2000,
+    has ".region.host.online",
+    shows (lacks "Lost the connection"),
+  ].to_vec ()))
+
+-- A host never reached (vatlas's mesh directory has no cookie): a stand-in,
+-- offline, saying why, dialled again when the clock is 2 s on. The cookie
+-- there, the next dial reaches it: the stand-in goes, the host and its
+-- session show.
+mesh_late : Scenario
+mesh_late =
+  steps = [
+    given_fixture "mesh-nocookie:idle",
+    sees "#node:atlas:host/bdd",
+    clicks (&["canvas.click@live", "link.offline@mesh"]) "#node:atlas:host/bdd",
+    has ".region.host.offline",
+    shows (contains "Not reachable: the mesh's cookie"),
+    lacks_node ".card.agent",
+    given_act (run_cli (&["sh", "-c", "cp $ROOTmesh/cookie $ROOTmesh/atlas/cookie"])),
+    paused (),
+    has ".region.host.offline",
+    ticks (&["timer.mesh-retry@offline", "link.online@mesh", "mesh.hello@online", "mesh.query"]) 2000,
+    has ".region.host.online",
+    lacks_node "#node:atlas:host/bdd",
+    lacks_node ".region.host.offline",
+    sees ".card.agent.waiting",
+    shows (lacks "Not reachable"),
+  ].to_vec ()
+  scenario "never-reached" "a host never reached is an offline stand-in, dialled until it answers" steps
+
+-- the fleet as one source -----------------------------------------------------
+
+-- History rewound on a fleet: every member is asked for its graph then (the
+-- remote with Pilot.query at that time) and the answers are shown as one.
+-- Half the span back the host had no session yet; back to live it has.
+fleet_as_of : Scenario
+fleet_as_of = scenario "as-of" "a rewind asks every member of the fleet for its graph then" (joined (reached ()) ([
+    given_act (click "#history-toggle"),
+    settle 300,
+    sees "#lane-0",
+    clicks (&["fleet.as-of@fleet", "mesh.query", "history.scrub.start@history", "history.scrub.end@=earlier"]) "#lane-0",
+    settle 300,
+    has ".host.past",
+    lacks_node ".card.agent",
+    shows (lacks "waits for a prompt"),
+    given_act (click "#history-live"),
+    settle 300,
+    lacks_node ".host.past",
+    sees ".card.agent.waiting",
+  ].to_vec ()))
+
+-- A fleet of this host's graph and a remote nobody answers for: both hosts
+-- show, the remote an offline stand-in. An open chat's text being written
+-- comes from the member that owns the session (its vpilot's watch), a long
+-- reply from the first member that has it (the remote has neither).
+fleet_texts : Scenario
+fleet_texts =
+  steps = [
+    given_fixture "graph-away:cards",
+    sees ".card.agent.waiting",
+    has ".region.host.online",
+    has "#node:atlas:host/away",
+    shows (contains "away"),
+    shows (contains "over the mesh"),
+    clicks (&["canvas.click@live"]) ".card.agent",
+    clicks (&["canvas.open@selected"]) ".card.agent",
+    settle 400,
+    has ".card.agent.open",
+    vpilot_act (&["fleet.subscribe@fleet", "fleet.partials@fleet"]) (&["send", "$S", "Show me the cards"]),
+    has ".card.agent.running",
+    shows (contains "Writing up the cards"),
+    vpilot_act (&["fleet.blob@fleet"]) (&["keys", "$S", "go", "enter"]),
+    has ".card.agent.waiting",
+    shows (contains "That is the end of the long reply."),
+    shows (lacks "writing…"),
+    has "#node:atlas:host/away",
+  ].to_vec ()
+  scenario "texts" "partial text and long texts come through the fleet from the member that has them" steps
 
 pub area : Feature
-area = feature "fleet" "The fleet: several hosts as one, their links" (Vec::new ())
+area =
+  rules = [
+    rule "graph" "What the graph says by itself: a request asked and answered, a session ended" ([request (), ended ()].to_vec ()),
+    rule "vpilot" "What vpilot's list says by itself: a session stopped" ([stopped ()].to_vec ()),
+    rule "graph-link" "The Graph service's link: online, reconnecting, offline, dialled again every 2 s" ([graph_lost ()].to_vec ()),
+    rule "mesh" "Another host over the mesh: its hello, its graph read and watched, its link" ([mesh_online (), mesh_silent (), mesh_ended (), mesh_late ()].to_vec ()),
+    rule "merged" "Several sources as one: the past, partial text and long texts from the member that has them" ([fleet_as_of (), fleet_texts ()].to_vec ()),
+  ].to_vec ()
+  feature "fleet" "The fleet: several hosts as one, their links" rules

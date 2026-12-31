@@ -215,16 +215,19 @@ graph_turn =
   ].to_vec ()].concat ()
   scenario "turn" "a turn from vpilot's graph, in its open card, from prompt to reply" steps
 
--- What a card says before anything ran: waiting for a prompt, in its
--- repository (named by its path's last part).
+-- What a card says before anything ran: waiting for a prompt. Its
+-- repository (named by its path's last part) is in its host's chain: on
+-- no branch yet, the session is linked to the repository its directory is
+-- in (src/graph.vlt, `derived_repo`), so it uses it.
 graph_waiting : Scenario
 graph_waiting =
   steps = [
     given_fixture "graph:cards",
     sees ".card.agent.waiting",
-    clicks (&["canvas.click@live", "graph.session@waiting-prompt", "graph.repository"]) ".card.agent",
+    clicks (&["canvas.click@live", "graph.session@waiting-prompt", "graph.repository", "graph.edge.works-in"]) ".card.agent",
     shows (contains "waits for a prompt"),
     then (dump ()) (text ".chip.repository" "work"),
+    has ".lit",
   ].to_vec ()
   scenario "waiting" "a session from the graph waits for a prompt, by its repository" steps
 
@@ -304,6 +307,50 @@ vpilot_io =
   ].to_vec ()
   scenario "io-timeout" "a vpilot that never answers times out, and the screenshot is still written" steps
 
+-- The chat scene (src/demo.vlt, `chat`; changes/0705-chat-and-dir): the
+-- evening, with muninn's session as a chat that is hard to hold in a card.
+-- Where its parts are drawn (inside the card, apart from each other) is
+-- src/scene.vlt's tests'; here, that the card says them.
+hard_chat : Scenario
+hard_chat =
+  steps = [
+    given_fixture "chat",
+    settle 300,
+    -- No title, a label that is its number alone: it is named by its first prompt (cut to its card).
+    shows (contains "Check the agent VM"),
+    shows (lacks "untitled"),
+    clicks (&["canvas.click@live"]) "#node:agent:stig",
+    has "#crumb-agent:stig",
+    then (dump ()) (text "#crumb-agent:stig" "Check the agent VM against the STIG profile and list what fails."),
+    clicks (&["canvas.open@selected"]) "#node:agent:stig",
+    settle 400,
+    -- The request for a long path, said from the session's directory, its answers each there.
+    shows (contains "Read wants to run"),
+    shows (contains "scene_before_the_overlap_fix.rs"),
+    shows (lacks "/work/dotfiles/.tmp"),
+    sees "#hot:allow:perm:stig/1",
+    sees "#hot:always:perm:stig/1",
+    sees "#hot:deny:perm:stig/1",
+    -- The Read that names nothing yet says what it asks for: its row is a way to it.
+    sees "#hot:row:tool:stig/2",
+    -- A line the build redrew shows as it ended.
+    given_act (click "#hot:row:tool:stig/1"),
+    shows (contains "Compiling 212/212"),
+    shows (lacks "Compiling 104/212"),
+    -- It runs in a VM: its directory is the guest's, and the field says so.
+    shows (contains "/work/dotfiles"),
+    given_act (click "#hot:cwd:agent:stig"),
+    settle 50,
+    shows (contains "a path here is the guest's"),
+  ].to_vec ()
+  scenario "hard" "a chat with no title, a redrawn output line, a Read that names nothing yet and a request for a very long path: the card says each, one line each" steps
+
+chat_shot : Scenario
+chat_shot = scenario "shot" "--demo chat: a screenshot of the chat scene" ([
+    given_fixture "none",
+    act (&["cli.demo@=chat"]) (run_cli (&["--screenshot", "$ROOT/chat.png", "--demo", "chat"])),
+    then (output ()) (contains "vatlas: wrote $ROOT/chat.png"),
+  ].to_vec ())
 pub area : Feature
 area =
   rules = [
@@ -313,5 +360,6 @@ area =
     rule "demo" "The demo's live script plays by itself" ([demo_step ()].to_vec ()),
     rule "graph" "vpilot's graph, as a card shows it" ([graph_waiting (), graph_answer (), graph_turn (), graph_todo (), graph_slot ()].to_vec ()),
     rule "vpilot" "vpilot's socket, as a card shows it" ([vpilot_running (), vpilot_dialog (), vpilot_io ()].to_vec ()),
+    rule "holds" "An open card holds what its chat says: nothing is drawn over anything else, or outside it" ([hard_chat (), chat_shot ()].to_vec ()),
   ].to_vec ()
   feature "cards" "Session cards and an open card's chat" rules

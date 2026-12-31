@@ -12,6 +12,7 @@
   python3,
   aws-lc,
   pkg-config,
+  cacert,
   wayland,
   libxkbcommon,
   vulkan-loader,
@@ -56,6 +57,13 @@ in
     # source and vpilot, and a headless screenshot (vello_cpu, no GPU, no
     # window, the embedded font).
     doCheck = true;
+    # The long texts' HTTP client (id_effect_platform's reqwest on rustls) loads
+    # the system's root certificates when it is made, even for vpilot's plain
+    # http on loopback. The sandbox has none (stdenv points SSL_CERT_FILE at a
+    # file that is not there), so the tests get nixpkgs' bundle.
+    preCheck = ''
+      export SSL_CERT_FILE=${cacert}/etc/ssl/certs/ca-bundle.crt
+    '';
     # ssh-keygen: acts on other hosts are signed with it (id_vpilot's client);
     # on PATH after the user's own, so an agent-backed key keeps working.
     postFixup = ''

@@ -14,7 +14,7 @@ import std::sync::{Arc, Mutex}
 
 import dioxus::prelude::*
 import dioxus_native::{DioxusNativeWindowRenderer, use_wgpu}
-import id_effect::{Exit, HNil, Queue, Runtime, Stream}
+import id_effect::{Effect, Exit, HNil, Queue, Runtime, Stream}
 
 import crate::actions::{action_label, actions_for, is_primary}
 import crate::icons::Icon
@@ -25,7 +25,7 @@ import crate::lens::{Lens, lens_count, lens_name, lens_query, lenses}
 import crate::model::{Delta, Node, clock}
 import crate::source::{DriverTool, SourceTool}
 import crate::chat::{asked_for, stream_ended, suggestions, to_watch, watched, with_blob, with_partial_at}
-import crate::state::{Atlas, Drawer, blobs_wanted, dragged, esc_interrupts, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pressed, reason_box, reason_closed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, prompt_for, reply_of, with_reply, with_reason_text, with_span, with_status, zoomed}
+import crate::state::{Atlas, Drawer, ViewMode, blobs_wanted, dragged, esc_interrupts, escaped, fit, hot_command, hot_under, live, needing, picked_lens, pressed, reason_box, reason_closed, received, released, rewound, shown, sized, toggled_drawer, toggled_pin, with_chat, prompt_for, reply_of, with_reply, with_reason_text, with_span, with_status, zoomed}
 
 -- The canvas's origin in the window: the rail's width, the top bar's height
 -- (theme.vlt, which the CSS reads too).
@@ -52,6 +52,153 @@ pub data Shared
   pub cuts   (Option (Queue crate::driver::Cutting))
   -- The test driver's hold on the source's as_of (`{"rewinds":…}`).
   pub rewinds (Option (Arc (Mutex crate::driver::Rewinds)))
+  -- Under the test driver nothing reaches the desktop: what would have been
+  -- notified is kept here instead (node id, summary, body), for the dump's
+  -- `notice:{id}` nodes, until its Show.
+  pub notices (Vec (String, String, String))
+  -- The test driver's Show of a kept notice: the node ids it clicked.
+  pub shows  (Option (Queue String))
+  -- The desktop the shell reaches (notifications, the clipboard, the lens
+  -- file) when it is not the person's own: a scripted one, for tests.
+  pub desk   (Option DeskTool)
+  -- What samples this machine's own figures (src/sys.vlt): none where
+  -- nothing is sampled (a screenshot, a snapshot, most demos).
+  pub meter  (Option crate::sys::Meter)
+
+-- What of the person's desktop the shell reaches. The real one (`RealDesk`)
+-- is D-Bus, the clipboard and the config directory; a scripted one
+-- (`ScriptedDesk`) records what it was asked and touches none of them.
+pub class Desk
+  -- A notification shown and waited for: whether its Show was chosen.
+  notify : &Self -> String -> String -> Effect bool String HNil
+  -- Text onto the clipboard.
+  copy : &Self -> String -> Result () String
+  -- The lens file a saved lens is appended to (none without a config directory).
+  lens_file : &Self -> Option String
+  -- The file the view (the graph, or the columns) is kept in between runs
+  -- (none without a state directory).
+  view_file : &Self -> Option String
+
+pub newtype DeskTool = DeskTool (pub Arc (dyn Desk + Send + Sync))
+
+instance Clone DeskTool
+  clone : &Self -> Self
+  clone it = DeskTool $ Arc::clone $ &it.0
+
+-- The person's desktop.
+@derive Clone
+pub data RealDesk
+  pub lenses (Option String)
+
+-- A desktop that records what it was asked (`notify: SUMMARY / BODY`,
+-- `copy: TEXT`), answers every notification with `shows`, and keeps its
+-- lens file where it is told.
+@derive Clone
+pub data ScriptedDesk
+  pub asked  (Arc (Mutex (Vec String)))
+  pub shows  bool
+  pub lenses (Option String)
+
+pub real_desk : DeskTool
+real_desk = DeskTool $ Arc::new RealDesk {
+  lenses = crate::app::lenses_file (),
+}
+
+-- The desktop a shell with this shared state reaches: its scripted one,
+-- else the person's.
+pub desk_of : &Arc (Mutex Shared) -> DeskTool
+desk_of shared = ((shared.lock ().ok ()).and_then (\s -> s.desk.clone ())).unwrap_or_else (\-> real_desk ())
+
+notify (it RealDesk) summary body = desktop_notified summary body
+
+copy (it RealDesk) text = clipboard_set text
+
+lens_file (it RealDesk) = it.lenses.clone ()
+
+notify (it ScriptedDesk) summary body =
+  desk_asked it "notify: {summary} / {body}"
+  id_effect::succeed it.shows
+
+copy (it ScriptedDesk) text =
+  desk_asked it "copy: {text}"
+  Ok (())
+
+lens_file (it ScriptedDesk) = it.lenses.clone ()
+
+view_file (it RealDesk) = crate::app::view_file ()
+
+-- Beside its lens file (none without one).
+view_file (it ScriptedDesk) = (it.lenses.as_ref ()).map (\l -> "{l}.view")
+
+desk_asked : &ScriptedDesk -> String -> ()
+desk_asked d what =
+  | d.asked.lock () is Ok held =
+    mut a = held
+    a.push what
+  ()
+
+-- A desktop notification with a Show action, shown and waited for on the
+-- graph runtime's blocking pool: whether Show was chosen.
+desktop_notified : String -> String -> Effect bool String HNil
+desktop_notified summary body = rust
+  id_effect::from_async(move || async move {
+      crate::graph::tokio_runtime()
+          .handle()
+          .spawn_blocking(move || {
+              let handle = notify_rust::Notification::new()
+                  .appname("Atlas")
+                  .summary(&summary)
+                  .body(&body)
+                  .action("default", "Show")
+                  .show()
+                  .map_err(|e| e.to_string())?;
+              let mut chosen = false;
+              handle.wait_for_action(|action| chosen = action == "default");
+              Ok(chosen)
+          })
+          .await
+          .map_err(|e| e.to_string())?
+  })
+
+-- Text onto the person's clipboard (kept open: on X11 a clipboard owns
+-- what it holds).
+clipboard_set : String -> Result () String
+clipboard_set text = rust
+  static CLIPBOARD: std::sync::OnceLock<Mutex<Option<arboard::Clipboard>>> = std::sync::OnceLock::new();
+  let held = CLIPBOARD.get_or_init(|| Mutex::new(arboard::Clipboard::new().ok()));
+  match held.lock() {
+      Ok(mut c) => match c.as_mut() {
+          Some(c) => c.set_text(text).map_err(|e| e.to_string()),
+          None => Err("no clipboard".to_string()),
+      },
+      Err(_) => Err("clipboard lock".to_string()),
+  }
+
+-- A line onto the end of a file (its directory made first): the file's
+-- path, or why not.
+pub appended : &str -> &str -> Result String String
+appended file line = rust
+  use std::io::Write as _;
+  if let Some(dir) = std::path::Path::new(file).parent() {
+      std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+  }
+  std::fs::OpenOptions::new().create(true).append(true).open(file)
+      .and_then(|mut h| h.write_all(line.as_bytes()))
+      .map(|()| file.to_string())
+      .map_err(|e| format!("{file}: {e}"))
+
+-- What the status bar says after a copy.
+pub copy_status : &str -> &Result () String -> String
+copy_status text result =
+  | result is Err e = "copy failed: {e}"
+  | _               = "copied {text.lines ().count ()} lines"
+
+-- What the status bar says after a lens was saved: where it was written,
+-- or that it is kept for this window only, and why.
+pub lens_status : &str -> &Result String String -> String
+lens_status name written =
+  | written is Ok f  = "lens {name} saved to {f}"
+  | written is Err e = "lens {name} kept for this window ({e})"
 
 -- Everything the shell is given, once, at the edge (`app.vlt`).
 @derive Clone
@@ -84,7 +231,7 @@ pub size_of : &Arc (Mutex Shared) -> (f64, f64)
 size_of shared = (shared.lock ().map (\s -> s.size)).unwrap_or ((0.0, 0.0))
 
 -- The state, resized to the canvas the person is looking at.
-current : Signal Atlas -> &Arc (Mutex Shared) -> Atlas
+pub current : Signal Atlas -> &Arc (Mutex Shared) -> Atlas
 current atlas shared =
   s = size_of shared
   a = atlas.read ().clone ()
@@ -105,6 +252,8 @@ feed w atlas = rust
   let query = lens_query(Lens::Everything).to_string();
   let stream = w.source.0.subscribe(query);
   let quiet = w.driven;
+  let kept = w.shared.clone();
+  let desk = desk_of(&w.shared);
   spawn(async move {
       let mut stream: Stream<Vec<Delta>, crate::common::SourceError, HNil> = stream;
       loop {
@@ -115,9 +264,11 @@ feed w atlas = rust
                   let next = received(before.clone(), batch);
                   let fresh = crate::nav::newly_needing(&before.graph, &next.graph);
                   atlas.set(next);
-                  if !quiet {
-                      for n in fresh {
-                          notified(atlas, n);
+                  for n in fresh {
+                      if quiet {
+                          noticed(&kept, &n);
+                      } else {
+                          notified(desk.clone(), atlas, n);
                       }
                   }
                   stream = rest;
@@ -190,9 +341,17 @@ scrub_ended atlas scrub asked = rust
 
 -- Run an action on a node; its outcome shows in the status line, its facts
 -- arrive through the subscription.
-act : Wiring -> Signal Atlas -> Node -> crate::actions::Action -> ()
+pub act : Wiring -> Signal Atlas -> Node -> crate::actions::Action -> ()
 act w atlas n a = rust
   let mut atlas = atlas;
+  // `/cd PATH` in a composer is the window's: it opens the session's
+  // directory field with the path, and is not sent as a prompt.
+  let cd = crate::state::cd_wanted(&atlas.read(), &n, a);
+  if let Some(path) = cd {
+      let next = crate::state::cd_asked(atlas.read().clone(), &n.id, path);
+      atlas.set(next);
+      return;
+  }
   // Only Send prompt and Edit read a composer, their own session's draft
   // (`prompt_for`); a Deny here is a plain deny (a reason has its field).
   let (card, text) = prompt_for(&atlas.read(), &n, a);
@@ -213,7 +372,7 @@ act w atlas n a = rust
 
 -- Deny a request with the reason typed in its field; the field closes once
 -- the answer went (a failure keeps it, with what was typed).
-deny_with_reason : Wiring -> Signal Atlas -> Node -> String -> ()
+pub deny_with_reason : Wiring -> Signal Atlas -> Node -> String -> ()
 deny_with_reason w atlas n reason = rust
   let mut atlas = atlas;
   let label = format!("Deny on {}", n.label);
@@ -319,32 +478,20 @@ frame_clock atlas ticking clock = rust
   })
 
 -- A hotspot that is the shell's to run: the clipboard, or a command.
-hot_effect : Wiring -> Signal Atlas -> &Atlas -> String -> ()
+pub hot_effect : Wiring -> Signal Atlas -> &Atlas -> String -> ()
 hot_effect w atlas a hot = rust
   if let Some(text) = hot.strip_prefix("copy:") {
-      copied(atlas, text.to_string());
+      copied(desk_of(&w.shared), atlas, text.to_string());
   } else if let Some((n, act_now)) = hot_command(a, &hot) {
       act(w, atlas, n, act_now);
   }
 
--- Text onto the clipboard (kept open: on X11 a clipboard owns what it holds).
-copied : Signal Atlas -> String -> ()
-copied atlas text = rust
-  static CLIPBOARD: std::sync::OnceLock<Mutex<Option<arboard::Clipboard>>> = std::sync::OnceLock::new();
+-- Text onto the desk's clipboard; the status bar says how it went.
+copied : DeskTool -> Signal Atlas -> String -> ()
+copied desk atlas text = rust
   let mut atlas = atlas;
-  let held = CLIPBOARD.get_or_init(|| Mutex::new(arboard::Clipboard::new().ok()));
-  let result = match held.lock() {
-      Ok(mut c) => match c.as_mut() {
-          Some(c) => c.set_text(text.clone()).map_err(|e| e.to_string()),
-          None => Err("no clipboard".to_string()),
-      },
-      Err(_) => Err("clipboard lock".to_string()),
-  };
-  let message = match result {
-      Ok(()) => format!("copied {} lines", text.lines().count()),
-      Err(e) => format!("copy failed: {e}"),
-  };
-  let next = with_status(atlas.read().clone(), message);
+  let result = desk.0.copy(text.clone());
+  let next = with_status(atlas.read().clone(), copy_status(&text, &result));
   atlas.set(next)
 
 -- The open chat's composer: a text box laid over the canvas's composer, with
@@ -356,6 +503,7 @@ copied atlas text = rust
 composer : Wiring -> Signal Atlas -> &Atlas -> Element
 composer w atlas a = rust
   let reason = reason_input(w.clone(), atlas, a);
+  let dir = cwd_input(w.clone(), atlas, a);
   // One per open card on screen, each its own session's.
   let boxes = crate::state::composer_boxes(a);
   rsx! {
@@ -363,7 +511,87 @@ composer w atlas a = rust
           Fragment { key: "{b.0}", {composer_input(w.clone(), atlas, a, b)} }
       }
       {reason}
+      {dir}
   }
+
+-- A session's directory field (its directory chip clicked, or `/cd` sent
+-- from its composer): a text box laid over the painted field, after what
+-- the field opened with (painted there: src/scene.vlt, `dir_panel`), so
+-- what is typed goes on at the path's end; Backspace in the empty box takes
+-- from what it opened with. Enter sends the session `/add-dir PATH`
+-- (`dir_entered`), Esc closes it.
+cwd_input : Wiring -> Signal Atlas -> &Atlas -> Element
+cwd_input w atlas a = rust
+  let mut atlas = atlas;
+  let Some((card, x, y, width, height)) = crate::state::cwd_box(a) else {
+      return rsx! {};
+  };
+  let painted = size_of(&w.shared);
+  let node = shown(a).nodes.get(&card).cloned().filter(|_n| !w.live || ((painted.0 - a.camera.width).abs() <= 0.5 && (painted.1 - a.camera.height).abs() <= 0.5));
+  let Some(node) = node else {
+      return rsx! {};
+  };
+  let text = crate::chat::typed_of(&a.chat);
+  let zoom = crate::state::chat_zoom(a);
+  let size = (12.0 * zoom).clamp(9.0, 22.0);
+  let pad = ((height - size * 1.25) / 2.0).max(0.0);
+  let left = 10.0 * zoom;
+  let w_key = w.clone();
+  let s_key = w.shared.clone();
+  rsx! {
+      input {
+          class: "composer mono",
+          id: "cwd-{card}",
+          r#type: "text",
+          style: "left: {x}px; top: {y}px; width: {width}px; height: {height}px; font-size: {size}px; padding: {pad}px 10px 0 {left}px; border: 0; background: transparent;",
+          value: "{text}",
+          // It takes the keys as it opens, as a reason field does.
+          autofocus: true,
+          oninput: move |e: Event<FormData>| { let next = crate::state::with_cwd_text(atlas.read().clone(), e.value()); atlas.set(next); },
+          onkeydown: move |e: Event<KeyboardData>| {
+              if e.key() == Key::Enter {
+                  e.stop_propagation();
+                  e.prevent_default();
+                  dir_entered(w_key.clone(), atlas, node.clone());
+              } else if e.key() == Key::Backspace {
+                  // Never the app's "back"; with nothing typed it takes from the painted path.
+                  e.stop_propagation();
+                  let next = crate::state::cwd_backspaced(atlas.read().clone());
+                  atlas.set(next);
+              } else {
+                  keyed(w_key.clone(), atlas, s_key.clone(), &e, None, true);
+              }
+          },
+      }
+  }
+
+-- Enter in a session's directory field. Claude Code keeps the directory it
+-- was started in, so the path is added to the session: `/add-dir PATH` is
+-- typed into it as any prompt is (vpilot's `send` types a line unchanged,
+-- and queues it while a turn runs). Once it went, the directory is one of
+-- the chip's and the field closes; a refusal keeps the field, the status
+-- bar says why. An empty field only closes.
+pub dir_entered : Wiring -> Signal Atlas -> Node -> ()
+dir_entered w atlas n = rust
+  let mut atlas = atlas;
+  let path = atlas.read().chat.dirs.cwd.as_ref().map(|c| c.1.trim().to_string()).unwrap_or_default();
+  if path.is_empty() {
+      let next = crate::state::cwd_closed(atlas.read().clone());
+      atlas.set(next);
+      return;
+  }
+  let label = format!("Add directory {path} on {}", n.label);
+  spawn(async move {
+      let to = w.commands.0.name_for(n.id.clone());
+      let exit = Runtime::global().run(perform(w.commands.clone(), &n, crate::actions::Action::SendPrompt, crate::chat::add_dir_line(&path))).await;
+      let result = crate::commands::outcome(exit);
+      let sent = result.is_ok();
+      let mut next = with_status(atlas.read().clone(), crate::commands::said(&label, &to, result));
+      if sent {
+          next = crate::state::dir_added(next, &n.id, &path);
+      }
+      atlas.set(next);
+  })
 
 -- A request's reason field (after "Deny with a reason"): a text box laid
 -- over the painted field. Enter denies with what is typed (empty: a plain
@@ -385,7 +613,7 @@ reason_input w atlas a = rust
       return rsx! {};
   };
   let text = a.chat.reason.as_ref().map(|r| r.1.clone()).unwrap_or_default();
-  let size = (12.0 * a.camera.zoom).clamp(9.0, 22.0);
+  let size = (12.0 * crate::state::chat_zoom(a)).clamp(9.0, 22.0);
   let pad = ((height - 2.0 - size * 1.25) / 2.0).max(0.0);
   let bg = if text.is_empty() { "transparent" } else { "#0b1117" };
   let w_key = w.clone();
@@ -428,7 +656,7 @@ composer_input w atlas a b = rust
   let Some(node) = shown(a).nodes.get(&card).cloned() else {
       return rsx! {};
   };
-  let size = (13.0 * a.camera.zoom).clamp(9.0, 22.0);
+  let size = (13.0 * crate::state::chat_zoom(a)).clamp(9.0, 22.0);
   // Blitz draws an input's text at its top: pad it to the middle of the box.
   let pad = ((height - 2.0 - size * 1.25) / 2.0).max(0.0);
   // The draft is the session's own: another session's composer keeps its own.
@@ -511,9 +739,9 @@ composer_input w atlas a b = rust
 -- the root's handler again for each element on the way). `⌘K`/`Ctrl K`
 -- opens the palette and is never typed; Esc closes the palette, then a
 -- drawer, then interrupts the focused running session, then closes the
--- open card; `[`, `H`, `F`, `1`…`6` and `⌫` are shortcuts only while no
+-- open card; `[`, `H`, `F`, `V`, `1`…`6` and `⌫` are shortcuts only while no
 -- text box has focus and the palette is closed (`shortcut`).
-keyed : Wiring -> Signal Atlas -> Arc (Mutex Shared) -> &Event KeyboardData -> Option String -> bool -> ()
+pub keyed : Wiring -> Signal Atlas -> Arc (Mutex Shared) -> &Event KeyboardData -> Option String -> bool -> ()
 keyed w atlas shared e focus in_text = rust
   let mut atlas = atlas;
   e.stop_propagation();
@@ -537,12 +765,14 @@ keyed w atlas shared e focus in_text = rust
       Key::ArrowLeft if m.alt() => Some(crate::nav::went_back(a0)),
       Key::ArrowRight if m.alt() => Some(crate::nav::went_forward(a0)),
       _ if in_text || cmd || m.alt() => None,
+      _ if a0.mode == ViewMode::Columns && a0.palette.is_none() && column_key(&key).is_some() => Some(crate::columns::keyed(&shared, a0, column_key(&key).unwrap_or_default())),
       Key::Backspace | Key::Character(_) => {
           let name = match &key { Key::Character(c) => c.clone(), _ => "Backspace".to_string() };
           match shortcut(&a0, &name) {
               Shortcut::Back => Some(crate::nav::went_back(a0)),
               Shortcut::Toggle(d) => Some(toggled_drawer(a0, d)),
               Shortcut::Fitted => Some(fit(current(atlas, &shared))),
+              Shortcut::Viewed => { let to = crate::state::other_mode(a0.mode); Some(switched(&shared, a0, to)) }
               Shortcut::Picked(l) => Some(picked_lens(a0, l)),
               Shortcut::Queried(q) => Some(crate::nav::with_query(a0, q)),
               Shortcut::Ignored => None,
@@ -553,6 +783,18 @@ keyed w atlas shared e focus in_text = rust
   if let Some(n) = next {
       e.prevent_default();
       atlas.set(n);
+  }
+
+-- A key of the Columns view's (no text box has it): the way it goes.
+pub column_key : &Key -> Option (&'static str)
+column_key key = rust
+  match key {
+      Key::ArrowLeft => Some("left"),
+      Key::ArrowRight => Some("right"),
+      Key::ArrowUp => Some("up"),
+      Key::ArrowDown => Some("down"),
+      Key::Enter => Some("enter"),
+      _ => None,
   }
 
 -- What a key does when no text box has it: `key` is "Backspace" or the
@@ -566,21 +808,41 @@ pub data Shortcut
   | Fitted
   | Picked Lens
   | Queried String
+  -- `V`: the other view (the graph, the columns).
+  | Viewed
   | Ignored
+
+-- The window in `mode`, which is kept for the next launch (the desk's view
+-- file; best effort, as the zoom is kept).
+pub switched : &Arc (Mutex Shared) -> Atlas -> ViewMode -> Atlas
+switched shared a mode =
+  kept = ((desk_of shared).0.view_file ()).filter (\_f -> a.mode != mode)
+  | kept is Some f =
+    crate::app::view_keep_in (std::path::Path::new (&f)) mode
+  crate::state::with_mode a mode
 
 pub shortcut : &Atlas -> &str -> Shortcut
 shortcut a key =
   q = (a.palette.clone ()).unwrap_or_default ()
   one = key.chars ().count () == 1
+  columns = a.mode == ViewMode::Columns
   | a.palette.is_some () && key == "Backspace" = Shortcut::Queried (without_last q)
   | a.palette.is_some () && one               = Shortcut::Queried ("{q}{key}")
   | a.palette.is_some ()                      = Shortcut::Ignored
-  | key == "Backspace"                        = Shortcut::Back
+  | key == "v" || key == "V"                  = Shortcut::Viewed
+  | key == "Backspace"                        = in_graph columns Shortcut::Back
   | key == "["                                = Shortcut::Toggle Drawer::Lenses
   | key == "h" || key == "H"                  = Shortcut::Toggle Drawer::History
-  | key == "f" || key == "F"                  = Shortcut::Fitted
+  | key == "f" || key == "F"                  = in_graph columns Shortcut::Fitted
   | lens_key key is Some l                    = Shortcut::Picked l
   | _                                         = Shortcut::Ignored
+
+-- A key of the camera's (back to where it was, fit): the graph's only, the
+-- Columns view has no camera.
+in_graph : bool -> Shortcut -> Shortcut
+in_graph columns s =
+  | columns = Shortcut::Ignored
+  | _       = s
 
 without_last : String -> String
 without_last q =
@@ -684,6 +946,46 @@ synced atlas shared clock = rust
       }
   })
 
+-- This machine's own figures (src/sys.vlt): a sample at once, then one
+-- every two seconds of the wiring's clock, pulled from an id_effect stream
+-- on its runtime; each goes into the state (`sampled_here`). The meter is
+-- the wiring's: the machine itself in a window on a real source, the
+-- demo's scripted one, none under the test driver otherwise.
+sampling : Signal Atlas -> crate::sys::Meter -> crate::clock::ClockTool -> ()
+sampling atlas meter clock = rust
+  let mut atlas = atlas;
+  let period = crate::sys::sample_ms();
+  let samples: Stream<crate::sys::Sample, id_effect::Never, HNil> = Stream::unfold_effect(true, move |first| {
+      let m = meter.clone();
+      let wait = if first { id_effect::succeed::<(), id_effect::Never, HNil>(()) } else { clock.0.sleep(period) };
+      wait.flat_map(move |()| crate::sys::read_here(m)).map(|sample| Some((sample, false)))
+  });
+  spawn(async move {
+      let mut samples = samples;
+      while let Exit::Success(Some((chunk, rest))) = Runtime::global().run(samples.next_chunk()).await {
+          if let Some((host, props)) = chunk.into_vec().pop() {
+              let next = crate::state::sampled_here(atlas.peek().clone(), host, props);
+              atlas.set(next);
+          }
+          samples = rest;
+      }
+  })
+
+-- The meter a shell with this shared state samples with, if any.
+pub meter_of : &Arc (Mutex Shared) -> Option crate::sys::Meter
+meter_of shared = (shared.lock ().ok ()).and_then (\s -> s.meter.clone ())
+
+-- What the status bar's right says while nothing failed: the keys of the
+-- view that shows.
+pub hint_for : ViewMode -> &'static str
+hint_for mode =
+  | mode == ViewMode::Columns = "←/→ columns · ↑/↓ within · Enter picks · V graph"
+  | _                         = "Space+drag pans · scroll zooms · double-click opens in place · ⌫ goes back"
+
+test "the status bar's hint is the showing view's keys"
+  assert! \-> (hint_for ViewMode::Graph).contains "scroll zooms"
+  assert_eq! \-> hint_for ViewMode::Columns \-> "←/→ columns · ↑/↓ within · Enter picks · V graph"
+
 -- A label as part of an element id: lower case, words joined by `-`.
 pub id_slug : &str -> String
 id_slug s =
@@ -707,6 +1009,19 @@ blob_failed hex cause = "blob {hex} failed: {cause}"
 -- status bar shows it (the graph stays as it was).
 pub as_of_failed : &str -> &str -> String
 as_of_failed at cause = "as of {at} failed: {cause}"
+
+-- The status for a drafted lens that was not saved, with its reason: an
+-- error, so the status bar shows it whatever the reason's words are.
+pub lens_refused : &str -> String
+lens_refused why = "lens refused: {why}"
+
+test "a refused lens is an error the status bar shows, whatever its reason"
+  a = crate::state::atlas 0 1 900.0 600.0
+  no_name = (crate::nav::saved_draft (&(crate::nav::with_draft (a.clone ()) ("nope".to_string ())))).expect_err "no Name = rules"
+  broken = (crate::nav::saved_draft (&(crate::nav::with_draft a ("Odd = show(S) :- kind S".to_string ())))).expect_err "a broken atom"
+  assert! \-> !is_error (&no_name) && is_error (&lens_refused (&no_name))
+  assert! \-> (lens_refused (&no_name)).contains "write it as: Name = show(X)"
+  assert! \-> is_error (&lens_refused (&broken)) && (lens_refused (&broken)).contains "not an atom: kind S"
 
 test "a rewind the source could not answer is an error the status bar shows"
   assert! \-> is_error (&as_of_failed "18:04" "Fail(the graph is gone)")
@@ -794,67 +1109,82 @@ palette w atlas a = rust
   }
 
 -- Save the drafted lens: into the state (and chosen), and onto the end of
--- the lens file.
-saved_lens : Signal Atlas -> ()
-saved_lens atlas = rust
+-- the desk's lens file.
+saved_lens : DeskTool -> Signal Atlas -> ()
+saved_lens desk atlas = rust
   let mut atlas = atlas;
   let a = atlas.read().clone();
   match crate::nav::saved_draft(&a) {
       Ok(s) => {
           let line = crate::query::saved_text(&s);
-          let written = crate::app::lenses_file()
-              .ok_or_else(|| "no config directory".to_string())
-              .and_then(|f| {
-                  if let Some(dir) = std::path::Path::new(&f).parent() {
-                      std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                  }
-                  use std::io::Write as _;
-                  std::fs::OpenOptions::new().create(true).append(true).open(&f)
-                      .and_then(|mut h| h.write_all(line.as_bytes()))
-                      .map(|()| f.clone())
-                      .map_err(|e| format!("{f}: {e}"))
-              });
-          let status = match written {
-              Ok(f) => format!("lens {} saved to {f}", s.name),
-              Err(e) => format!("lens {} kept for this window ({e})", s.name),
-          };
+          let written = desk.0.lens_file().ok_or_else(|| "no config directory".to_string()).and_then(|f| appended(&f, &line));
+          let status = lens_status(&s.name, &written);
           atlas.set(with_status(crate::nav::added_lens(a, s), status));
       }
-      Err(why) => atlas.set(with_status(a, why)),
+      Err(why) => atlas.set(with_status(a, lens_refused(&why))),
   }
 
--- A desktop notification for what newly needs the person; its "Show" flies
--- the camera there. Shown and waited for on the graph runtime's blocking
--- pool (an id_effect effect run at this edge).
-notified : Signal Atlas -> Node -> ()
-notified atlas n = rust
+-- A notification on the desk for what newly needs the person; its "Show"
+-- flies the camera there (an id_effect effect run at this edge).
+notified : DeskTool -> Signal Atlas -> Node -> ()
+notified desk atlas n = rust
   let mut atlas = atlas;
   let (summary, body) = crate::nav::notice_of(&n);
   let id = n.id.clone();
-  let shown_and_answered: id_effect::Effect<bool, String, HNil> = id_effect::from_async(move || async move {
-      crate::graph::tokio_runtime()
-          .handle()
-          .spawn_blocking(move || {
-              let handle = notify_rust::Notification::new()
-                  .appname("Atlas")
-                  .summary(&summary)
-                  .body(&body)
-                  .action("default", "Show")
-                  .show()
-                  .map_err(|e| e.to_string())?;
-              let mut chosen = false;
-              handle.wait_for_action(|action| chosen = action == "default");
-              Ok(chosen)
-          })
-          .await
-          .map_err(|e| e.to_string())?
-  });
+  let shown_and_answered = desk.0.notify(summary, body);
   spawn(async move {
       if let Exit::Success(true) = Runtime::global().run(shown_and_answered).await {
           let next = crate::nav::flown_to(atlas.read().clone(), id);
           atlas.set(next);
       }
   })
+
+-- Under the test driver: the notification the desktop would have shown,
+-- kept for the dump (once a node) until its Show.
+pub noticed : &Arc (Mutex Shared) -> &Node -> ()
+noticed shared n =
+  said = crate::nav::notice_of n
+  | shared.lock () is Ok held =
+    mut s = held
+    | !(s.notices.iter ().any (\k -> k.0 == n.id)) =
+      s.notices.push ((n.id.clone (), said.0, said.1))
+  ()
+
+-- A kept notice taken off (its Show was clicked); whether it was there.
+pub unnoticed : &Arc (Mutex Shared) -> &str -> bool
+unnoticed shared id =
+  | shared.lock () is Ok held =
+    mut s = held
+    had = s.notices.iter ().any (\k -> k.0 == id)
+    s.notices.retain (\k -> k.0 != id)
+    had
+  | _ = false
+
+-- The test driver's Shows (a click on a `notice:{id}` node), applied as the
+-- desktop notification's Show is: the notice goes, the camera flies there.
+-- Pulled from the driver's queue as an id_effect stream on its runtime.
+shown_in : Signal Atlas -> Arc (Mutex Shared) -> ()
+shown_in atlas shared = rust
+  let mut atlas = atlas;
+  let Some(queue) = shared.lock().ok().and_then(|s| s.shows.clone()) else { return };
+  let shows: Stream<String, id_effect::Never, HNil> = Stream::from_queue(queue);
+  spawn(async move {
+      let mut shows = shows;
+      while let Exit::Success(Some((chunk, rest))) = Runtime::global().run(shows.next_chunk()).await {
+          let next = chunk.into_vec().into_iter().filter(|id| unnoticed(&shared, id)).fold(atlas.read().clone(), crate::nav::flown_to);
+          atlas.set(next);
+          shows = rest;
+      }
+  })
+
+test "under the driver a notification is kept once, and its Show takes it off"
+  shared = Arc::new $ Mutex::new $ Shared::default ()
+  n = crate::commands::with_prop (&crate::commands::with_prop (&crate::model::node "perm:1" crate::model::Kind::PermissionRequest 0) "tool" "Bash") "what" "touch x"
+  noticed (&shared) (&n)
+  noticed (&shared) (&n)
+  assert_eq! \-> (shared.lock ().map (\s -> s.notices.clone ())).unwrap_or_default () \-> [("perm:1".to_string (), "Bash wants to run".to_string (), "touch x".to_string ())].to_vec ()
+  assert! \-> unnoticed (&shared) "perm:1"
+  assert! \-> !(unnoticed (&shared) "perm:1")
 
 -- The marked set: its size, the commands some of it offers (each sent to
 -- every marked node that offers it), and Clear.
@@ -923,7 +1253,9 @@ pub app : Element
 app = rust
   let wiring: Wiring = use_context();
   let w0 = wiring.clone();
-  let mut atlas = use_signal(move || crate::state::moving_in(w0.initial.clone(), crate::cpu::window_renderer().is_some() || w0.driven));
+  // In a window on a real source a directory under the person's home is said from `~`.
+  let home = if w0.live && !w0.driven { crate::app::home_dir() } else { None };
+  let mut atlas = use_signal(move || crate::state::at_home(crate::state::moving_in(w0.initial.clone(), crate::cpu::window_renderer().is_some() || w0.driven), home));
   use_frame_clock(atlas, wiring.clock.clone());
   let shared = wiring.shared.clone();
   let paint_shared = shared.clone();
@@ -936,18 +1268,29 @@ app = rust
   let cpu_shared = shared.clone();
   use_hook(move || crate::cpu::share(cpu_shared));
   let paint_id = if on_gpu { use_wgpu(move || GraphCanvas::new(paint_shared)) } else { crate::cpu::canvas_id() };
+  // The Columns view's chat pane: the same marks, painted where the pane is.
+  let pane_shared = shared.clone();
+  let pane_paint = if on_gpu { use_wgpu(move || GraphCanvas::pane(pane_shared)) } else { crate::cpu::pane_id() };
   let w1 = wiring.clone();
   let s_sync = shared.clone();
   let s_wheel = shared.clone();
+  let s_show = shared.clone();
   use_hook(move || {
       if w1.live {
           feed(w1.clone(), atlas);
           synced(atlas, s_sync, w1.clock.clone());
+          if let Some(meter) = meter_of(&w1.shared) {
+              sampling(atlas, meter, w1.clock.clone());
+          }
       }
       // Only the CPU window takes wheels from winit (src/app.vlt), and the
       // test driver offers them as it does.
       if crate::cpu::window_renderer() == Some(crate::cpu::Renderer::Cpu) || w1.driven {
           wheeled_in(atlas, s_wheel);
+      }
+      // The test driver's stand-in for a desktop notification's Show.
+      if w1.driven {
+          shown_in(atlas, s_show);
       }
   });
   // The open chats' long texts and partial text: asked for once each, as
@@ -959,7 +1302,7 @@ app = rust
           return;
       }
       let hexes = blobs_wanted(&a);
-      let follow = to_watch(shown(&a), &a.opened, &a.chat, a.graph.cursor);
+      let follow = to_watch(shown(&a), &crate::state::reading(&a), &a.chat, a.graph.cursor);
       if hexes.is_empty() && follow.is_empty() {
           return;
       }
@@ -1031,10 +1374,19 @@ app = rust
   let s_zoom_out = shared.clone();
   let s_fit = shared.clone();
   let s_key = shared.clone();
+  let s_view_graph = shared.clone();
+  let s_view_columns = shared.clone();
+  let s_fleet = shared.clone();
+  let s_host = shared.clone();
+  let s_session = shared.clone();
+  let graph_now = a.mode == ViewMode::Graph;
+  let hint = hint_for(a.mode);
+  let level_now = crate::nav::level_of(&a);
   let w_hot = wiring.clone();
   let w_key = wiring.clone();
   let trail = crate::nav::crumb_steps(&a);
   let title = crate::nav::lens_title(&a, lens_now);
+  let search = crate::nav::search_box(&a, canvas_left() + a.camera.width, need > 0);
   let can_back = !a.back.is_empty();
   let can_forward = !a.forward.is_empty();
   let lenses_open = a.drawer == Some(Drawer::Lenses);
@@ -1058,6 +1410,17 @@ app = rust
           // A History scrub released outside its lanes ends here.
           onmouseup: move |_e: Event<MouseData>| scrub_ended(atlas, scrub, asked),
           div { class: "top",
+              // The view switch, first in the bar: the graph, or the columns (V).
+              div { class: "seg pick", id: "view",
+                  span { class: if graph_now { "vb v-graph on" } else { "vb v-graph" }, id: "view-graph", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = switched(&s_view_graph, atlas.read().clone(), ViewMode::Graph); atlas.set(n); },
+                      {ic(Icon::Mesh, if graph_now { accent_c } else { mute_c }, 14.0)}
+                      span { "Graph" }
+                  }
+                  span { class: if graph_now { "vb v-columns" } else { "vb v-columns on" }, id: "view-columns", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = switched(&s_view_columns, atlas.read().clone(), ViewMode::Columns); atlas.set(n); },
+                      {ic(Icon::Todo, if graph_now { mute_c } else { accent_c }, 14.0)}
+                      span { "Columns" }
+                  }
+              }
               div { class: "logo", id: "logo",
                   span { class: "mark", {ic(Icon::AtlasIcon, accent_c, 14.0)} }
                   span { "Atlas" }
@@ -1079,9 +1442,10 @@ app = rust
                   }
               }
               span { class: "spacer" }
-              div { class: "search", id: "search", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::opened_palette(atlas.read().clone()); atlas.set(n); },
+              div { class: "search", id: "search", style: "width: {search.0}px;", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::opened_palette(atlas.read().clone()); atlas.set(n); },
                   {ic(Icon::Search, faint_c, 14.0)}
-                  span { class: "grow", "Search or filter: kind:Session state:waiting" }
+                  // One line whatever room the breadcrumbs leave: cut to the box with an ellipsis (src/nav.vlt, search_box).
+                  span { class: "grow hint", id: "search-hint", "{search.1}" }
                   span { class: "kbd", "⌘K" }
               }
               if need > 0 {
@@ -1090,11 +1454,19 @@ app = rust
                       if need == 1 { span { "1 needs you" } } else { span { "{need} need you" } }
                   }
               }
-              div { class: "zoom", id: "zoom",
-                  span { class: "zb", id: "zoom-out", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = zoomed(current(atlas, &s_zoom_out), 1.0 / 1.25); atlas.set(n); }, {ic(Icon::Minus, mute_c, 14.0)} }
-                  span { class: "pct", id: "zoom-pct", "{pct}" }
-                  span { class: "zb", id: "zoom-in", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = zoomed(current(atlas, &s_zoom_in), 1.25); atlas.set(n); }, {ic(Icon::Plus, mute_c, 14.0)} }
-                  span { class: "zb", id: "zoom-fit", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = fit(current(atlas, &s_fit)); atlas.set(n); }, {ic(Icon::Fit, mute_c, 14.0)} }
+              // The level of detail and the zoom are the graph's.
+              if graph_now {
+                  div { class: "seg pick", id: "level",
+                      span { class: if level_now == crate::nav::Level::Fleet { "vb l-fleet on" } else { "vb l-fleet" }, id: "level-fleet", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::to_fleet(current(atlas, &s_fleet)); atlas.set(n); }, span { "Fleet" } }
+                      span { class: if level_now == crate::nav::Level::Host { "vb l-host on" } else { "vb l-host" }, id: "level-host", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::to_host(current(atlas, &s_host)); atlas.set(n); }, span { "Host" } }
+                      span { class: if level_now == crate::nav::Level::Session { "vb l-session on" } else { "vb l-session" }, id: "level-session", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = crate::nav::to_session(current(atlas, &s_session)); atlas.set(n); }, span { "Session" } }
+                  }
+                  div { class: "zoom", id: "zoom",
+                      span { class: "zb", id: "zoom-out", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = zoomed(current(atlas, &s_zoom_out), 1.0 / 1.25); atlas.set(n); }, {ic(Icon::Minus, mute_c, 14.0)} }
+                      span { class: "pct", id: "zoom-pct", "{pct}" }
+                      span { class: "zb", id: "zoom-in", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = zoomed(current(atlas, &s_zoom_in), 1.25); atlas.set(n); }, {ic(Icon::Plus, mute_c, 14.0)} }
+                      span { class: "zb", id: "zoom-fit", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = fit(current(atlas, &s_fit)); atlas.set(n); }, {ic(Icon::Fit, mute_c, 14.0)} }
+                  }
               }
               span { class: if history_open { "btn on" } else { "btn" }, id: "history-toggle", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = toggled_drawer(atlas.read().clone(), Drawer::History); atlas.set(n); },
                   {ic(Icon::History, if history_open { accent_c } else { fg_c }, 14.0)}
@@ -1125,7 +1497,10 @@ app = rust
                   }
               }
               div { class: "canvas", id: "canvas-box",
-                  canvas {
+                  // The Columns view takes the canvas's place: the graph's canvas is not there, so nothing of
+                  // the graph is painted or handled; its pane's chat is a canvas of its own (`cols-chat`).
+                  if !graph_now { {crate::columns::view(wiring.clone(), atlas, &a, pane_paint, frame)} }
+                  if graph_now { canvas {
                       id: "canvas",
                       "src": paint_id,
                       "data-frame": "{frame}",
@@ -1173,11 +1548,12 @@ app = rust
                               hot_effect(w_hot.clone(), atlas, &a0, h);
                           }
                       },
-                  }
+                  } }
+                  // The text boxes over what the canvas painted: the open cards', or the Columns pane's chat's.
                   {composer(wiring.clone(), atlas, &a)}
-                  {popover(wiring.clone(), atlas, &a)}
-                  {marked_panel(wiring.clone(), atlas, &a)}
-                  {empty_state(atlas, &a)}
+                  if graph_now { {popover(wiring.clone(), atlas, &a)} }
+                  if graph_now { {marked_panel(wiring.clone(), atlas, &a)} }
+                  if graph_now { {empty_state(atlas, &a)} }
                   {palette(wiring.clone(), atlas, &a)}
                   if crate::state::drawer_shows(&a, Drawer::Lenses) { {lens_drawer(wiring.clone(), atlas, drafting, &a)} }
                   if crate::state::drawer_shows(&a, Drawer::History) { {history_drawer(wiring.clone(), atlas, scrub, asked, errs, &a)} }
@@ -1201,7 +1577,7 @@ app = rust
               if let Some(e) = showing_err {
                   span { class: "hints err", id: "status-hint", "{e}" }
               } else {
-                  span { class: "hints", id: "status-hint", "Space+drag pans · scroll zooms · double-click opens in place · ⌫ goes back" }
+                  span { class: "hints", id: "status-hint", "{hint}" }
               }
           }
       }
@@ -1225,6 +1601,7 @@ lens_drawer w atlas drafting a = rust
   let writing = *drafting.read() || !draft.is_empty();
   let pinned = a.pinned;
   let s_key = w.shared.clone();
+  let (desk_key, desk_save) = (desk_of(&w.shared), desk_of(&w.shared));
   let (mute_c, faint_c, accent_c) = (mute(), faint(), accent());
   let anim = crate::motion::anim_attr(&crate::motion::anims_of(&crate::motion::anims(&a.motion), "drawer-lenses"));
   rsx! {
@@ -1278,13 +1655,13 @@ lens_drawer w atlas drafting a = rust
                       oninput: move |e: Event<FormData>| { let n = crate::nav::with_draft(atlas.read().clone(), e.value()); atlas.set(n); },
                       onkeydown: move |e: Event<KeyboardData>| {
                           match e.key() {
-                              Key::Enter => { e.stop_propagation(); e.prevent_default(); saved_lens(atlas); if atlas.peek().draft.is_empty() { drafting.set(false); } }
+                              Key::Enter => { e.stop_propagation(); e.prevent_default(); saved_lens(desk_key.clone(), atlas); if atlas.peek().draft.is_empty() { drafting.set(false); } }
                               Key::Escape => { e.stop_propagation(); e.prevent_default(); drafting.set(false); let n = crate::nav::with_draft(atlas.read().clone(), String::new()); atlas.set(n); }
                               _ => keyed(w.clone(), atlas, s_key.clone(), &e, None, true),
                           }
                       },
                   }
-                  span { class: "btn small", id: "drawer-save", onclick: move |e: Event<MouseData>| { e.stop_propagation(); saved_lens(atlas); if atlas.peek().draft.is_empty() { drafting.set(false); } }, {ic(Icon::Plus, mute_c, 14.0)} span { "Save lens" } }
+                  span { class: "btn small", id: "drawer-save", onclick: move |e: Event<MouseData>| { e.stop_propagation(); saved_lens(desk_save.clone(), atlas); if atlas.peek().draft.is_empty() { drafting.set(false); } }, {ic(Icon::Plus, mute_c, 14.0)} span { "Save lens" } }
               }
           }
           div { class: "sec",
@@ -1505,3 +1882,203 @@ zone_offset_ms t = rust
       return 0;
   };
   i64::from(jiff::tz::TimeZone::system().to_offset(at).seconds()) * 1000
+
+test "the local zone's offset is whole seconds within a day, and none for a time no calendar has"
+  off = zone_offset_ms (crate::demo::now ())
+  assert! \-> off % 1000 == 0 && off.abs () <= 26 * 3600 * 1000
+  assert_eq! \-> zone_offset_ms i64::MAX \-> 0
+
+test "F fits; under the open palette a key that is no character is ignored"
+  a = crate::state::atlas (crate::demo::t0 ()) (crate::demo::now ()) 900.0 600.0
+  assert_eq! \-> shortcut (&a) "f" \-> Shortcut::Fitted
+  assert_eq! \-> shortcut (&a) "F" \-> Shortcut::Fitted
+  p = crate::nav::with_query (a.clone ()) ("vpi".to_string ())
+  assert_eq! \-> shortcut (&p) "Enter" \-> Shortcut::Ignored
+
+test "V is the other view; in the Columns view the camera's keys do nothing, the drawers' and the lenses' still do"
+  a = crate::state::atlas (crate::demo::t0 ()) (crate::demo::now ()) 900.0 600.0
+  assert_eq! \-> [shortcut (&a) "v", shortcut (&a) "V"].to_vec () \-> [Shortcut::Viewed, Shortcut::Viewed].to_vec ()
+  c = crate::state::with_mode (a.clone ()) ViewMode::Columns
+  assert_eq! \-> [shortcut (&c) "v", shortcut (&c) "f", shortcut (&c) "F", shortcut (&c) "Backspace"].to_vec () \-> [Shortcut::Viewed, Shortcut::Ignored, Shortcut::Ignored, Shortcut::Ignored].to_vec ()
+  assert_eq! \-> [shortcut (&c) "h", shortcut (&c) "["].to_vec () \-> [Shortcut::Toggle Drawer::History, Shortcut::Toggle Drawer::Lenses].to_vec ()
+  assert_eq! \-> shortcut (&c) "2" \-> Shortcut::Picked Lens::WaitingOnMe
+  -- Typed into the open palette it is a letter of the query.
+  p = crate::nav::with_query (a.clone ()) ("de".to_string ())
+  assert_eq! \-> shortcut (&p) "v" \-> Shortcut::Queried ("dev".to_string ())
+
+-- A shared state whose lock is poisoned: something died while holding it.
+@cfg test
+poisoned : Arc (Mutex Shared)
+poisoned = rust
+  let shared = Arc::new(Mutex::new(Shared::default()));
+  let held = shared.clone();
+  let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+      let _guard = held.lock();
+      panic!("a painter died holding the shared state (this test's own panic)");
+  }));
+  shared
+
+test "a shared state whose holder died: nothing is published, kept or taken off, and no size is read"
+  shared = poisoned ()
+  a = crate::state::atlas 0 1 900.0 600.0
+  assert_eq! \-> published (&shared) (&a) \-> 0
+  n = crate::model::node "perm:1" crate::model::Kind::PermissionRequest 0
+  noticed (&shared) (&n)
+  assert! \-> !(unnoticed (&shared) "perm:1")
+  assert_eq! \-> size_of (&shared) \-> (0.0, 0.0)
+
+-- A desk that records what it is asked, with what it was asked.
+@cfg test
+scripted_desk : bool -> Option String -> (DeskTool, Arc (Mutex (Vec String)))
+scripted_desk shows lenses =
+  asked = Arc::new $ Mutex::new $ Vec::new ()
+  desk = DeskTool $ Arc::new ScriptedDesk {
+    asked = asked.clone (),
+    shows,
+    lenses,
+  }
+  (desk, asked)
+
+@cfg test
+asked_now : &Arc (Mutex (Vec String)) -> Vec String
+asked_now asked = (asked.lock ().map (\a -> a.clone ())).unwrap_or_default ()
+
+test "a scripted desk records what it is asked and answers every notification as it was told"
+  d = scripted_desk true (Some ("/x/vatlas/lenses".to_string ()))
+  desk = d.0.clone ()
+  shown = (id_effect::testing::run_test $ desk.0.notify ("Bash wants to run".to_string ()) ("cargo publish".to_string ())).into_result ()
+  assert_eq! \-> shown.ok () \-> Some true
+  assert_eq! \-> desk.0.copy ("ls\ncat x".to_string ()) \-> Ok (())
+  assert_eq! \-> asked_now (&d.1) \-> ["notify: Bash wants to run / cargo publish".to_string (), "copy: ls\ncat x".to_string ()].to_vec ()
+  assert_eq! \-> desk.0.lens_file () \-> Some ("/x/vatlas/lenses".to_string ())
+  q = scripted_desk false None
+  quiet = q.0.clone ()
+  unshown = (id_effect::testing::run_test $ quiet.0.notify ("s".to_string ()) ("b".to_string ())).into_result ()
+  assert_eq! \-> unshown.ok () \-> Some false
+  assert_eq! \-> quiet.0.lens_file () \-> None
+  assert_eq! \-> asked_now (&q.1) \-> ["notify: s / b".to_string ()].to_vec ()
+
+-- Of the person's own desk only where its lens file is is asked here: never
+-- a notification, never the clipboard.
+test "a shell reaches the desk its shared state names, else the person's own"
+  d = scripted_desk true (Some ("/x/vatlas/lenses".to_string ()))
+  shared = Arc::new $ Mutex::new $ Shared {
+    desk = Some (d.0.clone ()),
+    ...Shared::default ()
+  }
+  assert_eq! \-> (desk_of (&shared)).0.lens_file () \-> Some ("/x/vatlas/lenses".to_string ())
+  bare = Arc::new $ Mutex::new $ Shared::default ()
+  own = desk_of (&bare)
+  assert_eq! \-> own.0.lens_file () \-> crate::app::lenses_file ()
+  assert_eq! \-> (real_desk ()).0.lens_file () \-> crate::app::lenses_file ()
+  assert_eq! \-> (desk_of (&poisoned ())).0.lens_file () \-> crate::app::lenses_file ()
+  assert_eq! \-> own.0.view_file () \-> crate::app::view_file ()
+
+test "the view switched is kept in the desk's view file, beside its lens file; the same view again writes nothing"
+  pid = std::process::id ()
+  dir = std::env::temp_dir ().join ("vatlas-view-{pid}")
+  _ = std::fs::remove_dir_all (&dir)
+  lens_path = (dir.join "lenses").to_string_lossy ().into_owned ()
+  d = scripted_desk true (Some (lens_path.clone ()))
+  assert_eq! \-> d.0.0.view_file () \-> Some ("{lens_path}.view")
+  assert_eq! \-> (scripted_desk true None).0.0.view_file () \-> None
+  shared = Arc::new $ Mutex::new $ Shared {
+    desk = Some (d.0.clone ()),
+    ...Shared::default ()
+  }
+  file = dir.join "lenses.view"
+  a = crate::state::atlas (crate::demo::t0 ()) (crate::demo::now ()) 900.0 600.0
+  same = switched (&shared) (a.clone ()) ViewMode::Graph
+  assert_eq! \-> (same.mode, file.exists ()) \-> (ViewMode::Graph, false)
+  cols = switched (&shared) a ViewMode::Columns
+  assert_eq! \-> cols.mode \-> ViewMode::Columns
+  assert_eq! \-> crate::app::view_kept_in (&file) \-> Some ViewMode::Columns
+  back = switched (&shared) (cols.clone ()) ViewMode::Graph
+  assert_eq! \-> (back.mode, crate::app::view_kept_in (&file)) \-> (ViewMode::Graph, Some ViewMode::Graph)
+  -- A desk with no file to keep it in still switches.
+  none = Arc::new $ Mutex::new $ Shared {
+    desk = Some ((scripted_desk true None).0),
+    ...Shared::default ()
+  }
+  assert_eq! \-> (switched (&none) cols ViewMode::Graph).mode \-> ViewMode::Graph
+  _ = std::fs::remove_dir_all (&dir)
+
+test "a line is appended to a file whose directory is made first; a path that cannot be written says why"
+  dir = std::env::temp_dir ().join "vatlas-ui-appended-{std::process::id ()}"
+  _ = std::fs::remove_dir_all (&dir)
+  file = (dir.join "vatlas/lenses").to_string_lossy ().to_string ()
+  assert_eq! \-> appended (&file) "A = show(X) :- kind(X, \"File\").\n" \-> Ok (file.clone ())
+  assert_eq! \-> appended (&file) "B = show(X) :- kind(X, \"Host\").\n" \-> Ok (file.clone ())
+  assert_eq! \-> (std::fs::read_to_string (&file)).ok () \-> Some ("A = show(X) :- kind(X, \"File\").\nB = show(X) :- kind(X, \"Host\").\n".to_string ())
+  -- Its directory would be under a file: none can be made.
+  under = "{file}/deeper/lenses"
+  assert! \-> (appended (&under) "x").is_err ()
+  -- It is a directory itself: nothing to open, and the reason names it.
+  at_dir = dir.to_string_lossy ().to_string ()
+  assert! \-> (appended (&at_dir) "x").is_err_and (\e -> e.starts_with (&at_dir))
+  -- No path at all: no directory to make, nothing to open.
+  assert! \-> (appended "" "x").is_err ()
+  _ = std::fs::remove_dir_all (&dir)
+
+test "the status bar after a copy and after a saved lens: what was done, or why not"
+  assert_eq! \-> copy_status "ls\ncat x" (&Ok (())) \-> "copied 2 lines"
+  assert_eq! \-> copy_status "ls" (&Err ("no clipboard".to_string ())) \-> "copy failed: no clipboard"
+  assert_eq! \-> lens_status "Files" (&Ok ("/c/vatlas/lenses".to_string ())) \-> "lens Files saved to /c/vatlas/lenses"
+  assert_eq! \-> lens_status "Files" (&Err ("no config directory".to_string ())) \-> "lens Files kept for this window (no config directory)"
+
+-- The composers alone (the open cards' text boxes and the reason field) of
+-- the wiring's own state, and one for a session that is not in the graph.
+@cfg test
+composers_alone : Element
+composers_alone = rust
+  let w: Wiring = use_context();
+  let first = w.initial.clone();
+  let atlas = use_signal(move || first);
+  let a = w.initial.clone();
+  let gone = ("agent:gone".to_string(), 10.0, 10.0, 300.0, 30.0);
+  rsx! {
+      div { id: "composers",
+          {composer(w.clone(), atlas, &a)}
+          {composer_input(w.clone(), atlas, &a, gone)}
+      }
+  }
+
+-- The ids of the text boxes the composers of state `a` are, in a document
+-- of their own (no window, not live).
+@cfg test
+composer_ids : Atlas -> Vec String
+composer_ids a = rust
+  use blitz_traits::shell::{ColorScheme, Viewport};
+  let base = crate::shot::scene_wiring("evening", Lens::Everything, None, 900.0, 600.0);
+  let ctx = crate::driver::Ctx {
+      wiring: Wiring { initial: a, live: false, ..base },
+      clock: crate::clock::test_clock(),
+  };
+  let mut vdom = VirtualDom::new(composers_alone);
+  vdom.insert_any_root_context(Box::new(ctx.wiring.clone()));
+  let mut doc = dioxus_native::DioxusDocument::new(
+      vdom,
+      blitz_dom::DocumentConfig {
+          viewport: Some(Viewport::new(1440, 900, 1.0, ColorScheme::Dark)),
+          font_ctx: Some(crate::paint::font_context()),
+          ..Default::default()
+      },
+  );
+  doc.initial_build();
+  crate::driver::drain(&mut doc);
+  crate::driver::probes(&doc, &ctx).into_iter().map(|p| p.id).filter(|i| i.starts_with("composer-") || i.starts_with("reason-")).collect()
+
+test "a composer and a reason field are text boxes only now and for what is shown: none as of a past time, none for a session that is gone"
+  base = (crate::shot::scene_wiring "evening" Lens::Everything None 900.0 600.0).initial
+  open = crate::state::hotted (crate::state::toggled_open base ("agent:s2".to_string ())) "deny:perm:s2/2" 0.0 0.0
+  assert_eq! \-> ((reason_box (&open)).map (\b -> b.0)) \-> Some ("perm:s2/2".to_string ())
+  now = composer_ids (open.clone ())
+  assert! \-> now.contains (&"composer-agent:s2".to_string ()) && now.contains (&"reason-perm:s2/2".to_string ())
+  -- The session that is not in the graph has no box, though it was given one.
+  assert! \-> !(now.iter ().any (\i -> i.contains "agent:gone"))
+  -- As of a past time nothing can be sent or answered, whatever is drawn.
+  then = composer_ids (Atlas {
+    as_of = Some (crate::demo::now () - 60000),
+    ...open
+  })
+  assert_eq! \-> then \-> (Vec::new () : Vec String)

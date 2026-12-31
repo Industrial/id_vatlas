@@ -1,0 +1,32 @@
+-- The Columns view listed a host's things beside each other, and hid what
+-- no open session is linked to: a switch, "Only what open sessions touch",
+-- rows that stood for the rest ("2 hosts without sessions", "34 without a
+-- session") and counts like "2 of 3". Now a column lists what belongs to
+-- the pick in the column before it, and only what a session uses
+-- (src/columns.vlt). The canvas is as it was.
+--
+-- - Host, then session, then repository, then branch, then file. Sessions:
+--   the picked host's. Repositories: the ones the picked session uses.
+--   Branches: the picked repository's that the session is on. Files changed:
+--   the session's, of that repository.
+-- - What no session uses is in no column: a host with no session, and a
+--   repository, a branch or a file nobody uses. With no host to list, Hosts
+--   says "No host has a session." (`cols-none`).
+-- - A pick resets the columns after it: each starts at its first row. A
+--   repository or a branch picked while a file shows brings the chat back.
+-- - What a session uses is one relation, read from the graph alone
+--   (src/layout.vlt, `uses`: session → repository → branch → file), for the
+--   canvas to use too. The graph does not say which branch a file was
+--   changed on: a session's files of a repository show with each of its
+--   branches there. A branch or a file of no repository the graph knows
+--   shows with the session whatever repository is picked.
+-- - A count is how many things the column lists.
+-- - Gone: the switch (`cols-linked`), the rows `cols-more-{0..4}`, Enter on
+--   one, "N of M", and the words "open session" / "no open session".
+-- - A host with no session can no longer be picked here, so its New session
+--   form is not reached from the columns.
+
+import id_vbdd::change::{Change, adds, implemented, modifies, removes}
+
+pub change : Change
+change = removes (modifies (adds (implemented "0703-columns-chain" "A column lists what belongs to the pick before it, and only what a session uses" "Things of one host stood beside each other whatever was picked, and what no session uses was a switch and a row away; neither helps to find what a session is doing.") (&["columns/lists/unused", "columns/lists/chain"])) (&["columns/lists/lists", "columns/lists/hosts", "host-figures/columns/row", "host-figures/columns/card-stale"])) (&["columns/lists/linked", "columns/keys/more"])

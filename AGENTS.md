@@ -22,11 +22,11 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/history.vlt` | The History drawer's lanes, spans, events and axis, from the log |
 | `src/model.vlt` | Nodes, edges, kinds, deltas; applying them; `as_of` over a log |
 | `src/lens.vlt` | The lenses and the view (node and edge ids) each one picks |
-| `src/layout.vlt` | The containment layout: host regions, slot containers, session cards, artifact chips; a session's turns and tool calls are its content |
+| `src/layout.vlt` | The containment layout: host regions, slot containers, session cards, artifact chips; a session's turns and tool calls are its content. What live sessions use (`live_uses`) is each host's chain: columns of repositories, branches and files right of its sessions, with the arrows between them (`Layout.chain`); a long column of files is rows by folder (`Folds`). What no live session uses is not laid out |
 | `src/view.vlt` | The camera (pan, zoom, fit, centre on a box) and hit-testing (innermost box) |
 | `src/actions.vlt` | Which actions a node offers |
 | `src/chat.vlt` | An open session's chat beside the graph (blobs, partial text, folds, scroll), markdown blocks, the meter, the composer's suggestions and mentions |
-| `src/nav.vlt` | Getting around: history, breadcrumbs, the jump palette's search, marked sets and their batch actions, the minimap, what to notify, saved lenses |
+| `src/nav.vlt` | Getting around: history, breadcrumbs, the level of detail (Fleet, Host, Session), the jump palette's search, marked sets and their batch actions, the minimap, what to notify, saved lenses |
 | `src/query.vlt` | Saved lenses as Datalog: parsing, the graph's facts, rules run in order, the lens file |
 | `src/scene.vlt` | The display list: graph + layout + camera → `Mark`s at five levels of detail (fleet, hosts, glance, open, deep), culled to the screen; the palette |
 | `src/paint.vlt` | Marks → any anyrender scene (GPU or CPU); text with parley and the embedded font |
@@ -40,6 +40,7 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/fleet.vlt` | Several sources as one: the merge (an id belongs to the first member that asserts it), routing commands to the member that owns the node, `--demo fleet` |
 | `src/demo.vlt` | The demo fleet's history and live script; the target morning (`--demo target`, docs/mockups/target) |
 | `src/ui.vlt` | The Dioxus components (`rsx!`) and the wiring to the effects |
+| `src/columns.vlt` | The Columns view (`ViewMode::Columns`, the top bar's view switch): `view` renders in the canvas's box in place of the canvas. Hosts › Sessions › Repositories › Branches › Files changed from the same graph and layout (`Layout.homes`, `Layout.places`), each column what belongs to the pick before it and only what a session uses (`layout::uses`: session → repository → branch → file, read from the graph alone), the picked session's chat, request and composer in the pane (the canvas's hotspots: `hotted`, `ui::hot_effect`), a picked file, and the New session form (`launch` into a host's idle VM slot). Its state is `Atlas.cols` |
 | `src/cpu.vlt` | The window's renderer: the CPU (default) or `--gpu`; on the CPU one vello_cpu scene for the shell and the canvas (the canvas's custom fill painted as our marks), shown through softbuffer |
 | `src/canvas.vlt` | The Blitz custom paint source for `--gpu`: our Vello renderer into a wgpu texture |
 | `src/shot.vlt` | The headless screenshot (the window's CPU renderer into an image) and its test |
@@ -56,7 +57,7 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `spec/lint.vlt` | Its lint (a test): every way into the app in `src/*.vlt` must be in the model, and every entry must still exist |
 | `spec/driver.vlt` | The vatlas Driver (id_vbdd's `Driver`): `vatlas --test-driver` over its JSON lines, on a fixture (the demos; a throwaway vpilot daemon whose claude and vagent are stand-ins, as source by socket or by Graph service (`graph-noblobs`: one that cannot keep long texts); none); headless, or `--window` on an Xvfb of its own (the run's mode, or a fixture `NAME+window`) |
 | `spec/steps.vlt`, `spec/suite.vlt` | Step helpers; the suite (model, one line per area, every change) and its judgement |
-| `spec/features/AREA.vlt` | The scenarios, one file per area (canvas, cards, composer, permissions, session-acts, lenses, history, fleet, keyboard, animations, cli) |
+| `spec/features/AREA.vlt` | The scenarios, one file per area (canvas, cards, composer, permissions, session-acts, lenses, history, fleet, keyboard, views, animations, cli) |
 | `spec/play/`, `spec/standin/` | The stand-in claude (id_vpilot's, A4's) and the scripts it plays for the vpilot fixtures (permission, idle, cards: a turn with every kind of tool, dialog: held at the trust dialog); the stand-in vagent, a microVM that stays up |
 | `spec/cli/window.sh` | The cli scenarios' real window: a program on an Xvfb of its own for a few seconds |
 | `changes/NNNN-slug.vlt` | Change files: the scenarios a change adds run expected-fail until it is `implemented` |

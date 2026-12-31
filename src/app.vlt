@@ -65,10 +65,11 @@ single_wiring o =
   | _                  =
     src = crate::source::scene_source (&o.scene)
     initial = targeted o (begun o (crate::demo::scene_t0 (&o.scene)) (crate::demo::scene_now (&o.scene)) 860.0 700.0)
-    -- The evening plays its live script; the target picture stays still.
+    -- The evening plays its live script; the target picture, the figures'
+    -- scene and the chat's stay still.
     driver =
-      | o.scene == "target" = None
-      | _                   = Some $ DriverTool $ Arc::new (src.clone ())
+      | o.scene == "target" || o.scene == "figures" || o.scene == "chat" = None
+      | _                                           = Some $ DriverTool $ Arc::new (src.clone ())
     Ok $ Wiring {
       source = SourceTool $ Arc::new $ src.clone (),
       commands = CommandsTool $ Arc::new $ ScriptedCommands {
@@ -76,11 +77,28 @@ single_wiring o =
       },
       driver,
       initial,
-      shared = Arc::new $ Mutex::new $ Shared::default (),
+      shared = demo_shared (&o.scene),
       live = true,
       clock = crate::clock::real_clock (),
       driven = false,
     }
+
+-- The shell's shared state where this machine's own figures are sampled
+-- (src/sys.vlt): a window on a real source. Under the test driver the
+-- machine is never read (src/driver.vlt, `driven`).
+metered : Arc (Mutex Shared)
+metered = Arc::new $ Mutex::new $ Shared {
+  meter = Some (crate::sys::host_meter ()),
+  ...Shared::default ()
+}
+
+-- A demo's shared state: `figures` samples the demo's scripted machine,
+-- its clock from the scene's "now"; the other scenes sample nothing.
+demo_shared : &str -> Arc (Mutex Shared)
+demo_shared scene = Arc::new $ Mutex::new $ Shared {
+  meter = (scene == "figures").then_some (crate::sys::demo_meter (crate::demo::scene_now scene)),
+  ...Shared::default ()
+}
 
 -- The config directory's parent: `$XDG_CONFIG_HOME`, else ~/.config.
 config_base : Option String
@@ -114,6 +132,63 @@ test "the config is under vatlas, the old atlas directory read while it is the o
   _ = std::fs::write (base.join "vatlas/fleet") "remote mimir 100.64.0.8:7818\n"
   assert_eq! \-> config_in (&b) "fleet" \-> new_fleet
   _ = std::fs::remove_dir_all (&base)
+
+test "under Ctrl+/− the pointer is taken at the page's zoom; a zoom that is no zoom leaves it"
+  assert_eq! \-> unzoomed (300.0, 120.0) 1.5 \-> (200.0, 80.0)
+  assert_eq! \-> unzoomed (300.0, 120.0) 1.0 \-> (300.0, 120.0)
+  assert_eq! \-> unzoomed (300.0, 120.0) 0.0 \-> (300.0, 120.0)
+  assert_eq! \-> unzoomed (300.0, 120.0) f64::NAN \-> (300.0, 120.0)
+
+test "the page zoom stays within 50% and 400%, at its steps; a kept zoom reads back the same"
+  assert_eq! \-> zoom_clamped 0.0999 \-> 0.5
+  assert_eq! \-> zoom_clamped 9.0 \-> 4.0
+  assert_eq! \-> zoom_clamped (1.0 + 0.1 + 0.1) \-> 1.2
+  assert_eq! \-> zoom_clamped f64::INFINITY \-> 1.0
+  assert_eq! \-> zoom_read "2\n" \-> Some 2.0
+  assert_eq! \-> zoom_read "0.1" \-> Some 0.5
+  assert_eq! \-> zoom_read "-1" \-> None
+  assert_eq! \-> zoom_read "wide" \-> None
+
+test "the zoom is kept under the state directory, else ~/.local/state, and read back between runs"
+  assert_eq! \-> zoom_file_in (Some ("/s".to_string ())) (Some ("/h".to_string ())) \-> Some (std::path::PathBuf::from "/s/vatlas/zoom")
+  assert_eq! \-> zoom_file_in (Some (String::new ())) (Some ("/h".to_string ())) \-> Some (std::path::PathBuf::from "/h/.local/state/vatlas/zoom")
+  assert_eq! \-> zoom_file_in None None \-> None
+  pid = std::process::id ()
+  base = (std::env::temp_dir ()).join "vatlas-zoom-test-{pid}"
+  file = base.join "vatlas/zoom"
+  _ = std::fs::remove_dir_all (&base)
+  assert_eq! \-> zoom_kept_in (&file) \-> None
+  zoom_keep_in (&file) 1.7
+  assert_eq! \-> zoom_kept_in (&file) \-> Some 1.7
+  _ = std::fs::remove_dir_all (&base)
+
+test "the view is kept beside the zoom and read back between runs; anything else in its file is no view"
+  assert_eq! \-> view_file_in (Some ("/s".to_string ())) (Some ("/h".to_string ())) \-> Some (std::path::PathBuf::from "/s/vatlas/view")
+  assert_eq! \-> view_file_in None (Some ("/h".to_string ())) \-> Some (std::path::PathBuf::from "/h/.local/state/vatlas/view")
+  assert_eq! \-> view_file_in None None \-> None
+  assert_eq! \-> view_read "columns\n" \-> Some crate::state::ViewMode::Columns
+  assert_eq! \-> view_read " graph " \-> Some crate::state::ViewMode::Graph
+  assert_eq! \-> view_read "tiles" \-> None
+  pid = std::process::id ()
+  base = (std::env::temp_dir ()).join "vatlas-view-test-{pid}"
+  file = base.join "vatlas/view"
+  _ = std::fs::remove_dir_all (&base)
+  assert_eq! \-> view_kept_in (&file) \-> None
+  view_keep_in (&file) crate::state::ViewMode::Columns
+  assert_eq! \-> view_kept_in (&file) \-> Some crate::state::ViewMode::Columns
+  view_keep_in (&file) crate::state::ViewMode::Graph
+  assert_eq! \-> view_kept_in (&file) \-> Some crate::state::ViewMode::Graph
+  _ = std::fs::remove_dir_all (&base)
+  -- The real desk's file is under this person's state directory, when there is one.
+  assert! \-> (view_file ()).is_none_or (\f -> f.ends_with "vatlas/view")
+  assert! \-> (home_dir ()).is_none_or (\h -> (view_file ()).is_some () || h.is_empty ())
+  -- The window starts in the kept view, and says so when it is not the graph.
+  w = crate::shot::demo_wiring crate::lens::Lens::Everything None 900.0 600.0
+  assert_eq! \-> (viewed (w.clone ()) (Some crate::state::ViewMode::Columns)).initial.mode \-> crate::state::ViewMode::Columns
+  assert_eq! \-> (viewed (w.clone ()) None).initial.mode \-> crate::state::ViewMode::Graph
+  assert_eq! \-> view_said (Some crate::state::ViewMode::Columns) \-> "\nvatlas: the columns view, as it was left"
+  assert_eq! \-> view_said (Some crate::state::ViewMode::Graph) \-> ""
+  assert_eq! \-> view_said None \-> ""
 
 -- The fleet file: `--fleet`, else `$XDG_CONFIG_HOME/vatlas/fleet` (or
 -- ~/.config; `atlas/fleet` while that is the only one) when it exists.
@@ -193,7 +268,7 @@ fleet_wiring o members =
     },
     driver = Some $ DriverTool $ Arc::new f,
     initial,
-    shared = Arc::new $ Mutex::new $ Shared::default (),
+    shared = metered (),
     live = true,
     clock = crate::clock::real_clock (),
     driven = false,
@@ -246,7 +321,7 @@ graph_wiring o endpoint token =
     commands = CommandsTool $ Arc::new $ local_graph_commands (&src),
     driver = Some $ DriverTool $ Arc::new src,
     initial,
-    shared = Arc::new $ Mutex::new $ Shared::default (),
+    shared = metered (),
     live = true,
     clock = crate::clock::real_clock (),
     driven = false,
@@ -309,7 +384,7 @@ vpilot_wiring o socket =
     },
     driver = Some $ DriverTool $ Arc::new src,
     initial,
-    shared = Arc::new $ Mutex::new $ Shared::default (),
+    shared = metered (),
     live = true,
     clock = crate::clock::real_clock (),
     driven = false,
@@ -426,6 +501,16 @@ window how w = rust
   let renderer = softbuffer_window_renderer::SoftbufferWindowRenderer::<crate::cpu::AtlasCpu>::new();
   let config = blitz_shell::WindowConfig::with_attributes(Box::new(doc) as _, renderer, attrs);
   let proxy = event_loop.create_proxy();
+  // Hot Module Reloading (docs/decisions/0002-hmr.md): under `dx serve` the
+  // devserver's messages (a patch, new templates) come to the event loop.
+  // Nothing without the feature.
+  #[cfg(feature = "hmr")]
+  {
+      let to_loop = proxy.clone();
+      dioxus_devtools::connect(move |m| {
+          let _ = to_loop.send_event(blitz_shell::BlitzShellEvent::Embedder(Arc::new(Devserver(m))));
+      });
+  }
   let mut application = CpuWindow {
       pending: Some(config),
       inner: blitz_shell::BlitzApplication::new(proxy.clone()),
@@ -470,7 +555,7 @@ driven_window ctx width height = rust
   let config = blitz_shell::WindowConfig::with_attributes(Box::new(doc) as _, renderer, attrs);
   let proxy = event_loop.create_proxy();
   let lines: id_effect::Queue<Option<String>> = id_effect::Queue::unbounded();
-  let _reader = id_effect::Runtime::global().fork(crate::driver::lines_to(lines.clone()));
+  let _reader = id_effect::Runtime::global().fork(crate::driver::lines_to(crate::driver::stdin_lines(), lines.clone()));
   let to_loop = proxy.clone();
   let forward: id_effect::Stream<Option<String>, Never, HNil> = id_effect::Stream::from_queue(lines);
   let _forward = id_effect::Runtime::global().fork(forward.run_for_each(move |l| {
@@ -520,6 +605,11 @@ rust
   /// A line of stdin for the driven window (`None`: stdin ended).
   struct DriverLine(Option<String>);
 
+
+  /// A message from `dx serve`'s devserver (Hot Module Reloading).
+  #[cfg(feature = "hmr")]
+  struct Devserver(dioxus_devtools::DevserverMsg);
+
   /// A text input (or text in one) that is still in the document.
   pub fn text_input_in(doc: &blitz_dom::BaseDocument, id: usize) -> bool {
       let input = |n: usize| doc.get_node(n).and_then(|n| n.element_data()).is_some_and(|e| e.text_input_data().is_some());
@@ -554,32 +644,157 @@ rust
       }
   }
 
+  /// What a window event turns the graph by: a wheel's notches (lines as
+  /// they are, pixels at `scale` as notches) zooming only with Ctrl held, a
+  /// pinch always zooming; `None` for any other event.
+  pub fn wheel_of(event: &WindowEvent, ctrl: bool, scale: f64) -> Option<(f64, bool)> {
+      match event {
+          WindowEvent::MouseWheel { delta: winit::event::MouseScrollDelta::LineDelta(_, y), .. } => Some((*y as f64, ctrl)),
+          WindowEvent::MouseWheel { delta: winit::event::MouseScrollDelta::PixelDelta(p), .. } => {
+              Some((crate::state::pixel_notches(p.to_logical::<f64>(scale).y), ctrl))
+          }
+          WindowEvent::PinchGesture { delta, .. } => Some((crate::state::pinch_notches(*delta), true)),
+          _ => None,
+      }
+  }
+
+  /// A turn at the pointer (window pixels), as a `Wheel` in canvas pixels.
+  pub fn wheel_at(pointer: (f64, f64), turn: (f64, bool)) -> crate::ui::Wheel {
+      crate::ui::Wheel {
+          x: pointer.0 - crate::ui::canvas_left(),
+          y: pointer.1 - crate::ui::canvas_top(),
+          notches: turn.0,
+          zoom: turn.1,
+      }
+  }
+
+  /// Whether the canvas is what the pointer is over (the canvas or its box).
+  /// With no canvas in the document (the Columns view) nothing is: its box
+  /// then holds the columns, and a wheel there scrolls the page.
+  pub fn over_canvas(hover: Option<usize>, canvas: Option<usize>, canvas_box: Option<usize>) -> bool {
+      hover.is_some() && canvas.is_some() && (hover == canvas || hover == canvas_box)
+  }
+
+  /// The pointer (window pixels) at the document's zoom. Blitz (0.2.3)
+  /// draws at hidpi × zoom but turns cursor positions into CSS pixels at
+  /// hidpi only, so under Ctrl+/− every click and hover landed where it
+  /// would be at 100%. A zoom that is no zoom leaves the pointer as it is.
+  pub fn unzoomed(p: (f64, f64), zoom: f64) -> (f64, f64) {
+      if zoom > 0.0 && zoom.is_finite() { (p.0 / zoom, p.1 / zoom) } else { p }
+  }
+
+  /// The page zoom Ctrl+/−/0 may leave (Blitz's steps of 0.1 have no
+  /// bounds: enough Ctrl+− reached 0), rounded to its steps.
+  pub fn zoom_clamped(z: f64) -> f64 {
+      if z.is_finite() { ((z.clamp(0.5, 4.0)) * 100.0).round() / 100.0 } else { 1.0 }
+  }
+
+  /// A kept zoom from its file's text; `None` for anything else.
+  pub fn zoom_read(text: &str) -> Option<f64> {
+      text.trim().parse::<f64>().ok().filter(|z| z.is_finite() && *z > 0.0).map(zoom_clamped)
+  }
+
+  /// Where the window's zoom is kept between runs:
+  /// `$XDG_STATE_HOME/vatlas/zoom`, else `~/.local/state/vatlas/zoom`.
+  pub fn zoom_file_in(state: Option<String>, home: Option<String>) -> Option<std::path::PathBuf> {
+      let state = state.filter(|s| !s.is_empty()).map(std::path::PathBuf::from)
+          .or_else(|| home.filter(|h| !h.is_empty()).map(|h| std::path::Path::new(&h).join(".local/state")))?;
+      Some(state.join("vatlas/zoom"))
+  }
+
+  /// The zoom kept in `file`, if any.
+  pub fn zoom_kept_in(file: &std::path::Path) -> Option<f64> {
+      std::fs::read_to_string(file).ok().and_then(|t| zoom_read(&t))
+  }
+
+  /// Keep `zoom` in `file` (best effort: a window that cannot write its
+  /// state still zooms).
+  pub fn zoom_keep_in(file: &std::path::Path, zoom: f64) {
+      if let Some(dir) = file.parent() {
+          let _ = std::fs::create_dir_all(dir);
+      }
+      let _ = std::fs::write(file, format!("{zoom:.2}\n"));
+  }
+
+  /// Where the window's kept state is found from: `$XDG_STATE_HOME` and
+  /// `$HOME`.
+  fn state_home() -> (Option<String>, Option<String>) {
+      (std::env::var("XDG_STATE_HOME").ok(), std::env::var("HOME").ok())
+  }
+
+  fn zoom_file() -> Option<std::path::PathBuf> {
+      let (state, home) = state_home();
+      zoom_file_in(state, home)
+  }
+
+  /// Where the view (the graph, or the columns) is kept between runs:
+  /// beside the zoom, `…/vatlas/view`.
+  pub fn view_file_in(state: Option<String>, home: Option<String>) -> Option<std::path::PathBuf> {
+      zoom_file_in(state, home).map(|f| f.with_file_name("view"))
+  }
+
+  /// A kept view from its file's text; `None` for anything else.
+  pub fn view_read(text: &str) -> Option<crate::state::ViewMode> {
+      match text.trim() {
+          "graph" => Some(crate::state::ViewMode::Graph),
+          "columns" => Some(crate::state::ViewMode::Columns),
+          _ => None,
+      }
+  }
+
+  /// The view kept in `file`, if any.
+  pub fn view_kept_in(file: &std::path::Path) -> Option<crate::state::ViewMode> {
+      std::fs::read_to_string(file).ok().and_then(|t| view_read(&t))
+  }
+
+  /// Keep `mode` in `file` (best effort, as the zoom).
+  pub fn view_keep_in(file: &std::path::Path, mode: crate::state::ViewMode) {
+      if let Some(dir) = file.parent() {
+          let _ = std::fs::create_dir_all(dir);
+      }
+      let _ = std::fs::write(file, format!("{}\n", crate::state::mode_name(mode)));
+  }
+
+  /// This person's view file (the real desk's): none without a home.
+  pub fn view_file() -> Option<String> {
+      let (state, home) = state_home();
+      view_file_in(state, home).map(|f| f.to_string_lossy().into_owned())
+  }
+
+  /// This person's home, for a `~` in a new session's directory.
+  pub fn home_dir() -> Option<String> {
+      state_home().1
+  }
+
+  /// What the driven window does with a line of stdin.
+  #[derive(Debug, PartialEq)]
+  pub enum LineDoes {
+      /// Stdin ended: the window closes.
+      Close,
+      /// An empty line: nothing.
+      Nothing,
+      /// A command: answered on stdout.
+      Step,
+  }
+
+  pub fn line_does(line: Option<&str>) -> LineDoes {
+      match line {
+          None => LineDoes::Close,
+          Some(l) if l.trim().is_empty() => LineDoes::Nothing,
+          Some(_) => LineDoes::Step,
+      }
+  }
+
   /// A wheel turned or a pinch with the pointer over the canvas, as a
   /// `Wheel` in canvas pixels; `None` for any other event or place.
   fn on_canvas(view: &mut blitz_shell::View<CpuRenderer>, event: &WindowEvent) -> Option<crate::ui::Wheel> {
-      let ctrl = view.keyboard_modifiers.state().control_key();
-      let (notches, zoom) = match event {
-          WindowEvent::MouseWheel { delta: winit::event::MouseScrollDelta::LineDelta(_, y), .. } => (*y as f64, ctrl),
-          WindowEvent::MouseWheel { delta: winit::event::MouseScrollDelta::PixelDelta(p), .. } => {
-              (crate::state::pixel_notches(p.to_logical::<f64>(view.window.scale_factor()).y), ctrl)
-          }
-          WindowEvent::PinchGesture { delta, .. } => (crate::state::pinch_notches(*delta), true),
-          _ => return None,
-      };
+      let turn = wheel_of(event, view.keyboard_modifiers.state().control_key(), view.window.scale_factor())?;
       let (x, y) = view.mouse_pos;
       let doc = view.downcast_doc_mut::<dioxus_native::DioxusDocument>();
-      let hover = doc.get_hover_node_id()?;
-      let canvas = doc.get_element_by_id("canvas");
-      let canvas_box = doc.get_element_by_id("canvas-box");
-      if Some(hover) != canvas && Some(hover) != canvas_box {
+      if !over_canvas(doc.get_hover_node_id(), doc.get_element_by_id("canvas"), doc.get_element_by_id("canvas-box")) {
           return None;
       }
-      Some(crate::ui::Wheel {
-          x: x as f64 - crate::ui::canvas_left(),
-          y: y as f64 - crate::ui::canvas_top(),
-          notches,
-          zoom,
-      })
+      Some(wheel_at((x as f64, y as f64), turn))
   }
 
   impl ApplicationHandler<blitz_shell::BlitzShellEvent> for CpuWindow {
@@ -588,6 +803,12 @@ rust
               let mut view = blitz_shell::View::init(config, event_loop, &self.proxy);
               let id = view.window_id();
               view.downcast_doc_mut::<dioxus_native::DioxusDocument>().initial_build();
+              // The zoom the operator left the window at (Ctrl+/−), back.
+              if self.driver.is_none() {
+                  if let Some(z) = zoom_file().and_then(|f| zoom_kept_in(&f)) {
+                      view.downcast_doc_mut::<dioxus_native::DioxusDocument>().viewport_mut().set_zoom(z as f32);
+                  }
+              }
               view.request_redraw();
               self.inner.windows.insert(id, view);
           }
@@ -615,6 +836,17 @@ rust
                   focus_kept(view.downcast_doc_mut::<dioxus_native::DioxusDocument>(), press);
               }
           }
+          // The pointer at the page's zoom (see `unzoomed`), so what is under
+          // it after Ctrl+/− is what Blitz hits, hovers and hands the canvas.
+          let zoom = self.inner.windows.get_mut(&id)
+              .map_or(1.0, |view| f64::from(view.downcast_doc_mut::<dioxus_native::DioxusDocument>().viewport().zoom()));
+          let event = match event {
+              WindowEvent::CursorMoved { device_id, position } => {
+                  let (x, y) = unzoomed((position.x, position.y), zoom);
+                  WindowEvent::CursorMoved { device_id, position: winit::dpi::PhysicalPosition::new(x, y) }
+              }
+              other => other,
+          };
           // A wheel or a pinch over the canvas zooms or scrolls the graph
           // (src/ui.vlt's `Wheel`); over anything else (a drawer, the
           // palette) Blitz scrolls the page as before.
@@ -636,15 +868,62 @@ rust
               self.touched = true;
           }
           self.inner.window_event(event_loop, id, event);
+          // Ctrl+/−/0 (Blitz's own keys): kept within bounds, and kept for the
+          // next run of the window (a driven window keeps nothing).
+          if key {
+              if let Some(view) = self.inner.windows.get_mut(&id) {
+                  let doc = view.downcast_doc_mut::<dioxus_native::DioxusDocument>();
+                  let now = f64::from(doc.viewport().zoom());
+                  if now != zoom {
+                      let kept = zoom_clamped(now);
+                      if kept != now {
+                          doc.viewport_mut().set_zoom(kept as f32);
+                      }
+                      if self.driver.is_none() {
+                          if let Some(file) = zoom_file() {
+                              zoom_keep_in(&file, kept);
+                          }
+                      }
+                      view.request_redraw();
+                  }
+              }
+          }
       }
 
       fn user_event(&mut self, event_loop: &ActiveEventLoop, event: blitz_shell::BlitzShellEvent) {
+          // A hot patch or new templates: apply them to the document (Dioxus
+          // renders every component again), then paint, as Dioxus Native's
+          // own application does.
+          #[cfg(feature = "hmr")]
+          if let blitz_shell::BlitzShellEvent::Embedder(data) = &event {
+              if let Some(Devserver(m)) = data.downcast_ref::<Devserver>() {
+                  match m {
+                      dioxus_devtools::DevserverMsg::HotReload(msg) => {
+                          for view in self.inner.windows.values_mut() {
+                              let doc = view.downcast_doc_mut::<dioxus_native::DioxusDocument>();
+                              if let Err(e) = dioxus_devtools::try_apply_changes(&doc.vdom, msg) {
+                                  eprintln!("vatlas hmr: the patch did not apply ({e:?}); dx rebuilds");
+                              }
+                              view.poll();
+                              view.request_redraw();
+                          }
+                          self.touched = true;
+                          if msg.jump_table.is_some() {
+                              eprintln!("vatlas hmr: patched");
+                          }
+                      }
+                      dioxus_devtools::DevserverMsg::Shutdown => event_loop.exit(),
+                      _ => {}
+                  }
+                  return;
+              }
+          }
           if let blitz_shell::BlitzShellEvent::Embedder(data) = &event {
               if let (Some(ctx), Some(line)) = (self.driver.as_ref(), data.downcast_ref::<DriverLine>()) {
-                  match &line.0 {
-                      None => event_loop.exit(),
-                      Some(l) if l.trim().is_empty() => {}
-                      Some(l) => {
+                  match (line_does(line.0.as_deref()), &line.0) {
+                      (LineDoes::Close, _) => event_loop.exit(),
+                      (LineDoes::Nothing, _) | (_, None) => {}
+                      (LineDoes::Step, Some(l)) => {
                           use std::io::Write as _;
                           if let Some(view) = self.inner.windows.values_mut().next() {
                               let answer = crate::driver::step(view.downcast_doc_mut::<dioxus_native::DioxusDocument>(), ctx, l);
@@ -1033,13 +1312,31 @@ window_code how r =
 -- The window, on the source it was given (said on stderr): 1 when it could
 -- not open (no display).
 opened : crate::cpu::Renderer -> Wiring -> std::process::ExitCode
-opened how w =
+opened how wiring =
+  -- The view the person left the window in (the graph, or the columns), back.
+  kept = (view_file ()).and_then (\f -> view_kept_in (std::path::Path::new (&f)))
+  w = viewed wiring kept
   -- The source's label only (no call the shell answers, so not in the model).
   src = w.source.clone ()
   source = src.0.name ()
-  eprintln! \-> "vatlas: the window on {source}"
+  eprintln! \-> "vatlas: the window on {source}{view_said kept}"
   | window how w = std::process::ExitCode::SUCCESS
   | _            = std::process::ExitCode::FAILURE
+
+-- A wiring whose first state is in the kept view (none kept: as it is).
+pub viewed : Wiring -> Option crate::state::ViewMode -> Wiring
+viewed w kept =
+  | kept is Some mode = Wiring {
+    initial = crate::state::with_mode (w.initial.clone ()) mode,
+    ...w
+  }
+  | _ = w
+
+-- What the window says of a kept view that is not the default: one more line.
+pub view_said : Option crate::state::ViewMode -> String
+view_said kept =
+  | kept == Some crate::state::ViewMode::Columns = "\nvatlas: the columns view, as it was left".to_string ()
+  | _                                            = String::new ()
 
 @cfg test
 shot_options : Option String -> Options
@@ -1117,19 +1414,731 @@ test "the window opens the target framed as its picture, at whatever size it is 
   assert_eq! \-> crate::view::to_world (&wide.camera) 0.0 0.0 \-> (-20.0, -18.0)
 
 -- The Lenses and History boards as screenshots, against their target
--- pictures: over the whole frame, at most this share of pixels may be off
--- by more than 24 in a channel (antialiased text never matches; at this
--- branch: lenses 3.1 %, history 3.8 %).
+-- pictures: at most this share of pixels may be off by more than 24 in a
+-- channel (antialiased text never matches). The pictures predate the top
+-- bar's view switch and level control (Graph | Columns, Fleet | Host |
+-- Session), which move the rest of the bar: the share is held under the
+-- bar (its 52 px) as it was over the whole frame (now: lenses 3.1 %,
+-- history 4.1 %, an open card's files being rows under their folder), and
+-- over the whole frame to a point more (lenses 3.9 %, history 4.8 %).
 test "the Lenses and History boards match Target-Lenses.png and Target-History.png"
   boards = [("lenses", "Target-Lenses"), ("history", "Target-History")]
-  offs = (boards.iter ().map (\b -> board_off b.0 b.1)).collect () : Vec f64
-  eprintln! \-> "board pixels off: lenses {offs[0]}, history {offs[1]}"
-  assert! \-> offs[0] < 0.04 && offs[1] < 0.045
+  offs = (boards.iter ().map (\b -> board_off b.0 b.1 0)).collect () : Vec f64
+  under = (boards.iter ().map (\b -> board_off b.0 b.1 52)).collect () : Vec f64
+  eprintln! \-> "board pixels off: lenses {offs[0]}, history {offs[1]}; under the bar: lenses {under[0]}, history {under[1]}"
+  assert! \-> under[0] < 0.04 && under[1] < 0.045
+  assert! \-> offs[0] < 0.05 && offs[1] < 0.055
 
 @cfg test
-board_off : &str -> &str -> f64
-board_off drawer picture =
+board_off : &str -> &str -> u32 -> f64
+board_off drawer picture top =
   o = target_options "target" (Some (drawer.to_string ()))
   w = crate::shot::scene_wiring "target" o.lens None 1384.0 818.0
   s = (crate::shot::shot (Wiring { initial = framed (&o) (w.initial.clone ()), ...w }) 1440 900).expect "a shot"
-  crate::scene::off_share (&s.pixels) (&(crate::scene::target_png picture)) 1440 (0, 0, 1440, 900) 24
+  crate::scene::off_share (&s.pixels) (&(crate::scene::target_png picture)) 1440 (0, top, 1440, 900) 24
+
+-- A directory of this test's own, under the temp dir.
+@cfg test
+scratch : &str -> String
+scratch name =
+  pid = std::process::id ()
+  dir = (std::env::temp_dir ()).join "vatlas-app-test-{pid}-{name}"
+  _ = std::fs::create_dir_all (&dir)
+  dir.to_string_lossy ().to_string ()
+
+@cfg test
+written : &str -> &str -> &str -> String
+written dir name text =
+  path = "{dir}/{name}"
+  _ = std::fs::write (&path) text
+  path
+
+-- Options that reach nothing of the person's: an empty fleet file, no graph
+-- token, a vpilot socket nobody listens on, no mesh directory and no key.
+@cfg test
+apart : &str -> Options
+apart name =
+  dir = scratch name
+  Options {
+    fleet = Some (written (&dir) "fleet" ""),
+    graph_token = Some ("{dir}/no.token"),
+    vpilot = Some ("{dir}/no.sock"),
+    mesh_dir = Some ("{dir}/mesh"),
+    key = Some ("{dir}/key"),
+    ...crate::cli::defaults ()
+  }
+
+-- An exit code in words (it cannot be compared).
+@cfg test
+code : std::process::ExitCode -> String
+code c = "{c:?}"
+
+-- A Graph endpoint nobody listens on.
+@cfg test
+nowhere : String
+nowhere = "ws://127.0.0.1:9/rpc/ws".to_string ()
+
+@cfg test
+far_away : Vec (String, String)
+far_away = [("far".to_string (), "127.0.0.1:9".to_string ())].to_vec ()
+
+-- The evening's board, as a screenshot starts from it.
+@cfg test
+evening : Atlas
+evening = (crate::shot::scene_wiring "evening" crate::lens::Lens::Everything None 1384.0 818.0).initial
+
+-- A PNG file's width and height.
+@cfg test
+png_size : &str -> Option (u32, u32)
+png_size path =
+  bytes = (std::fs::read path).unwrap_or_default ()
+  | bytes.len () >= 24 && bytes[1] == 0x50 && bytes[2] == 0x4e && bytes[3] == 0x47 = Some ((u32::from_be_bytes ([bytes[16], bytes[17], bytes[18], bytes[19]]), u32::from_be_bytes ([bytes[20], bytes[21], bytes[22], bytes[23]])))
+  | _ = None
+
+-- A source for tests: its subscription ends at once (or fails with `why`),
+-- it has no past, and every long text asked of it is there.
+@cfg test
+@derive Clone
+data Shut
+  why (Option String)
+
+@cfg test
+instance crate::source::AtlasSource Shut
+  name : &Self -> String
+  name it = "shut {it.why | ?}"
+  subscribe : &Self -> String -> id_effect::Stream (Vec crate::model::Delta) crate::common::SourceError HNil
+  subscribe it _query = shut_stream (it.why.clone ())
+  as_of : &Self -> i64 -> Effect crate::model::Graph crate::common::SourceError HNil
+  as_of it t = id_effect::fail $ crate::common::SourceError::Unreachable "shut {it.why | ?}: no past at {t}"
+  blob : &Self -> String -> Effect String crate::common::SourceError HNil
+  blob it hex = shut_text (it.why.clone ()) hex
+  partials : &Self -> String -> id_effect::Stream String crate::common::SourceError HNil
+  partials it id = id_effect::Stream::from_vec (["{id}, {it.why | ?}"].to_vec ())
+
+@cfg test
+shut_stream : Option String -> id_effect::Stream (Vec crate::model::Delta) crate::common::SourceError HNil
+shut_stream why =
+  | why is Some w = id_effect::Stream::fail (crate::common::SourceError::Unreachable w)
+  | _             = id_effect::Stream::from_vec (Vec::new ())
+
+@cfg test
+shut_text : Option String -> String -> Effect String crate::common::SourceError HNil
+shut_text why hex =
+  | why is Some w = id_effect::fail $ crate::common::SourceError::Unreachable w
+  | _             = id_effect::succeed "the long text {hex}"
+
+@cfg test
+shut_wiring : Option (&str) -> Wiring
+shut_wiring why = Wiring {
+  source = SourceTool $ Arc::new $ Shut {
+    why = why.map (\w -> w.to_string ()),
+  },
+  ...crate::shot::scene_wiring "evening" crate::lens::Lens::Everything None 860.0 700.0
+}
+
+-- A window event: a wheel in lines or pixels, a pinch, or something else.
+@cfg test
+turned : &str -> f64 -> winit::event::WindowEvent
+turned how by = rust
+  let device_id = winit::event::DeviceId::dummy();
+  let phase = winit::event::TouchPhase::Moved;
+  match how {
+      "lines" => WindowEvent::MouseWheel { device_id, delta: winit::event::MouseScrollDelta::LineDelta(0.0, by as f32), phase },
+      "pixels" => WindowEvent::MouseWheel { device_id, delta: winit::event::MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, by)), phase },
+      "pinch" => WindowEvent::PinchGesture { device_id, delta: by, phase },
+      _ => WindowEvent::Focused(true),
+  }
+
+test "a wheel turns the graph by its notches, zooming only with Ctrl; a pinch always zooms; any other event is no turn"
+  assert_eq! \-> wheel_of (&turned "lines" 2.0) false 1.0 \-> Some ((2.0, false))
+  assert_eq! \-> wheel_of (&turned "lines" (-1.0)) true 1.0 \-> Some ((-1.0, true))
+  -- 80 physical pixels at scale 2 are 40 logical ones: a notch.
+  assert_eq! \-> wheel_of (&turned "pixels" 80.0) false 2.0 \-> Some ((1.0, false))
+  assert_eq! \-> wheel_of (&turned "pixels" 80.0) true 1.0 \-> Some ((2.0, true))
+  assert_eq! \-> wheel_of (&turned "pinch" 0.25) false 1.0 \-> Some ((crate::state::pinch_notches 0.25, true))
+  assert_eq! \-> wheel_of (&turned "focus" 1.0) true 1.0 \-> None
+
+test "a turn at the pointer is a wheel in canvas pixels"
+  wh = wheel_at (crate::ui::canvas_left () + 30.0, crate::ui::canvas_top () + 12.0) (1.5, true)
+  assert_eq! \-> (wh.x, wh.y, wh.notches, wh.zoom) \-> (30.0, 12.0, 1.5, true)
+  still = wheel_at (0.0, 0.0) (-2.0, false)
+  assert_eq! \-> (still.x, still.y, still.notches, still.zoom) \-> (0.0 - crate::ui::canvas_left (), 0.0 - crate::ui::canvas_top (), 0.0 - 2.0, false)
+
+test "the pointer is over the canvas when it hovers the canvas or its box, and nothing else"
+  assert! \-> over_canvas (Some 7) (Some 7) (Some 9)
+  assert! \-> over_canvas (Some 9) (Some 7) (Some 9)
+  assert! \-> !(over_canvas (Some 3) (Some 7) (Some 9))
+  assert! \-> !(over_canvas None None None)
+  assert! \-> !(over_canvas None (Some 7) (Some 9))
+  -- The Columns view has no canvas: over its box a wheel is the page's.
+  assert! \-> !(over_canvas (Some 9) None (Some 9))
+
+test "the driven window closes when stdin ends, skips a blank line and answers any other"
+  assert_eq! \-> line_does None \-> LineDoes::Close
+  assert_eq! \-> line_does (Some "") \-> LineDoes::Nothing
+  assert_eq! \-> line_does (Some "   ") \-> LineDoes::Nothing
+  assert_eq! \-> line_does (Some "dump") \-> LineDoes::Step
+
+test "the source is the graph when its token is there, else vpilot's socket; --graph without a token is refused"
+  o = apart "sources"
+  assert_eq! \-> graph_endpoint (&o) \-> Ok None
+  assert_eq! \-> vpilot_socket (&o) \-> o.vpilot.clone ()
+  asked = Options {
+    graph = Some (nowhere ()),
+    ...o.clone ()
+  }
+  assert! \-> ((graph_endpoint (&asked)).err ().unwrap_or_default ()).starts_with "--graph: no token in "
+  tokened = Options {
+    graph_token = Some (written (&scratch "sources") "graph.token" "t-app"),
+    ...asked.clone ()
+  }
+  assert_eq! \-> graph_endpoint (&tokened) \-> Ok (Some ((nowhere (), "t-app".to_string ())))
+  demo = Options {
+    demo = true,
+    ...tokened.clone ()
+  }
+  assert_eq! \-> graph_endpoint (&demo) \-> Ok None
+  assert_eq! \-> vpilot_socket (&demo) \-> None
+
+test "the wiring is vpilot's socket, the graph, or with remotes the fleet beside this host's source"
+  o = apart "wiring"
+  sock = (o.vpilot.clone ()).unwrap_or_default ()
+  host = crate::vpilot::host_name ()
+  v = (wiring_for (&o)).expect "vpilot's wiring"
+  assert_eq! \-> (v.source.0.name (), v.initial.status.clone (), v.commands.0.name ()) \-> ("vpilot {sock}", "vpilot {sock}", "vpilot".to_string ())
+  assert! \-> v.live && v.driver.is_some () && !v.driven
+  graphed = Options {
+    graph = Some (nowhere ()),
+    graph_token = Some (written (&scratch "wiring") "graph.token" "t-app"),
+    ...o.clone ()
+  }
+  gw = (wiring_for (&graphed)).expect "the graph's wiring"
+  assert_eq! \-> (gw.source.0.name (), gw.initial.status.clone (), gw.commands.0.name ()) \-> ("graph {nowhere ()}", "graph {nowhere ()}", "vpilot".to_string ())
+  assert! \-> gw.live && gw.driver.is_some ()
+  far = Options {
+    remotes = far_away (),
+    ...o.clone ()
+  }
+  fw = (wiring_for (&far)).expect "the fleet's wiring"
+  assert_eq! \-> (fw.source.0.name (), fw.initial.status.clone (), fw.commands.0.name ()) \-> ("the fleet: {host}, far", "the fleet: {host}, far", "the fleet".to_string ())
+  assert! \-> fw.live && fw.driver.is_some ()
+  -- A source that cannot be wired is said, with remotes or without.
+  asked = Options {
+    graph = Some (nowhere ()),
+    ...o.clone ()
+  }
+  assert! \-> ((wiring_for (&asked)).err ().unwrap_or_default ()).starts_with "--graph: no token in "
+  both = Options {
+    remotes = far_away (),
+    ...asked.clone ()
+  }
+  assert! \-> ((wiring_for (&both)).err ().unwrap_or_default ()).starts_with "--graph: no token in "
+
+test "--demo wires its scene: the evening plays, the target stays still, the fleet is its three hosts merged; remotes are no part of it"
+  o = Options {
+    demo = true,
+    remotes = far_away (),
+    ...apart "demo"
+  }
+  e = (wiring_for (&o)).expect "the evening"
+  assert_eq! \-> (e.source.0.name (), e.commands.0.name ()) \-> ("scripted demo".to_string (), "scripted vpilot".to_string ())
+  assert! \-> e.live && e.driver.is_some ()
+  target = Options {
+    scene = "target".to_string (),
+    ...o.clone ()
+  }
+  t = (wiring_for (&target)).expect "the target"
+  assert! \-> t.driver.is_none () && t.initial.opened.contains ("agent:s2")
+  fleet = Options {
+    scene = "fleet".to_string (),
+    ...o.clone ()
+  }
+  f = (wiring_for (&fleet)).expect "the fleet demo"
+  assert_eq! \-> (f.source.0.name (), f.initial.status.clone (), f.commands.0.name ()) \-> ("the fleet: drakkar, muninn, mimir".to_string (), "demo: the fleet, drakkar and muninn".to_string (), "the fleet".to_string ())
+  assert! \-> f.live && f.driver.is_some ()
+  -- The figures demo stays still but for its own scripted meter; no other demo samples anything.
+  figures = Options {
+    scene = "figures".to_string (),
+    ...o.clone ()
+  }
+  m = (wiring_for (&figures)).expect "the figures demo"
+  assert! \-> m.driver.is_none () && (crate::ui::meter_of (&m.shared)).is_some_and (\x -> !x.real)
+  assert! \-> (crate::ui::meter_of (&e.shared)).is_none () && (crate::ui::meter_of (&t.shared)).is_none ()
+
+test "the remotes are the options' over the fleet file's, with its mesh directory and key; a file that cannot be read is said"
+  dir = scratch "remotes"
+  o = Options {
+    fleet = Some (written (&dir) "fleet" "# ours\nremote far 127.0.0.1:9\nremote near near\nmesh-dir /m\nkey /k\n"),
+    remotes = [("near".to_string (), "10.0.0.2:7818".to_string ())].to_vec (),
+    ...crate::cli::defaults ()
+  }
+  assert_eq! \-> (fleet_file (&o)).map (\f -> f.remotes.len ()) \-> Ok 2
+  assert_eq! \-> remotes_for (&o) \-> Ok ([MeshTo { name = "far".to_string (), at = "127.0.0.1:9".to_string (), dir = "/m".to_string (), key = "/k".to_string () }, MeshTo { name = "near".to_string (), at = "10.0.0.2:7818".to_string (), dir = "/m".to_string (), key = "/k".to_string () }].to_vec ())
+  mine = Options {
+    mesh_dir = Some ("/mine".to_string ()),
+    key = Some ("/my-key".to_string ()),
+    ...o.clone ()
+  }
+  assert! \-> (remotes_for (&mine)).is_ok_and (\rs -> rs.iter ().all (\r -> r.dir == "/mine" && r.key == "/my-key"))
+  missing = Options {
+    fleet = Some ("{dir}/none"),
+    ...o.clone ()
+  }
+  assert! \-> ((remotes_for (&missing)).err ().unwrap_or_default ()).starts_with (&"{dir}/none: ")
+  bad = Options {
+    fleet = Some (written (&dir) "bad" "frobnicate\n"),
+    ...o.clone ()
+  }
+  assert! \-> ((wiring_for (&bad)).err ().unwrap_or_default ()).starts_with (&"{dir}/bad: the fleet file, line 1")
+
+test "this host's member of the fleet is its graph, else its vpilot; another host's is named after it and acts over the mesh"
+  o = apart "members"
+  sock = (o.vpilot.clone ()).unwrap_or_default ()
+  host = crate::vpilot::host_name ()
+  v = ((local_member (&o)).ok ().flatten ()).map (\m -> member_said (&m))
+  assert_eq! \-> v \-> Some ((host.clone (), "vpilot {sock}", "vpilot".to_string (), true))
+  graphed = Options {
+    graph = Some (nowhere ()),
+    graph_token = Some (written (&scratch "members") "graph.token" "t-app"),
+    ...o.clone ()
+  }
+  g = ((local_member (&graphed)).ok ().flatten ()).map (\m -> member_said (&m))
+  assert_eq! \-> g \-> Some ((host, "graph {nowhere ()}", "vpilot".to_string (), true))
+  -- Its graph source lives here, reads the token again from its file, and sends its commands to vpilot's socket.
+  src = local_graph (&graphed) (nowhere ()) ("t-app".to_string ())
+  assert_eq! \-> (src.place.clone (), src.socket.clone (), src.token_file.clone ()) \-> ("here".to_string (), sock.clone (), graphed.graph_token.clone ())
+  assert_eq! \-> (local_graph_commands (&src)).vpilot.socket \-> sock
+  asked = Options {
+    graph = Some (nowhere ()),
+    ...o.clone ()
+  }
+  assert! \-> ((local_member (&asked)).err ().unwrap_or_default ()).starts_with "--graph: no token in "
+  far = mesh_member (MeshTo { name = "far".to_string (), at = "127.0.0.1:9".to_string (), dir = "/m".to_string (), key = "/k".to_string () })
+  assert_eq! \-> member_said (&far) \-> ("far".to_string (), "mesh far 127.0.0.1:9".to_string (), "far over the mesh".to_string (), true)
+
+-- A member: its name, its source's and its commands', and whether it is driven.
+@cfg test
+member_said : &Member -> (String, String, String, bool)
+member_said m = (m.name.clone (), m.source.0.name (), m.commands.0.name (), m.driver.is_some ())
+
+test "vpilot as it is now, for a screenshot: one poll, the selection, nothing live; a graph that cannot be reached is said"
+  o = Options {
+    select = Some ("perm:v1-2".to_string ()),
+    ...apart "now"
+  }
+  sock = (o.vpilot.clone ()).unwrap_or_default ()
+  w = vpilot_snapshot (&o) (sock.clone ()) 800.0 600.0
+  assert_eq! \-> (w.initial.status.clone (), w.source.0.name (), w.commands.0.name ()) \-> ("vpilot {sock}, as of now", "vpilot {sock}", "vpilot".to_string ())
+  assert! \-> !w.live && w.driver.is_none ()
+  assert_eq! \-> w.initial.selected \-> o.select
+  -- Nobody listens: the poll shows this host, and that vpilot is unreachable.
+  hosts = ((crate::state::shown (&w.initial)).nodes.values ().filter (\n -> n.kind == crate::model::Kind::Host)).count ()
+  assert_eq! \-> hosts \-> 1
+  plain = Options {
+    select = None,
+    ...o.clone ()
+  }
+  assert_eq! \-> (vpilot_snapshot (&plain) sock 800.0 600.0).initial.selected \-> None
+  unreached = (graph_snapshot (&o) (nowhere ()) ("t-app".to_string ()) 800.0 600.0).err ().unwrap_or_default ()
+  assert! \-> unreached.starts_with (&"{nowhere ()}: ")
+
+test "the graph as it is now, for a screenshot: read once from the service with the token in its file, the selection, nothing live"
+  file = std::env::temp_dir ().join "vatlas-app-graph-shot.token"
+  (std::fs::write (&file) "t-atlas").expect "token"
+  endpoint = crate::graph::served ()
+  o = Options {
+    graph_token = Some (file.to_string_lossy ().to_string ()),
+    ...apart "graphshot"
+  }
+  -- The token given is stale: the file's is the one that reads.
+  w = (graph_snapshot (&o) (endpoint.clone ()) ("stale".to_string ()) 800.0 600.0).expect "a snapshot"
+  assert_eq! \-> (w.initial.status.clone (), w.source.0.name (), w.commands.0.name ()) \-> ("graph {endpoint}, as of now", "graph {endpoint}", "vpilot".to_string ())
+  assert! \-> !w.live && w.driver.is_none () && !w.driven
+  assert_eq! \-> w.initial.selected \-> None
+  -- The facts received: the service's host, its session waiting on a request.
+  g = crate::state::shown (&w.initial)
+  assert_eq! \-> g.nodes.len () \-> 4
+  assert! \-> g.nodes.values ().any (\n -> n.kind == crate::model::Kind::Host && n.label == "drakkar")
+  assert! \-> g.nodes.values ().any (\n -> n.kind == crate::model::Kind::Agent && crate::model::state_of n == "waiting")
+  request = ((g.nodes.values ().find (\n -> n.kind == crate::model::Kind::PermissionRequest)).map (\n -> n.id.clone ())).unwrap_or_default ()
+  assert! \-> !request.is_empty ()
+  picked = Options {
+    select = Some (request.clone ()),
+    ...o.clone ()
+  }
+  w2 = (graph_snapshot (&picked) endpoint ("stale".to_string ()) 800.0 600.0).expect "a snapshot"
+  assert_eq! \-> w2.initial.selected \-> Some request
+  _ = std::fs::remove_file (&file)
+
+test "a graph as one batch of facts: every node, then every edge, numbered from 1, at one time"
+  g = crate::model::as_of (&crate::demo::history ()) i64::MAX
+  ds = facts_of (&g) 77
+  assert_eq! \-> ds.len () \-> g.nodes.len () + g.edges.len ()
+  assert! \-> ds.iter ().enumerate ().all (\p -> p.1.cursor == (p.0 as u64) + 1 && p.1.at == 77)
+  back = crate::model::apply_all (crate::model::empty ()) (&ds)
+  assert_eq! \-> back.nodes \-> g.nodes
+  assert_eq! \-> back.edges \-> g.edges
+  assert! \-> (facts_of (&crate::model::empty ()) 1).is_empty ()
+
+test "--lens NAME opens the lens of that name; a name nobody has is said in the status line"
+  named = Options {
+    lens_name = Some ("waiting".to_string ()),
+    ...crate::cli::defaults ()
+  }
+  assert_eq! \-> (begun (&named) 0 60000 860.0 700.0).lens \-> crate::lens::Lens::WaitingOnMe
+  assert_eq! \-> (lensed (&named) (evening ())).lens \-> crate::lens::Lens::WaitingOnMe
+  nobody = Options {
+    lens_name = Some ("a lens nobody saved 7f3a".to_string ()),
+    lens = crate::lens::Lens::Fleet,
+    ...crate::cli::defaults ()
+  }
+  b = begun (&nobody) 0 60000 860.0 700.0
+  assert_eq! \-> (b.lens, b.status.clone ()) \-> (crate::lens::Lens::Fleet, "no lens a lens nobody saved 7f3a".to_string ())
+  assert_eq! \-> (lensed (&nobody) (evening ())).lens \-> (evening ()).lens
+  plain = Options {
+    lens = crate::lens::Lens::RunningNow,
+    ...crate::cli::defaults ()
+  }
+  assert_eq! \-> (begun (&plain) 0 60000 860.0 700.0).lens \-> crate::lens::Lens::RunningNow
+  -- A saved lens by its name: the target's first.
+  t = (crate::shot::scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0).initial
+  first = Options {
+    lens_name = (t.saved.first ()).map (\s -> s.name.clone ()),
+    ...crate::cli::defaults ()
+  }
+  assert! \-> first.lens_name.is_some ()
+  assert_eq! \-> (lensed (&first) t).lens \-> crate::lens::Lens::Custom 0
+
+test "--open, --mark and --zoom take a node id or vpilot's session id; the zoom is clamped, on the opened or selected node"
+  e = evening ()
+  assert_eq! \-> resolved (&e) (&"v1-3".to_string ()) \-> "agent:s2"
+  assert_eq! \-> resolved (&e) (&"agent:s1".to_string ()) \-> "agent:s1"
+  assert_eq! \-> resolved (&e) (&"nobody".to_string ()) \-> "nobody"
+  o = Options {
+    demo = true,
+    open = ["v1-3".to_string ()].to_vec (),
+    mark = ["v1-2".to_string (), "agent:s2".to_string ()].to_vec (),
+    search = Some ("push".to_string ()),
+    zoom = Some 9.0,
+    ...crate::cli::defaults ()
+  }
+  got = framed (&o) (e.clone ())
+  assert! \-> got.opened.contains ("agent:s2") && !got.follow
+  marked = (got.chat.marked.iter ().cloned ()).collect () : Vec String
+  assert_eq! \-> marked \-> ["agent:s1".to_string (), "agent:s2".to_string ()].to_vec ()
+  assert_eq! \-> got.palette \-> Some ("push".to_string ())
+  assert_eq! \-> got.camera.zoom \-> 4.0
+  said = shot_said (&got)
+  -- Opening a session selects it.
+  assert! \-> ["  open: agent:s2", "  marked: agent:s1, agent:s2", "  search: push", "  drawer: -", "  zoom: 4.00", "  selected: agent:s2"].iter ().all (\l -> said.contains (*l))
+  -- With nothing opened or selected the camera only zooms; a selected node is what it centres on.
+  bare = Options {
+    open = Vec::new (),
+    zoom = Some 0.001,
+    ...o.clone ()
+  }
+  wide = camera_for (&bare) (e.clone ())
+  assert_eq! \-> (wide.camera.zoom, wide.camera.x, wide.camera.y) \-> (0.05, e.camera.x, e.camera.y)
+  picked = camera_for (&bare) (select (e.clone ()) ("agent:s2".to_string ()))
+  assert_eq! \-> picked.camera.zoom \-> 0.05
+  assert! \-> picked.camera != wide.camera
+  -- Without --zoom the camera stays.
+  kept = Options {
+    zoom = None,
+    ...bare.clone ()
+  }
+  assert_eq! \-> (camera_for (&kept) (e.clone ())).camera \-> e.camera
+
+test "a screenshot says each host with its state, and why when it is not online"
+  fleet = received (atlas (crate::demo::t0 ()) (crate::demo::now ()) 860.0 700.0) (crate::fleet::demo_fleet_log ())
+  said = shot_said (&fleet)
+  assert! \-> said.contains "host:muninn online" && said.contains "atlas:host/mimir offline (Not reachable: timed out."
+  h = crate::model::node "host:x" crate::model::Kind::Host 1
+  assert_eq! \-> host_said (&h) \-> "host:x"
+  up = crate::commands::with_prop (&crate::commands::with_prop (&h) "state" "online") "why" "it answered"
+  assert_eq! \-> host_said (&up) \-> "host:x online"
+  trying = crate::commands::with_prop (&h) "state" "reconnecting"
+  assert_eq! \-> host_said (&trying) \-> "host:x reconnecting"
+  down = crate::commands::with_prop (&trying) "why" "no route"
+  assert_eq! \-> host_said (&down) \-> "host:x reconnecting (no route)"
+  assert_eq! \-> listed (Vec::new ()) \-> "-"
+  -- The drawer that is open, and the program's own name.
+  history = board_of (&target_options "target" (Some ("history".to_string ())))
+  assert! \-> (shot_said (&history)).contains "  drawer: history"
+  assert_eq! \-> app_name () \-> "vatlas"
+
+test "the long texts the open chats name are fetched before a screenshot; one that cannot be is left out"
+  h = "ab12".to_string ()
+  c = (evening ()).chat.clone ()
+  got = blob_into (c.clone ()) (id_effect::succeed ("long".to_string ())) (&h)
+  assert_eq! \-> (got.blobs.get (&h)).cloned () \-> Some ("long".to_string ())
+  lost = blob_into c (id_effect::fail (crate::common::SourceError::Unreachable ("gone".to_string ()))) (&h)
+  assert! \-> lost.blobs.is_empty ()
+  -- An open session whose turn names a text.
+  mut turn = crate::model::node "turn:s2/9" (crate::model::Kind::Other ("Turn".to_string ())) 5
+  turn.props := [("prompt".to_string (), "go on".to_string ()), ("text_ref".to_string (), "abcd".to_string ())].to_vec ()
+  more = [crate::model::delta 900001 (crate::demo::now ()) (crate::model::Change::NodeUp turn), crate::model::delta 900002 (crate::demo::now ()) (crate::model::Change::EdgeUp (crate::model::edge "turn:s2/9:p" "turn:s2/9" "agent:s2" "part_of" 5))].to_vec ()
+  a = crate::state::toggled_open (received (evening ()) more) ("agent:s2".to_string ())
+  assert_eq! \-> crate::state::blobs_wanted (&a) \-> ["abcd".to_string ()].to_vec ()
+  fetched = fetched_now (&shut_wiring None) (a.clone ())
+  assert_eq! \-> (fetched.chat.blobs.get ("abcd")).cloned () \-> Some ("the long text abcd".to_string ())
+  -- The demo keeps no long texts: the chat stays without it.
+  none = fetched_now (&crate::shot::scene_wiring "evening" crate::lens::Lens::Everything None 860.0 700.0) a
+  assert! \-> none.chat.blobs.is_empty ()
+
+test "--act waits for the node, then acts as the window would: sent, refused, or said when the source ends or fails"
+  w = crate::shot::scene_wiring "evening" crate::lens::Lens::Everything None 860.0 700.0
+  assert_eq! \-> act_now (w.clone ()) ("perm:s2/2".to_string ()) crate::actions::Action::Allow (String::new ()) \-> (true, "Allow once on Bash · git push: sent to scripted vpilot".to_string ())
+  -- By vpilot's session id.
+  assert_eq! \-> act_now (w.clone ()) ("v1-2".to_string ()) crate::actions::Action::Stop (String::new ()) \-> (true, "Stop on s1 · transcript facts: sent to scripted vpilot".to_string ())
+  assert_eq! \-> act_now w ("slot:drakkar/agent-2".to_string ()) crate::actions::Action::Start (String::new ()) \-> (false, "Start session on agent-2 refused: slot:drakkar/agent-2: not an idle slot".to_string ())
+  -- With the source driven beside it (the evening's live script).
+  o = Options {
+    demo = true,
+    ...apart "act-now"
+  }
+  live = (wiring_for (&o)).expect "the evening"
+  assert_eq! \-> act_now live ("agent:s2".to_string ()) crate::actions::Action::SendPrompt ("go on".to_string ()) \-> (true, "Send prompt on s2 · vgateway: sent to scripted vpilot".to_string ())
+  assert_eq! \-> act_now (shut_wiring None) ("agent:s2".to_string ()) crate::actions::Action::Stop (String::new ()) \-> (false, "the source closed".to_string ())
+  assert_eq! \-> act_now (shut_wiring (Some "no route")) ("agent:s2".to_string ()) crate::actions::Action::Stop (String::new ()) \-> (false, "graph source unreachable: no route".to_string ())
+
+test "the exit code: 0 done, 1 an act refused or a screenshot that failed, 2 what could not start"
+  dir = scratch "codes"
+  o = Options {
+    demo = true,
+    act = Some ("allow".to_string ()),
+    on = Some ("perm:s2/2".to_string ()),
+    ...apart "codes"
+  }
+  done = code std::process::ExitCode::SUCCESS
+  failed = code std::process::ExitCode::FAILURE
+  usage_error = code (std::process::ExitCode::from 2)
+  assert_eq! \-> code (act_code (&o)) \-> done
+  refused = Options {
+    act = Some ("start".to_string ()),
+    on = Some ("slot:drakkar/agent-2".to_string ()),
+    ...o.clone ()
+  }
+  assert_eq! \-> code (act_code (&refused)) \-> failed
+  assert_eq! \-> code (ran (refused.clone ())) \-> failed
+  nowhere_to = Options {
+    on = None,
+    ...o.clone ()
+  }
+  assert_eq! \-> code (act_code (&nowhere_to)) \-> usage_error
+  no_act = Options {
+    act = Some ("explode".to_string ()),
+    ...o.clone ()
+  }
+  assert_eq! \-> code (act_code (&no_act)) \-> usage_error
+  -- A source that cannot be wired: an act, the driver and the window all end with 2, before anything opens.
+  unwired = Options {
+    demo = false,
+    graph = Some (nowhere ()),
+    ...o.clone ()
+  }
+  assert_eq! \-> code (act_code (&unwired)) \-> usage_error
+  driver = Options {
+    act = None,
+    test_driver = true,
+    ...unwired.clone ()
+  }
+  assert_eq! \-> code (ran driver) \-> usage_error
+  windowed = Options {
+    act = None,
+    ...unwired.clone ()
+  }
+  assert_eq! \-> code (ran windowed) \-> usage_error
+  assert_eq! \-> code (window_code crate::cpu::Renderer::Cpu (Err ("no source".to_string ()))) \-> usage_error
+  assert_eq! \-> code (shot_code (Err ("no file".to_string ()))) \-> failed
+  assert_eq! \-> code (shot_code (Ok (()))) \-> done
+  -- A screenshot that cannot be written.
+  lost = Options {
+    act = None,
+    screenshot = Some ("{dir}/none/shot.png"),
+    width = 640,
+    height = 420,
+    ...o.clone ()
+  }
+  assert_eq! \-> code (ran lost) \-> failed
+
+test "a screenshot of the demo is a PNG of the size asked; one that cannot be written says its file"
+  dir = scratch "shot"
+  o = Options {
+    demo = true,
+    width = 640,
+    height = 420,
+    open = ["v1-3".to_string ()].to_vec (),
+    zoom = Some 0.5,
+    ...apart "shot"
+  }
+  path = "{dir}/demo.png"
+  assert_eq! \-> screenshot (&o) (path.clone ()) \-> Ok (())
+  assert_eq! \-> png_size (&path) \-> Some ((640, 420))
+  again = Options {
+    screenshot = Some ("{dir}/ran.png"),
+    ...o.clone ()
+  }
+  assert_eq! \-> code (ran again) \-> code std::process::ExitCode::SUCCESS
+  assert_eq! \-> png_size (&"{dir}/ran.png") \-> Some ((640, 420))
+  assert! \-> ((screenshot (&o) ("{dir}/none/shot.png")).err ().unwrap_or_default ()).starts_with (&"{dir}/none/shot.png: ")
+
+test "a screenshot takes the window's source: vpilot as it is now, or the graph, said when it cannot be reached"
+  dir = scratch "shot-live"
+  o = Options {
+    width = 640,
+    height = 420,
+    ...apart "shot-live"
+  }
+  path = "{dir}/vpilot.png"
+  assert_eq! \-> screenshot (&o) (path.clone ()) \-> Ok (())
+  assert_eq! \-> png_size (&path) \-> Some ((640, 420))
+  graphed = Options {
+    graph = Some (nowhere ()),
+    graph_token = Some (written (&dir) "graph.token" "t-app"),
+    ...o.clone ()
+  }
+  assert! \-> ((screenshot (&graphed) ("{dir}/graph.png")).err ().unwrap_or_default ()).starts_with (&"{nowhere ()}: ")
+  assert_eq! \-> png_size (&"{dir}/graph.png") \-> None
+  unwired = Options {
+    fleet = Some ("{dir}/no-fleet-file"),
+    ...graphed.clone ()
+  }
+  assert! \-> ((screenshot (&unwired) ("{dir}/graph.png")).err ().unwrap_or_default ()).starts_with (&"{dir}/no-fleet-file: ")
+
+test "the fleet as it is now, for a screenshot: every member driven a few seconds, a host never reached shown offline"
+  o = Options {
+    select = Some (crate::graph::standin_id "far"),
+    remotes = far_away (),
+    ...apart "fleet-now"
+  }
+  host = crate::vpilot::host_name ()
+  here = (local_member (&o)).ok ().flatten ()
+  remotes = (remotes_for (&o)).unwrap_or_default ()
+  members = ((here.into_iter ()).chain (remotes.into_iter ().map (\m -> mesh_member m))).collect () : Vec Member
+  w = fleet_snapshot (&o) members 800.0 600.0
+  assert_eq! \-> (w.initial.status.clone (), w.commands.0.name ()) \-> ("the fleet: {host}, far, as of now", "the fleet".to_string ())
+  assert! \-> !w.live && w.driver.is_none ()
+  assert_eq! \-> w.initial.selected \-> o.select
+  sid = crate::graph::standin_id "far"
+  far = ((crate::state::shown (&w.initial)).nodes.get (sid.as_str ())).cloned ()
+  assert! \-> far.is_some_and (\n -> crate::layout::offline (&n))
+  -- This host's vpilot, which nobody listens on, is in the picture too.
+  hosts = ((crate::state::shown (&w.initial)).nodes.values ().filter (\n -> n.kind == crate::model::Kind::Host)).count ()
+  assert_eq! \-> hosts \-> 2
+
+test "a screenshot with remotes is the fleet's, written after its members were driven"
+  dir = scratch "shot-fleet"
+  o = Options {
+    width = 640,
+    height = 420,
+    remotes = far_away (),
+    ...apart "shot-fleet"
+  }
+  path = "{dir}/fleet.png"
+  assert_eq! \-> screenshot (&o) (path.clone ()) \-> Ok (())
+  assert_eq! \-> png_size (&path) \-> Some ((640, 420))
+
+-- Run the test "a child process of these tests" of this binary as a process
+-- of its own, told what to do, with an environment ("" unsets a name), more
+-- arguments and stdin of its own: what it wrote (stdout, then stderr).
+@cfg test
+child : &str -> &[(&str, &str)] -> &[&str] -> &str -> String
+child what env more input = rust
+  use std::io::Write as _;
+  use std::process::Stdio;
+  let exe = std::env::current_exe().expect("this test binary");
+  let mut cmd = std::process::Command::new(exe);
+  cmd.args(["--exact", "app::__vlt_tests::a_child_process_of_these_tests", "--nocapture"]).args(more);
+  cmd.env("VATLAS_APP_CHILD", what);
+  env.iter().for_each(|(k, v)| {
+      if v.is_empty() {
+          cmd.env_remove(k);
+      } else {
+          cmd.env(k, v);
+      }
+  });
+  cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+  let mut running = cmd.spawn().expect("the child");
+  if let Some(mut stdin) = running.stdin.take() {
+      let _ = stdin.write_all(input.as_bytes());
+  }
+  let out = running.wait_with_output().expect("the child's output");
+  format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+
+-- What the child does (nothing when this is no child).
+@cfg test
+child_did : &str -> String
+child_did what =
+  | what == "main"   = code (main_code ())
+  | what == "driver" = code (ran (driver_options ()))
+  | what == "config" = configured ()
+  | _                = String::new ()
+
+@cfg test
+driver_options : Options
+driver_options = Options {
+  test_driver = true,
+  demo = true,
+  width = 640,
+  height = 420,
+  ...apart "child-driver"
+}
+-- What the program makes of its environment's configuration.
+@cfg test
+configured : String
+configured =
+  o = crate::cli::defaults ()
+  file = (fleet_file (&o)).unwrap_or_default ()
+  remotes = file.remotes.clone ()
+  key = file.key.clone ()
+  lenses = lenses_file ()
+  saved = (saved_lenses ()).len ()
+  here = ((local_member (&o)).ok ().flatten ()).map (\m -> m.name.clone ())
+  named = Options {
+    lens_name = Some ("Waiting here".to_string ()),
+    ...crate::cli::defaults ()
+  }
+  lens = (begun (&named) 0 60000 860.0 700.0).lens
+  wired = (wiring_for (&o)).map (\w -> w.source.0.name ())
+  socket = vpilot_socket (&o)
+  "fleet: {remotes | ?} key {key | ?}\nlenses: {lenses | ?} {saved}\nhere: {here | ?}\nlens: {lens | ?}\nwiring: {wired | ?}\nsocket: {socket | ?}"
+
+test "a child process of these tests"
+  what = (std::env::var "VATLAS_APP_CHILD").unwrap_or_default ()
+  did = child_did (&what)
+  println! \-> "child: {did}"
+  assert! \-> what.is_empty () == did.is_empty ()
+
+test "started with --help the program prints its usage and exits 0; an argument it does not know is refused with 2"
+  done = code std::process::ExitCode::SUCCESS
+  refused = code (std::process::ExitCode::from 2)
+  help = child "main" (&[]) (&["--", "--help"]) ""
+  assert! \-> help.contains "usage:" && help.contains (&"child: {done}")
+  bad = child "main" (&[]) (&[]) ""
+  assert! \-> bad.contains "vatlas: --exact: unknown option" && bad.contains "usage:" && bad.contains (&"child: {refused}")
+
+test "--test-driver answers each line of stdin with a line, and ends with stdin"
+  out = child "driver" (&[]) (&[]) "{{\"dump\":{{}}}}\n\n{{\"frobnicate\":{{}}}}\n"
+  assert! \-> out.contains "canvas" && out.contains "error"
+  done = code std::process::ExitCode::SUCCESS
+  assert! \-> out.contains (&"child: {done}")
+
+test "the configuration is read under XDG_CONFIG_HOME, else ~/.config: the fleet file's remotes and the saved lenses"
+  dir = scratch "config"
+  _ = std::fs::create_dir_all ("{dir}/vatlas")
+  _ = written (&dir) "vatlas/fleet" "remote far 127.0.0.1:9\nkey /k\n"
+  _ = written (&dir) "vatlas/lenses" "Waiting here = show(S) :- prop(S, state, waiting).\n"
+  out = child "config" (&[("XDG_CONFIG_HOME", dir.as_str ()), ("XDG_RUNTIME_DIR", dir.as_str ()), ("HOME", dir.as_str ())]) (&[]) ""
+  assert! \-> out.contains "fleet: [(\"far\", \"127.0.0.1:9\")] key Some(\"/k\")"
+  assert! \-> out.contains (&"lenses: Some(\"{dir}/vatlas/lenses\") 1")
+  -- No graph token and no socket in this runtime directory: this host has no source, the fleet is the remote alone.
+  assert! \-> out.contains "here: None" && out.contains "socket: None"
+  assert! \-> out.contains "lens: Custom(0)"
+  assert! \-> out.contains "wiring: Ok(\"the fleet: far\")"
+  -- With no XDG_CONFIG_HOME and nothing under ~/.config: no remotes, no lenses, the demo.
+  home = scratch "config-home"
+  bare = child "config" (&[("XDG_CONFIG_HOME", ""), ("XDG_RUNTIME_DIR", home.as_str ()), ("HOME", home.as_str ())]) (&[]) ""
+  assert! \-> bare.contains "fleet: [] key None"
+  assert! \-> bare.contains (&"lenses: Some(\"{home}/.config/vatlas/lenses\") 0")
+  assert! \-> bare.contains "lens: Everything" && bare.contains "wiring: Ok(\"scripted demo\")"

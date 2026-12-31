@@ -1,0 +1,13 @@
+-- A selected thing that is not a session gets a popover with its
+-- properties and actions (src/ui.vlt, popover), a request its three answers
+-- (src/actions.vlt, actions_for; the model's popover.act =allow, =always,
+-- =deny). But the popover is placed under the selected thing's body
+-- (src/nav.vlt, popover_at), and a request never has one: it is content of
+-- its session's card (src/layout.vlt, content_kinds), drawn in the thread.
+-- So a request selected (the jump palette, `--open`) shows its breadcrumb
+-- and no popover; only a slot's Start is reachable there.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0401-request-popover" "A selected request's popover offers its answers" "A request has no body in the layout, so selecting one never shows the popover its Allow once, Always allow and Deny live in: those three buttons cannot be reached.") (&["permissions/popover/allow", "permissions/popover/always", "permissions/popover/deny"])

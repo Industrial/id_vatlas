@@ -18,6 +18,7 @@
 
 import std::collections::{BTreeMap, BTreeSet}
 import std::sync::{Arc, Mutex}
+@cfg test
 import std::time::Duration
 
 import id_effect::{Effect, Exit, HNil, Never, Schedule, Stream, fail, from_async, succeed}
@@ -240,7 +241,38 @@ view_of set at =
     props = Vec::new (),
     since = at,
   }))).collect () : BTreeMap String Edge
-  (nodes, edges)
+  derived = (by.iter ().filter_map (\p -> derived_repo (&by) (&nodes) p.0 p.1 at)).collect () : Vec (String, Edge)
+  (nodes, ((edges.into_iter ()).chain derived).collect ())
+
+-- A session's link to its repository when no branch makes it. vpilot links
+-- a session to its repository through its branch (`on_branch`, the branch
+-- `part_of` the repository); a session on no branch yet (one started in the
+-- repository's own directory) has no edge to it at all, and its repository
+-- would look like one no session touches. So such a session `works_in` the
+-- shown repository its directory is, or is under (the nearest one).
+derived_repo : &BTreeMap String (Vec Stmt) -> &BTreeMap String Node -> &String -> &Vec Stmt -> i64 -> Option (String, Edge)
+derived_repo by nodes id stmts at =
+  dir = (lit stmts "dir").unwrap_or_default ()
+  session = nodes.contains_key (id.as_str ()) && kind_in stmts == Some ("Session".to_string ()) && (out stmts "on_branch").is_none ()
+  repos = ((by.iter ().filter (\p -> session && nodes.contains_key (p.0.as_str ()) && kind_in p.1 == Some ("Repository".to_string ()))).filter_map (\p -> (lit p.1 "path").map (\path -> (path, p.0.clone ())))).filter (\p -> under (&dir) (&p.0))
+  nearest = repos.max_by_key (\p -> p.0.len ())
+  nearest.map (\p -> repo_edge id (&p.1) at)
+
+-- Whether `dir` is the directory `path`, or one under it.
+under : &str -> &str -> bool
+under dir path = !path.is_empty () && (dir == path || (dir.strip_prefix path).is_some_and (\rest -> rest.starts_with '/'))
+
+repo_edge : &str -> &str -> i64 -> (String, Edge)
+repo_edge session repo at =
+  id = "{session}|works_in|{repo}"
+  (id.clone (), Edge {
+    id,
+    from = session.to_string (),
+    to = repo.to_string (),
+    pred = "works_in".to_string (),
+    props = Vec::new (),
+    since = at,
+  })
 
 visible_node : &BTreeSet (String, String) -> &BTreeMap String (Vec Stmt) -> &String -> &Vec Stmt -> i64 -> Option (String, Node)
 visible_node tg by id stmts at =
@@ -340,7 +372,7 @@ stmt_of row = rust
           Value::Str(s) => s.clone(),
           Value::Bool(b) => b.to_string(),
           Value::Int(i) => i.to_string(),
-          Value::Float(f) => format!("{f:?}"),
+          Value::Float(f) => f.0.to_string(),
           Value::Time(t) => t.0.to_string(),
       }, false),
       Datum::Pred(p) => (p.as_str().to_string(), false),
@@ -710,9 +742,18 @@ followed s = rust
 
 -- Follow for as long as the window is open: reconnect two seconds after any
 -- failure, resuming from the last cursor. Every failure is the link's too.
-pub following : GraphSource -> Effect () Never HNil
-following s = rust
-  Effect::retry(move || went_wrong(s.clone(), followed(s.clone())), Schedule::spaced(Duration::from_secs(2)))
+-- The two seconds are the wiring's clock's (src/clock.vlt): a failed attempt
+-- fails once the clock has moved on, and is then tried again at once, so
+-- under the test driver the next dial comes when `advance` reaches it.
+pub following : GraphSource -> ClockTool -> Effect () Never HNil
+following s clock = rust
+  let attempt = move || {
+      let c = clock.clone();
+      went_wrong(s.clone(), followed(s.clone())).catch(move |why: String| {
+          c.0.sleep(2000).map_err(|n: Never| match n {}).flat_map(move |()| fail::<(), String, HNil>(why))
+      })
+  };
+  Effect::retry(attempt, Schedule::forever())
       .catch(|_| succeed::<(), Never, HNil>(()))
 
 -- The link is up (the graph is read, the watch about to start).
@@ -794,7 +835,7 @@ instance AtlasSource GraphSource
 
 instance Driver GraphSource
   drive : &Self -> ClockTool -> Effect () Never HNil
-  drive it _clock = following $ it.clone ()
+  drive it clock = following (it.clone ()) clock
 
 -- Commands for graph nodes go to vpilot (its socket): a graph Session's
 -- vpilot id is its `id` (or `session`) property; a permission request's is
@@ -850,6 +891,8 @@ instance crate::commands::AtlasCommands GraphCommands
   interrupt it session = through (target_or (&it.source) (&session)) (move \t -> it.vpilot.interrupt t)
   start : &Self -> String -> Effect () crate::common::CommandError HNil
   start it slot = through (target_or (&it.source) (&slot)) (move \t -> it.vpilot.start t)
+  launch : &Self -> String -> String -> String -> Effect () crate::common::CommandError HNil
+  launch it slot branch dir = through (target_or (&it.source) (&slot)) (move \t -> it.vpilot.launch t (branch.clone ()) (dir.clone ()))
   fork : &Self -> String -> Option String -> Effect () crate::common::CommandError HNil
   fork it session turn = through2 (target_or (&it.source) (&session)) (uuid_or (&it.source) turn) (move \t u -> it.vpilot.fork t u)
   retry : &Self -> String -> String -> Effect () crate::common::CommandError HNil
@@ -964,6 +1007,30 @@ worktree_dir s =
   | s.s == "s1" && s.p == "dir" = st "s1" "dir" "/state/worktrees/v1-3" false
   | _                           = s
 
+test "a session on no branch is linked to the repository its directory is, or is under: the nearest one"
+  -- On its branch, the branch says which repository: no edge is made up.
+  g = graph_of_rows (&fleet ()) 5
+  assert! \-> !g.edges.values ().any (\e -> e.pred == "works_in")
+  -- Without one, the session works in the repository its directory is.
+  loose = ((fleet ().into_iter ()).filter (\s -> !(s.s == "s1" && s.p == "on_branch"))).collect () : Vec Stmt
+  l = graph_of_rows (&loose) 5
+  assert_eq! \-> (l.edges.get "s1|works_in|r1").map (\e -> (e.from.clone (), e.to.clone (), e.pred.clone ())) \-> Some (("s1".to_string (), "r1".to_string (), "works_in".to_string ()))
+  -- A directory under two repositories is the inner one's; a directory
+  -- that only starts with a repository's path is not under it.
+  inner = [st "r2" "sys:kind" "Repository" false, st "r2" "path" "/home/tom/src/thing/vendor/lib" false].to_vec ()
+  deep = (((loose.iter ().cloned ()).map (\s -> dir_as s "/home/tom/src/thing/vendor/lib/src")).chain inner).collect () : Vec Stmt
+  d = graph_of_rows (&deep) 5
+  assert! \-> d.edges.contains_key "s1|works_in|r2" && !d.edges.contains_key "s1|works_in|r1"
+  beside = ((loose.iter ().cloned ()).map (\s -> dir_as s "/home/tom/src/thing-else")).collect () : Vec Stmt
+  assert! \-> !(graph_of_rows (&beside) 5).edges.values ().any (\e -> e.pred == "works_in")
+  assert! \-> under "/a/b" "/a/b" && under "/a/b/c" "/a/b" && !under "/a/bc" "/a/b" && !under "/a/b" ""
+
+@cfg test
+dir_as : Stmt -> &str -> Stmt
+dir_as s dir =
+  | s.s == "s1" && s.p == "dir" = st "s1" "dir" dir false
+  | _                           = s
+
 test "answers leave the live view, ended turns stay in the chat; untouched nodes stay quiet"
   r1 = rows_applied (&BTreeSet::new ()) (&fleet ()) (&[]) 5
   -- The request is answered: waits_for is retracted, `allowed` asserted.
@@ -1035,13 +1102,15 @@ test "vpilot 0.5's transcript: a live session's messages and results show, an en
   -- Its session's card draws the list's bar, as a demo session's does.
   assert_eq! \-> crate::model::node_prop (&g.nodes["s1"]) "todo" \-> Some ("3/5".to_string ())
   -- In the layout: the message, the queued prompt and the todo are the
-  -- session's content; the file it edited is a chip beside it.
+  -- session's content; the file it edited is in its host's chain, an
+  -- arrow of the session's ending at it.
   v = crate::lens::view_of (&g) crate::lens::Lens::Everything (&BTreeSet::new ())
   l = crate::layout::laid_out (&g) (&v) (&BTreeSet::new ())
   assert_eq! \-> l.owner.get ("m1") \-> Some (&"s1".to_string ())
   assert_eq! \-> l.owner.get ("q1") \-> Some (&"s1".to_string ())
   assert_eq! \-> l.owner.get ("o1") \-> Some (&"s1".to_string ())
-  assert_eq! \-> l.bodies["f1"].parent \-> Some ("group:h1".to_string ())
+  assert! \-> l.bodies.contains_key ("f1")
+  assert! \-> l.chain.iter ().any (\k -> k.to == "f1" && k.users.contains ("s1"))
 
 test "commands find vpilot's session through the graph"
   g = graph_of_rows (&fleet ()) 5
@@ -1071,7 +1140,7 @@ test "the token is read again from its file"
 -- caller (vpilot.drakkar writes `vpilot.drakkar/sessions`, atlas.drakkar
 -- reads it), vpilot's schema. Returns its URL.
 @cfg test
-served : String
+pub served : String
 served = rust
   use axum::extract::{Request, State};
   use axum::middleware::{Next, from_fn_with_state};
@@ -1177,7 +1246,7 @@ followed_until : GraphSource -> ()
 followed_until s = rust
   let driver = s.clone();
   tokio_runtime().handle().spawn(async move {
-      let _ = TokioRuntime::from_handle(tokio::runtime::Handle::current()).run(following(driver)).await;
+      let _ = TokioRuntime::from_handle(tokio::runtime::Handle::current()).run(following(driver, crate::clock::real_clock())).await;
   });
   for _ in 0..100 {
       if !log_of(&s.store).is_empty() {
@@ -1289,3 +1358,360 @@ test "on the graph source one pending permission needs you once, and its session
   assert_eq! \-> crate::model::node_prop (&g.nodes["p1"]) "session" \-> None
   assert_eq! \-> crate::lens::session_of (&g) (&g.nodes["p1"]) \-> Some ("s1".to_string ())
   assert_eq! \-> crate::lens::waiting_count (&g) \-> 1
+
+@cfg test
+import crate::commands::{Answer, AtlasCommands}
+@cfg test
+import crate::common::CommandError
+
+-- What a test waits for: a source that holds `sessions` sessions with its
+-- link online (`until_sessions`), a source that dropped its cursor
+-- (`until_dropped`: no `sessions`), a test clock somebody sleeps on
+-- (`until_sleeping`).
+@cfg test
+pub data Until
+  pub source   (Option GraphSource)
+  pub sessions (Option usize)
+  pub clock    (Option crate::clock::TestClock)
+
+@cfg test
+pub until_sessions : &GraphSource -> usize -> Until
+until_sessions s n = Until {
+  source = Some (s.clone ()),
+  sessions = Some n,
+  clock = None,
+}
+
+@cfg test
+pub until_dropped : &GraphSource -> Until
+until_dropped s = Until {
+  source = Some (s.clone ()),
+  sessions = None,
+  clock = None,
+}
+
+@cfg test
+until_sleeping : &crate::clock::TestClock -> Until
+until_sleeping c = Until {
+  source = None,
+  sessions = None,
+  clock = Some (c.clone ()),
+}
+
+@cfg test
+met : &Until -> bool
+met until = rust
+  match (&until.source, until.sessions, &until.clock) {
+      (Some(s), Some(n), _) => agents(&graph_now(s)) == n && link_of(s).state == "online",
+      (Some(s), None, _) => cursor_of(s).is_none(),
+      (None, _, Some(c)) => crate::clock::sleeping(c) > 0,
+      (None, _, None) => true,
+  }
+
+-- Whether `until` comes true within `secs` seconds, looked at every 50 ms
+-- (id_effect's repeat and timeout, whatever runtime runs it).
+@cfg test
+pub waiting : u64 -> Until -> Effect bool Never HNil
+waiting secs until = rust
+  let until = Arc::new(until);
+  let look = move || {
+      let until = until.clone();
+      id_effect::suspend(move || succeed::<bool, Never, HNil>(met(&until))).flat_map(|done| {
+          if done { succeed::<bool, Never, HNil>(false) } else { id_effect::sleep(Duration::from_millis(50)).map(|()| true) }
+      })
+  };
+  Effect::repeat(look, Schedule::forever().while_input(|more: &bool| *more))
+      .timeout(Duration::from_secs(secs))
+      .map(|found| found.is_some())
+
+-- `waiting` for ten seconds, on the global runtime.
+@cfg test
+waited : Until -> bool
+waited until = rust
+  matches!(waiting(10, until).block_on().into_result(), Ok(true))
+
+-- A graph source (nobody listens at its endpoint) holding `rows` as one
+-- watch change.
+@cfg test
+holding : Vec Stmt -> GraphSource
+holding rows =
+  s = graph_source ("ws://127.0.0.1:9/rpc/ws".to_string ()) ("t".to_string ())
+  id_effect::testing::run_test $ received_change (&s) 7 rows (Vec::new ())
+  s
+
+@cfg test
+agents : &Graph -> usize
+agents g = (g.nodes.values ().filter (\n -> n.kind == Kind::Agent)).count ()
+
+-- The source's driver, on the client's runtime for as long as the tests run.
+@cfg test
+driven : GraphSource -> ClockTool -> ()
+driven s clock = rust
+  drop(tokio_runtime().handle().spawn(async move {
+      let _ = TokioRuntime::from_handle(tokio::runtime::Handle::current()).run(s.drive(clock)).await;
+  }))
+
+-- As if the source had followed the graph up to `cursor` before.
+@cfg test
+resumed_from : &GraphSource -> u64 -> ()
+resumed_from s cursor = rust
+  if let Ok(mut c) = s.cursor.lock() {
+      *c = Some(cursor);
+  }
+
+@cfg test
+cursor_of : &GraphSource -> Option u64
+cursor_of s = (s.cursor.lock ().map (\c -> *c)).unwrap_or None
+
+-- The service of `served` holding more than one RPC frame carries (64 KiB):
+-- `batches` further transactions a few milliseconds apart, each twenty
+-- sessions with a long directory. Returns its URL.
+@cfg test
+served_wide : u32 -> String
+served_wide batches = rust
+  use id_effect_graph::TxDraft;
+  let url = served();
+  let written = connected(url.clone(), "t-vpilot".to_string()).flat_map(move |vpilot| {
+      Stream::from_vec((0..batches).collect::<Vec<u32>>()).run_for_each_effect(move |b| {
+          let mut d = TxDraft::new("sessions").source("vpilot");
+          (0..20u32).for_each(|i| {
+              let n = b * 20 + i + 100;
+              let s = d.entity("Session");
+              d.assert(s, "id", format!("v9-{n}").as_str());
+              d.assert(s, "dir", format!("/w/{}/wide-{n}", "x".repeat(1500)).as_str());
+              d.assert(s, "backend", "host");
+          });
+          let wrote: Effect<(), String, HNil> = vpilot.transact(d).map(|_| ()).map_err(|e: RemoteError| format!("{e:?}"));
+          wrote.flat_map(|()| id_effect::sleep(Duration::from_millis(5)).map_err(|n: Never| match n {}))
+      })
+  });
+  let handle = tokio_runtime().handle().clone();
+  match handle.block_on(TokioRuntime::from_handle(handle.clone()).run(written)) {
+      Exit::Success(()) => url,
+      Exit::Failure(cause) => panic!("the wide graph: {cause:?}"),
+  }
+
+-- vpilot's long texts beside a graph, on loopback: `/blobs/ab12` to the
+-- bearer `t-atlas` and nothing else. Returns the graph endpoint they stand
+-- beside.
+@cfg test
+blobs_served : String
+blobs_served = rust
+  use axum::extract::Path;
+  use axum::http::{HeaderMap, StatusCode};
+  async fn blob(Path(hex): Path<String>, headers: HeaderMap) -> (StatusCode, String) {
+      let bearer = headers.get("authorization").and_then(|h| h.to_str().ok()) == Some("Bearer t-atlas");
+      match (bearer, hex.as_str()) {
+          (false, _) => (StatusCode::UNAUTHORIZED, String::new()),
+          (true, "ab12") => (StatusCode::OK, "a long text\nof two lines".to_string()),
+          (true, _) => (StatusCode::NOT_FOUND, String::new()),
+      }
+  }
+  tokio_runtime().handle().block_on(async {
+      let app = axum::Router::new().route("/blobs/{hex}", axum::routing::get(blob));
+      let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+      let addr = listener.local_addr().expect("addr");
+      tokio::spawn(async move {
+          let _ = axum::serve(listener, app).await;
+      });
+      format!("ws://{addr}/rpc/ws")
+  })
+
+-- Rows as a query answers them, one per kind of object: a boolean, an
+-- integer, a time, a space, an entity, a float; then a statement about a
+-- statement, and a row that is too short.
+@cfg test
+odd_rows : Vec Row
+odd_rows = rust
+  use id_effect_graph::{F64, Hlc, Id, Pred, Ref, SpaceId, TxId, Value, WriterId};
+  let w = WriterId::new("w").expect("a writer");
+  let id = |n: u32| Id::new(TxId::new(w.clone(), Hlc::new(1, 0)), n);
+  let p = || Datum::Pred(Pred::new("p").expect("a predicate"));
+  let row = |o: Datum| Row(vec![Datum::Ref(Ref::Entity(id(1))), p(), o]);
+  vec![
+      row(Datum::Value(Value::Bool(true))),
+      row(Datum::Value(Value::Int(7))),
+      row(Datum::Value(Value::Time(Timestamp(9)))),
+      row(Datum::Space(SpaceId::new(w.clone(), "sessions").expect("a space"))),
+      row(Datum::Ref(Ref::Entity(id(2)))),
+      row(Datum::Value(Value::Float(F64(1.5)))),
+      Row(vec![Datum::Ref(Ref::Statement(id(3))), p(), Datum::Value(Value::Str("about a statement".to_string()))]),
+      Row(vec![Datum::Ref(Ref::Entity(id(1))), p()]),
+  ]
+
+test "a row's object becomes text: booleans, numbers, times and spaces are literals, an entity is an edge; a statement about a statement and a short row are left out"
+  rows = odd_rows ()
+  ss = stmts_of (&rows)
+  assert_eq! \-> ss.len () \-> 6
+  assert! \-> ss.iter ().all (\s -> s.p == "p" && s.s == ss[0].s)
+  assert! \-> ss[0].s.ends_with "#1"
+  assert_eq! \-> (ss[0].o.as_str (), ss[0].entity) \-> ("true", false)
+  assert_eq! \-> (ss[1].o.as_str (), ss[1].entity) \-> ("7", false)
+  assert_eq! \-> (ss[2].o.as_str (), ss[2].entity) \-> ("9", false)
+  assert_eq! \-> (ss[3].o.as_str (), ss[3].entity) \-> ("w/sessions", false)
+  assert! \-> ss[4].entity
+  assert! \-> ss[4].o.ends_with "#2"
+  assert_eq! \-> (ss[5].o.as_str (), ss[5].entity) \-> ("1.5", false)
+  assert_eq! \-> stmt_of (&rows[6]) \-> None
+  assert_eq! \-> stmt_of (&rows[7]) \-> None
+
+test "labels at their edges: a pull request by its number, a file by its path in its repository, what is part of the session itself"
+  more = [
+    st "pr1" "sys:kind" "PullRequest" false,
+    st "pr1" "number" "42" false,
+    st "pr2" "sys:kind" "PullRequest" false,
+    st "f2" "sys:kind" "File" false,
+    st "f2" "path" "/home/tom/src/thing/src/calc.py" false,
+    st "f2" "part_of" "r1" true,
+    st "u1" "sys:kind" "Usage" false,
+    st "u1" "part_of" "s1" true,
+    st "u0" "sys:kind" "Usage" false,
+    st "u0" "part_of" "s0" true,
+  ].to_vec ()
+  rows = ((fleet ().into_iter ()).chain more).collect () : Vec Stmt
+  g = graph_of_rows (&rows) 5
+  assert_eq! \-> g.nodes["pr1"].label \-> "PR #42"
+  assert_eq! \-> g.nodes["pr2"].label \-> "…pr2"
+  assert_eq! \-> g.nodes["f2"].label \-> "src/calc.py"
+  assert! \-> g.nodes.contains_key ("u1")
+  assert! \-> !g.nodes.contains_key ("u0")
+
+test "a host's role keeps what the host says and adds where it lives; before the first try it is connecting"
+  mut h = crate::model::node "h9" Kind::Host 1
+  h.props := [("role".to_string (), "builder".to_string ())].to_vec ()
+  up = link_up (&Link::default ())
+  assert_eq! \-> crate::model::node_prop (&host_linked (&up) "over the mesh" (&h)) "role" \-> Some ("builder · over the mesh".to_string ())
+  assert_eq! \-> crate::model::node_prop (&host_linked (&up) "" (&h)) "role" \-> Some ("builder".to_string ())
+  assert_eq! \-> crate::model::state_of (&host_linked (&Link::default ()) "" (&h)) \-> "connecting"
+
+test "a link change is its hosts' facts, and the stand-in's end once a host is there; the same link again says nothing"
+  g = graph_of_rows (&fleet ()) 5
+  up = link_up (&Link::default ())
+  held = Link {
+    held = true,
+    ...up.clone ()
+  }
+  r = relinked_changes (&g) "muninn" "over the mesh" (&held)
+  assert! \-> !r.1
+  assert_eq! \-> r.0.len () \-> 2
+  assert! \-> r.0.iter ().any (\c -> matches!(c, Change::NodeUp(n) if n.id == "h1" && crate::model::state_of(n) == "online"))
+  assert! \-> r.0.iter ().any (\c -> matches!(c, Change::Gone(id) if *id == standin_id("muninn")))
+  assert_eq! \-> (relinked_changes (&g) "muninn" "over the mesh" (&up)).0.len () \-> 1
+  -- In a source: the first link up is the host's fact, the same state and
+  -- why again only counts.
+  s = holding (fleet ())
+  before = (log_of (&s.store)).len ()
+  id_effect::testing::run_test $ relinked (&s) (up.clone ())
+  assert_eq! \-> (log_of (&s.store)).len () \-> before + 1
+  assert_eq! \-> crate::model::state_of (&(graph_now (&s)).nodes["h1"]) \-> "online"
+  id_effect::testing::run_test $ relinked (&s) (Link {
+    fails = 5,
+    ...up
+  })
+  assert_eq! \-> (log_of (&s.store)).len () \-> before + 1
+  assert_eq! \-> (link_of (&s)).fails \-> 5
+
+test "a permission request joined to its session only by the session's waits_for edge is still that session's"
+  rows = ((fleet ().into_iter ()).filter (\s -> !(s.s == "p1" && s.p == "session"))).collect () : Vec Stmt
+  g = graph_of_rows (&rows) 5
+  assert_eq! \-> vpilot_target (&g) "p1" \-> Some ("perm:v1-3".to_string ())
+
+test "the graph source says where it reads, hands its log to a subscriber, and partial text comes from vpilot's socket"
+  (sock, seen) = crate::vpilot::stand_in "gwatch" (["{{\"event\":\"partial\",\"session\":\"v1-3\",\"text\":\"half\"}}\n".to_string ()].to_vec ())
+  s = GraphSource {
+    socket = sock,
+    ...holding (fleet ())
+  }
+  assert_eq! \-> s.name () \-> "graph ws://127.0.0.1:9/rpc/ws"
+  n = (log_of (&s.store)).len ()
+  assert! \-> n > 0
+  batches = ((id_effect::testing::run_test $ ((s.subscribe ("everything".to_string ())).take 1).run_collect ()).into_result ()).ok ()
+  assert_eq! \-> batches.map (\bs -> bs.concat ().len ()) \-> Some n
+  got = (((s.partials ("v1-3".to_string ())).run_collect ()).block_on ()).into_result ()
+  assert_eq! \-> got.ok () \-> Some (["half".to_string ()].to_vec ())
+  assert_eq! \-> crate::vpilot::asked (&seen) \-> [crate::vpilot::watch_line "v1-3"].to_vec ()
+  assert_eq! \-> default_endpoint () \-> "ws://127.0.0.1:7817/rpc/ws"
+  assert_eq! \-> default_token_file () \-> ((std::env::var "XDG_RUNTIME_DIR").ok ()).map (\d -> "{d}/vpilot/graph.token")
+
+test "commands on graph nodes go to vpilot's socket under its own ids; a turn is named by its prompt's uuid"
+  rows = ((fleet ().into_iter ()).chain ([st "t1" "prompt_uuid" "u-77" false, st "l2" "sys:kind" "Slot" false, st "l2" "number" "2" false, st "l2" "part_of" "h1" true])).collect () : Vec Stmt
+  ok = "{{\"ok\":true}}\n".to_string ()
+  (sock, seen) = crate::vpilot::stand_in "gcmd" ((std::iter::repeat_n ok 11).collect ())
+  c = GraphCommands {
+    source = holding rows,
+    vpilot = crate::vpilot::VpilotCommands {
+      socket = sock,
+      mesh = None,
+    },
+  }
+  assert_eq! \-> c.name () \-> "vpilot"
+  assert_eq! \-> c.name_for ("s1".to_string ()) \-> "vpilot"
+  assert_eq! \-> crate::vpilot::ran (c.send_prompt ("s1".to_string ()) ("go on".to_string ())) \-> Ok (())
+  assert_eq! \-> crate::vpilot::ran (c.answer_permission ("p1".to_string ()) Answer::AllowOnce) \-> Ok (())
+  assert_eq! \-> crate::vpilot::ran (c.deny_because ("p1".to_string ()) ("use probe2".to_string ())) \-> Ok (())
+  assert_eq! \-> crate::vpilot::ran (c.stop ("s1".to_string ())) \-> Ok (())
+  assert_eq! \-> crate::vpilot::ran (c.interrupt ("s1".to_string ())) \-> Ok (())
+  assert_eq! \-> crate::vpilot::ran (c.fork ("s1".to_string ()) (Some ("t1".to_string ()))) \-> Ok (())
+  assert_eq! \-> crate::vpilot::ran (c.fork ("s1".to_string ()) None) \-> Ok (())
+  assert_eq! \-> crate::vpilot::ran (c.retry ("s1".to_string ()) ("t1".to_string ())) \-> Ok (())
+  assert_eq! \-> crate::vpilot::ran (c.edit ("s1".to_string ()) ("t1".to_string ()) ("try again".to_string ())) \-> Ok (())
+  assert_eq! \-> crate::vpilot::ran (c.start ("l2".to_string ())) \-> Ok (())
+  assert_eq! \-> crate::vpilot::ran (c.launch ("l2".to_string ()) ("fix/x".to_string ()) ("/work/x".to_string ())) \-> Ok (())
+  lines = crate::vpilot::asked (&seen)
+  assert_eq! \-> lines[0..9].to_vec () \-> [crate::vpilot::send_line "v1-3" "go on", crate::vpilot::answer_line "v1-3" true, crate::vpilot::deny_line "v1-3" "use probe2", crate::vpilot::stop_line "v1-3", crate::vpilot::interrupt_line "v1-3", crate::vpilot::fork_line "v1-3" (Some ("u-77".to_string ())), crate::vpilot::fork_line "v1-3" None, crate::vpilot::retry_line "v1-3" "u-77", crate::vpilot::edit_line "v1-3" "u-77" "try again"].to_vec ()
+  assert! \-> lines[9].ends_with "\",\"op\":\"start\",\"slot\":2}}"
+  -- The form's start names its branch and its directory.
+  assert_eq! \-> lines[10] \-> crate::vpilot::start_line 2 "fix/x" "/work/x"
+  -- What the graph has no vpilot session, slot or prompt uuid for is refused
+  -- before anything is sent.
+  stray = (id_effect::testing::run_test $ c.stop ("h1".to_string ())).into_result ()
+  assert! \-> matches!(stray, Err(id_effect::Cause::Fail(CommandError::Refused(why))) if why == "h1: no vpilot session for it in the graph")
+  old = (id_effect::testing::run_test $ c.retry ("s1".to_string ()) ("t0".to_string ())).into_result ()
+  assert! \-> matches!(old, Err(id_effect::Cause::Fail(CommandError::Refused(why))) if why == "t0: no prompt uuid (vpilot 0.7 names turns by it)")
+  both = (id_effect::testing::run_test $ c.edit ("h1".to_string ()) ("t0".to_string ()) ("x".to_string ())).into_result ()
+  assert! \-> matches!(both, Err(id_effect::Cause::Fail(CommandError::Refused(why))) if why.starts_with("h1: "))
+  assert_eq! \-> (crate::vpilot::asked (&seen)).len () \-> 11
+
+test "a long text is fetched from beside the graph with the source's bearer; a missing one, another bearer and nobody there are unreachable"
+  url = blobs_served ()
+  s = graph_source (url.clone ()) ("t-atlas".to_string ())
+  assert_eq! \-> (((s.blob ("ab12".to_string ())).block_on ()).into_result ()).ok () \-> Some ("a long text\nof two lines".to_string ())
+  missing = ((s.blob ("ff".to_string ())).block_on ()).into_result ()
+  assert! \-> matches!(missing, Err(id_effect::Cause::Fail(SourceError::Unreachable(why))) if why.ends_with("/blobs/ff: HTTP 404"))
+  stranger = graph_source url ("t-other".to_string ())
+  refused = ((stranger.blob ("ab12".to_string ())).block_on ()).into_result ()
+  assert! \-> matches!(refused, Err(id_effect::Cause::Fail(SourceError::Unreachable(why))) if why.ends_with("/blobs/ab12: HTTP 401"))
+  nobody = graph_source ("ws://127.0.0.1:9/rpc/ws".to_string ()) ("t".to_string ())
+  gone = ((nobody.blob ("ab12".to_string ())).block_on ()).into_result ()
+  assert! \-> matches!(gone, Err(id_effect::Cause::Fail(SourceError::Unreachable(why))) if why.starts_with("http://127.0.0.1:9/blobs/ab12: "))
+
+test "a source that followed the graph before resumes its watch after its cursor, and its host replaces the stand-in"
+  s = graph_source (served ()) ("t-atlas".to_string ())
+  resumed_from (&s) 0
+  driven (s.clone ()) (crate::clock::real_clock ())
+  assert! \-> waited (until_sessions (&s) 1)
+  live = graph_now (&s)
+  assert! \-> live.nodes.values ().any (\n -> n.kind == Kind::Host && n.label == "drakkar" && crate::model::state_of n == "online")
+  assert! \-> !live.nodes.contains_key ((standin_id (&s.host)).as_str ())
+  assert_eq! \-> (link_of (&s)).state \-> "online"
+  assert! \-> (cursor_of (&s)).is_some_and (\c -> c > 0)
+
+test "a graph over one RPC frame is read in windows; a resume that does not fit drops the cursor and the graph is read again at the next dial, two seconds on the wiring's clock later"
+  s = graph_source (served_wide 5) ("t-atlas".to_string ())
+  -- as_of: the whole span does not fit, so it is asked again in halves.
+  g = ((s.as_of (i64::MAX)).block_on ()).into_result ().expect "as_of in windows"
+  assert_eq! \-> agents (&g) \-> 101
+  -- A cursor from long ago: the catch-up is over a frame, the try fails.
+  resumed_from (&s) 0
+  c = crate::clock::test_clock ()
+  driven (s.clone ()) (crate::clock::test_tool (&c))
+  assert! \-> waited (until_sleeping (&c))
+  assert_eq! \-> cursor_of (&s) \-> None
+  assert_eq! \-> (link_of (&s)).state \-> "reconnecting"
+  assert_eq! \-> agents (&graph_now (&s)) \-> 0
+  -- The next dial comes when the clock has moved on by two seconds.
+  crate::clock::advanced (&c) 1999
+  assert_eq! \-> crate::clock::sleeping (&c) \-> 1
+  crate::clock::advanced (&c) 1
+  assert! \-> waited (until_sessions (&s) 101)
+  assert! \-> (cursor_of (&s)).is_some ()

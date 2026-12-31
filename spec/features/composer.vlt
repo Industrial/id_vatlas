@@ -1,7 +1,359 @@
 -- Area: composer. An open card's composer: typing, sending, suggestions, mentions.
--- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+--
+-- The composer is two things laid on each other (docs/decisions/0001): the
+-- canvas paints its box and Send (`#hot:compose:{session}`,
+-- `#hot:send:{session}`), the shell lays a text box over the painted one
+-- (`#composer-{session}`, its caret `#caret-{session}`, its suggestions
+-- `#suggest-{session}-{i}`). A draft is its own session's.
+--
+-- Most scenarios run on the evening demo, whose s1 runs (turn 6; Esc
+-- interrupts it, so it waits for a prompt) and whose commands append the
+-- facts vpilot would (a prompt: one turn more, running). The target demo
+-- starts with s2 open (a prompt row to hover, file chips to drag). The
+-- graph fixture plays spec/play/cards.play on a throwaway vpilot: the real
+-- send, the real queue, and a file with a path (what `@` suggests).
 
-import id_vbdd::tree::{Feature, feature}
+import id_vbdd::tree::{Feature, Scenario, Step, click, contains, drag, feature, given_act, given_fixture, inject, key, lacks, rule, scenario, text, type_text, wheel}
 
+import crate::spec::steps::{act, clicks, has, lacks_node, presses, sees, settle, shows}
+
+-- The evening demo with its running session (s1) opened: its composer shows.
+open_s1 : Vec Step
+open_s1 = [
+  given_fixture "evening",
+  sees "#node:agent:s1",
+  clicks (&["canvas.click@live"]) "#node:agent:s1",
+  clicks (&["canvas.open@selected"]) "#node:agent:s1",
+  settle 400,
+  sees "#composer-agent:s1",
+  shows (contains "running · turn 6"),
+].to_vec ()
+
+-- The steps after s1 is open and its composer has the keys.
+on_s1 : Vec Step -> Vec Step
+on_s1 rest = [open_s1 (), [given_act (click "#composer-agent:s1")].to_vec (), rest].concat ()
+
+-- The steps after s1 is open, interrupted from its composer (it waits for a
+-- prompt), its composer still having the keys.
+on_waiting_s1 : Vec Step -> Vec Step
+on_waiting_s1 rest = on_s1 ([[
+    given_act (key "Escape"),
+    has ".card.agent.waiting.open",
+    shows (contains "Enter sends"),
+  ].to_vec (), rest].concat ())
+
+-- What is typed, exercising these model ids.
+types : &[&str] -> &str -> Step
+types ids t = act ids (type_text t)
+
+-- s1's draft is exactly this.
+draft_is : &str -> Step
+draft_is t = shows (text "#composer-agent:s1" t)
+
+-- The graph fixture playing the cards play, its session's card opened and
+-- its composer given the keys (the card's id is the graph's own: by class).
+open_graph : Vec Step
+open_graph = [
+  given_fixture "graph:cards",
+  sees ".card.agent.waiting",
+  clicks (&["canvas.click@live"]) ".card.agent",
+  clicks (&["canvas.open@selected"]) ".card.agent",
+  settle 400,
+  has ".card.agent.open",
+  sees ".composer-text",
+  given_act (click ".composer-text"),
+].to_vec ()
+
+-- Typing: the draft shows in the text box, with a caret after it, and
+-- covers the painted placeholder.
+typed : Scenario
+typed =
+  steps = on_s1 ([
+    shows (contains "Reply, / for commands, @ for anything in the graph"),
+    lacks_node "#caret-agent:s1",
+    types (&["composer.type@open"]) "hello there",
+    draft_is "hello there",
+    sees "#caret-agent:s1",
+    shows (lacks "Reply, / for commands, @ for anything in the graph"),
+    shows (contains "hello there"),
+  ].to_vec ())
+  scenario "type" "what is typed is the session's draft: in its box, a caret after it, the placeholder gone" steps
+
+-- The painted box: a click on it gives the text box laid there the keys.
+boxed : Scenario
+boxed =
+  steps = [open_s1 (), [
+    sees "#hot:compose:agent:s1",
+    clicks (&["composer.box@open"]) "#hot:compose:agent:s1",
+    types (&["composer.type@open"]) "via the box",
+    draft_is "via the box",
+  ].to_vec ()].concat ()
+  scenario "box" "a click on the composer's painted box gives it the keys: what is typed next is the draft" steps
+
+-- A key in the composer is typed, not a shortcut (H opens History elsewhere).
+shortcuts_off : Scenario
+shortcuts_off =
+  steps = on_s1 ([
+    types (&["composer.type@open"]) "ab",
+    presses (&["composer.key@open"]) "h",
+    draft_is "abh",
+    lacks_node "#drawer-history",
+  ].to_vec ())
+  scenario "shortcuts-off" "a shortcut's key in the composer is typed: no drawer opens" steps
+
+-- Esc in the composer of a running session interrupts it: the card stays
+-- open, the draft stays, the session waits for a prompt.
+escape_interrupts : Scenario
+escape_interrupts =
+  steps = on_s1 ([
+    types (&["composer.type@open"]) "wait",
+    has ".card.agent.running.open",
+    shows (contains "Enter queues"),
+    presses (&["composer.key@open"]) "Escape",
+    has ".card.agent.waiting.open",
+    shows (contains "Enter sends"),
+    draft_is "wait",
+  ].to_vec ())
+  scenario "escape" "Esc in a running session's composer interrupts it: the card and the draft stay" steps
+
+-- Enter while the turn runs: the prompt goes (the demo counts a turn more),
+-- the draft and its caret are gone.
+enter_running : Scenario
+enter_running =
+  steps = on_s1 ([
+    shows (contains "Enter queues"),
+    types (&["composer.type@open"]) "rebase on main",
+    presses (&["composer.send@running"]) "Enter",
+    shows (contains "running · turn 7"),
+    draft_is "",
+    lacks_node "#caret-agent:s1",
+  ].to_vec ())
+  scenario "enter-running" "Enter in a running session's composer sends the draft and empties it" steps
+
+-- Enter while the session waits for a prompt: it runs again.
+enter_waiting : Scenario
+enter_waiting =
+  steps = on_waiting_s1 ([
+    types (&["composer.type@open"]) "go on",
+    presses (&["composer.send@waiting-prompt"]) "Enter",
+    has ".card.agent.running.open",
+    shows (contains "running · turn 7"),
+    shows (contains "Enter queues"),
+    draft_is "",
+  ].to_vec ())
+  scenario "enter-waiting" "Enter in a waiting session's composer sends the draft: the session runs" steps
+
+-- A send that fails (a prompt of spaces is refused before it reaches
+-- vpilot): the status bar says why, the draft stays, no turn is counted.
+enter_failed : Scenario
+enter_failed =
+  steps = on_s1 ([
+    types (&["composer.type@open"]) "   ",
+    presses (&["composer.send@=failed"]) "Enter",
+    shows (text "#status-hint" "Send prompt on s1 · transcript facts refused: an empty prompt"),
+    draft_is "   ",
+    sees "#caret-agent:s1",
+    shows (contains "running · turn 6"),
+  ].to_vec ())
+  scenario "enter-failed" "a send that is refused says why in the status bar and keeps the draft" steps
+
+-- The painted Send button does what Enter does, while the turn runs.
+button_running : Scenario
+button_running =
+  steps = on_s1 ([
+    types (&["composer.type@open"]) "rebase on main",
+    sees "#hot:send:agent:s1",
+    clicks (&["composer.send-button@running"]) "#hot:send:agent:s1",
+    shows (contains "running · turn 7"),
+    draft_is "",
+  ].to_vec ())
+  scenario "button-running" "the Send button sends a running session's draft and empties it" steps
+
+-- And while the session waits for a prompt.
+button_waiting : Scenario
+button_waiting =
+  steps = on_waiting_s1 ([
+    types (&["composer.type@open"]) "go on",
+    clicks (&["composer.send-button@waiting-prompt"]) "#hot:send:agent:s1",
+    has ".card.agent.running.open",
+    shows (contains "running · turn 7"),
+    draft_is "",
+  ].to_vec ())
+  scenario "button-waiting" "the Send button sends a waiting session's draft: the session runs" steps
+
+-- The real thing: a throwaway vpilot's session waiting for a prompt gets the
+-- composer's draft and runs the play's first turn; while it holds, running,
+-- the Send button's prompt is queued, and sent when the turn is let go.
+graph_send : Scenario
+graph_send =
+  steps = [open_graph (), [
+    types (&["composer.type@open"]) "Show me the cards",
+    presses (&["composer.send@waiting-prompt"]) "Enter",
+    has ".card.agent.running",
+    shows (contains "Writing up the cards"),
+    shows (text ".composer-text" ""),
+    types (&["composer.type@open"]) "And the rest",
+    clicks (&["composer.send-button@running"]) ".send",
+    shows (contains "queued · sent when the turn ends"),
+    shows (text ".composer-text" ""),
+    given_act (id_vbdd::tree::run_cli (&["vpilot", "keys", "$S", "go", "enter"])),
+    shows (contains "There is no rest: two cards."),
+    has ".card.agent.waiting",
+  ].to_vec ()].concat ()
+  scenario "vpilot" "on vpilot the composer's Enter starts a turn, and Send while it runs queues the next" steps
+
+-- `/` and the start of a command: the commands that start so, above the
+-- composer; a click on one completes the draft.
+slash : Scenario
+slash =
+  steps = on_s1 ([
+    lacks_node "#suggest-agent:s1",
+    types (&["composer.type@open"]) "/co",
+    sees "#suggest-agent:s1",
+    shows (text "#suggest-agent:s1-0" "/compact"),
+    shows (text "#suggest-agent:s1-2" "/cost"),
+    clicks (&["composer.suggestion@=slash"]) "#suggest-agent:s1-0",
+    draft_is "/compact ",
+    lacks_node "#suggest-agent:s1",
+  ].to_vec ())
+  scenario "slash" "/co suggests the commands that start so; a click on one fills the draft" steps
+
+-- `@` and part of a path: the graph's files whose path holds it; a click
+-- on one completes the last word (the words before it stay).
+mention : Scenario
+mention =
+  steps = [open_graph (), [
+    given_act (id_vbdd::tree::run_cli (&["vpilot", "send", "$S", "Show me the cards"])),
+    has ".chip.file",
+    lacks_node ".suggest",
+    types (&["composer.type@open"]) "look at @notes",
+    sees ".suggest",
+    clicks (&["composer.suggestion@=mention"]) ".s",
+    shows (text ".composer-text" "look at @$WORK/notes.txt "),
+    lacks_node ".suggest",
+  ].to_vec ()].concat ()
+  scenario "mention" "@ and part of a path suggests the graph's files; a click on one fills the draft" steps
+
+-- changes/0100-demo-mention.vlt (implemented): `@` suggests a file that
+-- carries no `path` by its label (the demos' files: their label is the
+-- path), as a drop of its chip mentions it.
+demo_mention : Scenario
+demo_mention =
+  steps = on_s1 ([
+    types (&["composer.type@open"]) "see @cred",
+    sees "#suggest-agent:s1",
+    shows (text "#suggest-agent:s1-0" "src/credential.vlt"),
+    clicks (&["composer.suggestion@=mention"]) "#suggest-agent:s1-0",
+    draft_is "see @src/credential.vlt ",
+  ].to_vec ())
+  scenario "demo-mention" "@ suggests a file that has no path of its own by its label" steps
+
+-- A chip dragged from the canvas and let go over the composer's text box
+-- is mentioned in that session's draft.
+dropped : Scenario
+dropped =
+  steps = [
+    given_fixture "target",
+    sees "#composer-agent:s2",
+    sees "#node:file:src/credential.vlt",
+    shows (text "#composer-agent:s2" ""),
+    act (&["composer.drop@chip"]) (drag "#node:file:src/credential.vlt" "#composer-agent:s2"),
+    shows (text "#composer-agent:s2" "@src/credential.vlt "),
+    sees "#caret-agent:s2",
+    act (&["composer.drop@chip"]) (drag "#node:file:src/proxy.vlt" "#composer-agent:s2"),
+    shows (text "#composer-agent:s2" "@src/credential.vlt @src/proxy.vlt "),
+  ].to_vec ()
+  scenario "drop" "a file chip dropped on the composer is mentioned in its draft, after what is there" steps
+
+-- The pointer over a prompt row shows its turn's actions; moved onto the
+-- composer it is off every row, and they hide.
+unhover : Scenario
+unhover =
+  steps = [
+    given_fixture "target",
+    sees "#composer-agent:s2",
+    given_act (wheel "#hot:hover:turn:s2/1" 0 false),
+    sees "#hot:fork:turn:s2/1",
+    act (&["composer.unhover@hovered"]) (inject "{{\"move\":{{\"sel\":\"#composer-agent:s2\"}}}}"),
+    lacks_node "#hot:fork:turn:s2/1",
+    lacks_node "#hot:retry:turn:s2/1",
+    lacks_node "#hot:edit:turn:s2/1",
+  ].to_vec ()
+  scenario "unhover" "the pointer moved onto the composer hides the prompt rows' actions" steps
+
+-- The directory (changes/0705-chat-and-dir). Claude Code keeps the directory
+-- it started in, so a running session is given more: `/add-dir PATH`, typed
+-- into it as any prompt. The evening's s1 says no directory: its chip reads
+-- "directory", its field opens empty.
+
+dir_chip : Scenario
+dir_chip =
+  steps = on_s1 ([
+    sees "#hot:cwd:agent:s1",
+    shows (contains "directory"),
+    clicks (&["chat.dir@=closed"]) "#hot:cwd:agent:s1",
+    settle 50,
+    sees "#cwd-agent:s1",
+    shows (contains "Enter sends it /add-dir PATH"),
+    sees "#hot:newhere:agent:s1",
+    -- The chip again closes it.
+    clicks (&["chat.dir@=open"]) "#hot:cwd:agent:s1",
+    settle 50,
+    lacks_node "#cwd-agent:s1",
+    -- Esc in the field closes the field, and interrupts nothing.
+    given_act (click "#hot:cwd:agent:s1"),
+    settle 50,
+    clicks (&["chat.dir-box"]) "#cwd-agent:s1",
+    presses (&["cwd.key"]) "Escape",
+    settle 50,
+    lacks_node "#cwd-agent:s1",
+    shows (contains "Enter queues"),
+    has ".card.agent.open",
+  ].to_vec ())
+  scenario "chip" "the directory chip in an open chat's header opens the directory field, and closes it again; Esc closes it too" steps
+
+dir_add : Scenario
+dir_add =
+  steps = on_s1 ([
+    types (&["composer.type@open"]) "/cd /work/docs",
+    presses (&["composer.send@=cd"]) "Enter",
+    settle 50,
+    sees "#cwd-agent:s1",
+    shows (contains "/work/docs"),
+    draft_is "",
+    given_act (click "#cwd-agent:s1"),
+    types (&["cwd.type"]) "2",
+    shows (text "#cwd-agent:s1" "2"),
+    presses (&["cwd.enter@=typed"]) "Enter",
+    lacks_node "#cwd-agent:s1",
+    shows (contains "directory +1"),
+    -- The field lists what was added.
+    given_act (click "#hot:cwd:agent:s1"),
+    settle 50,
+    shows (contains "added  /work/docs2"),
+  ].to_vec ())
+  scenario "add" "/cd PATH in the composer opens the field with the path; Enter sends the session /add-dir PATH, and its chip counts it" steps
+
+dir_empty : Scenario
+dir_empty =
+  steps = on_s1 ([
+    given_act (click "#hot:cwd:agent:s1"),
+    settle 50,
+    given_act (click "#cwd-agent:s1"),
+    presses (&["cwd.enter@=empty"]) "Enter",
+    settle 50,
+    lacks_node "#cwd-agent:s1",
+    shows (lacks "directory +1"),
+  ].to_vec ())
+  scenario "empty" "Enter in an empty directory field only closes it" steps
 pub area : Feature
-area = feature "composer" "An open card's composer: typing, sending, suggestions, mentions" (Vec::new ())
+area =
+  rules = [
+    rule "draft" "What is typed is the session's draft" ([typed (), boxed ()].to_vec ()),
+    rule "keys" "The composer has the keys: shortcuts are off, Esc interrupts" ([shortcuts_off (), escape_interrupts ()].to_vec ()),
+    rule "send" "Enter and the Send button send the draft; a failed send keeps it" ([enter_running (), enter_waiting (), enter_failed (), button_running (), button_waiting (), graph_send ()].to_vec ()),
+    rule "suggest" "/ suggests commands, @ the graph's files" ([slash (), mention (), demo_mention ()].to_vec ()),
+    rule "mention" "A chip dropped on the composer is mentioned; the pointer there is off the thread" ([dropped (), unhover ()].to_vec ()),
+    rule "dir" "A session's directory is entered from its chat: its chip, or /cd, opens a field; Enter adds the directory to the session" ([dir_chip (), dir_add (), dir_empty ()].to_vec ()),
+  ].to_vec ()
+  feature "composer" "An open card's composer: typing, sending, suggestions, mentions" rules

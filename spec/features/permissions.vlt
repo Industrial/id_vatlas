@@ -2,9 +2,56 @@
 -- its open chat, answered (allow, always, deny with a reason), and what vpilot
 -- and the graph do with the answer.
 
-import id_vbdd::tree::{Feature, Scenario, contains, feature, given_fixture, rule, scenario}
+--
+-- The demo's request is perm:s2/2 (Bash, git push), its session s2; the
+-- vpilot fixture's is perm:$S (Bash, touch probe.txt). "N needs you" (top
+-- right) opens the session that waits and flies to it, which is how the
+-- scenarios below get to a request's buttons.
 
-import crate::spec::steps::{clicks, has, lacks_node, sees, settle, vpilot_says}
+import id_vbdd::tree::{Feature, Scenario, Step, click, contains, feature, given_act, given_fixture, lacks, rule, run_cli, run_query, scenario, text, then, type_text}
+
+import crate::spec::steps::{act, clicks, has, lacks_node, presses, sees, settle, shows, vpilot_act, vpilot_says}
+
+-- The evening demo, its waiting session opened by the needs pill: the
+-- request's three buttons on screen.
+demo_open : Vec Step
+demo_open = [
+  given_fixture "evening",
+  sees "#needs",
+  given_act (click "#needs"),
+  settle 400,
+  sees "#hot:allow:perm:s2/2",
+  sees "#hot:always:perm:s2/2",
+  sees "#hot:deny:perm:s2/2",
+].to_vec ()
+
+-- The demo's request answered: its buttons gone, and nothing needs the
+-- person any more.
+demo_answered : Vec Step
+demo_answered = [
+  lacks_node "#hot:allow:perm:s2/2",
+  lacks_node "#hot:deny:perm:s2/2",
+  lacks_node "#needs",
+].to_vec ()
+
+-- The vpilot fixture, its waiting session opened the same way.
+vpilot_open : Vec Step
+vpilot_open = [
+  given_fixture "vpilot",
+  sees "#node:agent:$S",
+  sees "#needs",
+  given_act (click "#needs"),
+  settle 400,
+  sees "#hot:deny:perm:$S",
+].to_vec ()
+
+-- A bash script run in the fixture's scratch root, exercising these ids.
+permissions_sh : &[&str] -> &str -> Step
+permissions_sh ids script = act ids (run_cli (&["sh", "-c", script]))
+
+-- A bash script run now answers with `t`.
+permissions_checked : &str -> &str -> Step
+permissions_checked script t = then (run_query (&["sh", "-c", script])) (contains t)
 
 -- A throwaway vpilot's session waits on a Bash permission prompt: its card
 -- selected, opened in place, the request allowed; vpilot runs the tool and
@@ -43,9 +90,256 @@ allowed_demo =
   ].to_vec ()
   scenario "demo-card" "the demo's waiting session opened, its request allowed" steps
 
+-- changes/0400-card-allow.vlt (implemented): a closed card whose session
+-- waits on a request offers Allow once on the card itself (the card grows
+-- a bottom row for it), so a request is answered without opening its card.
+allowed_closed : Scenario
+allowed_closed =
+  steps = [
+    given_fixture "evening",
+    sees "#node:agent:s2",
+    has ".card.agent.waiting",
+    sees "#hot:allow:perm:s2/2",
+    clicks (&["card.allow@waiting-answer"]) "#hot:allow:perm:s2/2",
+    lacks_node "#hot:allow:perm:s2/2",
+    lacks_node "#needs",
+  ].to_vec ()
+  scenario "closed-card" "a closed waiting card's Allow once answers its request" steps
+
+-- Always for RULE on the demo: the request is answered.
+always_demo : Scenario
+always_demo =
+  steps = [demo_open (), [
+    shows (contains "Always for git push"),
+    clicks (&["chat.always@waiting-answer"]) "#hot:always:perm:s2/2",
+  ].to_vec (), demo_answered ()].concat ()
+  scenario "demo" "Always for RULE answers the demo's request" steps
+
+-- Always on a throwaway vpilot: the session no longer waits on a permission.
+always_vpilot : Scenario
+always_vpilot =
+  steps = [vpilot_open (), [
+    clicks (&["chat.always@waiting-answer"]) "#hot:always:perm:$S",
+    lacks_node "#hot:always:perm:$S",
+    vpilot_says (&["ls"]) (lacks "awaiting-permission"),
+  ].to_vec ()].concat ()
+  scenario "vpilot" "Always for RULE on vpilot: the session waits on a permission no more" steps
+
+-- Deny with a reason opens a one-line field under the buttons instead of
+-- denying: a text box laid on its painted box, taking the keys. What is
+-- typed shows; Esc closes it and the request still waits.
+reason_field : Scenario
+reason_field =
+  steps = [demo_open (), [
+    lacks_node "#reason-perm:s2/2",
+    clicks (&["chat.deny@waiting-answer"]) "#hot:deny:perm:s2/2",
+    settle 50,
+    sees "#hot:reason:perm:s2/2",
+    sees "#reason-perm:s2/2",
+    shows (contains "Why not? Enter denies with this reason"),
+    -- Nothing was denied: the request still waits.
+    sees "#hot:allow:perm:s2/2",
+    clicks (&["chat.reason-box@reason"]) "#hot:reason:perm:s2/2",
+    sees "#reason-perm:s2/2",
+    act (&["reason.type@reason"]) (type_text "use probe2"),
+    settle 50,
+    shows (contains "use probe2"),
+    shows (lacks "Why not? Enter denies with this reason"),
+    presses (&["reason.key@reason"]) "Escape",
+    settle 50,
+    lacks_node "#reason-perm:s2/2",
+    lacks_node "#hot:reason:perm:s2/2",
+    sees "#hot:allow:perm:s2/2",
+    sees "#needs",
+    -- Esc closed the field, not the card.
+    has ".card.agent.open",
+  ].to_vec ()].concat ()
+  scenario "field" "Deny with a reason opens the reason field; typing shows, Esc closes it, the request still waits" steps
+
+-- Enter in the field denies with what was typed: the field closes, the
+-- request leaves.
+denied_typed : Scenario
+denied_typed =
+  steps = [demo_open (), [
+    clicks (&["chat.deny@waiting-answer"]) "#hot:deny:perm:s2/2",
+    settle 50,
+    sees "#reason-perm:s2/2",
+    given_act (type_text "push from the release branch"),
+    settle 50,
+    shows (contains "push from the release branch"),
+    presses (&["reason.deny@=typed"]) "Enter",
+    lacks_node "#reason-perm:s2/2",
+  ].to_vec (), demo_answered ()].concat ()
+  scenario "typed" "Enter denies with the reason typed; the field closes" steps
+
+-- Enter with nothing typed is a plain deny.
+denied_empty : Scenario
+denied_empty =
+  steps = [demo_open (), [
+    clicks (&["chat.deny@waiting-answer"]) "#hot:deny:perm:s2/2",
+    settle 50,
+    sees "#reason-perm:s2/2",
+    presses (&["reason.deny@=empty"]) "Enter",
+    lacks_node "#reason-perm:s2/2",
+  ].to_vec (), demo_answered ()].concat ()
+  scenario "empty" "Enter in an empty reason field is a plain deny" steps
+
+-- A reason typed for a throwaway vpilot's request reaches its session: the
+-- stand-in claude is typed the reason, and the session waits on a
+-- permission no more.
+denied_vpilot : Scenario
+denied_vpilot =
+  steps = [vpilot_open (), [
+    clicks (&["chat.deny@waiting-answer"]) "#hot:deny:perm:$S",
+    settle 50,
+    sees "#reason-perm:$S",
+    given_act (type_text "not in this tree"),
+    settle 50,
+    presses (&["reason.deny@=typed"]) "Enter",
+    lacks_node "#reason-perm:$S",
+    lacks_node "#hot:deny:perm:$S",
+    vpilot_says (&["ls"]) (lacks "awaiting-permission"),
+    permissions_checked "cat $ROOT/play/log" "not in this tree",
+  ].to_vec ()].concat ()
+  scenario "vpilot-typed" "a typed reason on vpilot: its session is typed the reason" steps
+
+-- vpilot cannot be reached (its socket is gone) when Enter is pressed: the
+-- status bar says the deny failed, and the field stays with what was typed.
+-- Once vpilot is back, Enter again denies and the field closes.
+denied_failed : Scenario
+denied_failed =
+  steps = [vpilot_open (), [
+    clicks (&["chat.deny@waiting-answer"]) "#hot:deny:perm:$S",
+    settle 50,
+    sees "#reason-perm:$S",
+    given_act (type_text "not in this tree"),
+    settle 50,
+    permissions_sh (&[]) "mv $ROOT/run/api.sock $ROOT/run/api.gone",
+    presses (&["reason.deny@=failed"]) "Enter",
+    shows (contains "failed: could not reach"),
+    has ".hints.err",
+    sees "#reason-perm:$S",
+    shows (contains "not in this tree"),
+    sees "#hot:allow:perm:$S",
+    permissions_sh (&[]) "mv $ROOT/run/api.gone $ROOT/run/api.sock",
+    vpilot_says (&["ls"]) (contains "awaiting-permission"),
+    presses (&["reason.deny@=typed"]) "Enter",
+    lacks_node "#reason-perm:$S",
+    vpilot_says (&["ls"]) (lacks "awaiting-permission"),
+  ].to_vec ()].concat ()
+  scenario "failed" "a deny vpilot cannot be reached for fails in the status bar and keeps the field and its text" steps
+
+-- The demo's request selected (the jump palette finds it by its command).
+request_selected : Vec Step
+request_selected = [demo_open (), [
+  given_act (click "#search"),
+  given_act (type_text "git push"),
+  sees "#hit-perm:s2/2",
+  given_act (click "#hit-perm:s2/2"),
+  settle 400,
+  has "#crumb-perm:s2/2",
+].to_vec ()].concat ()
+
+-- changes/0401-request-popover.vlt (proposed): a selected request gets the
+-- popover every selected thing that is not a session gets, with its three
+-- answers. Today a request has no place in the layout, so no popover
+-- shows; these run expected-fail.
+popover_allow : Scenario
+popover_allow =
+  steps = [request_selected (), [
+    sees "#popover-allow",
+    clicks (&["popover.act@=allow", "popover.request@open"]) "#popover-allow",
+  ].to_vec (), demo_answered ()].concat ()
+  scenario "allow" "a selected request's popover: Allow once answers it" steps
+
+popover_always : Scenario
+popover_always =
+  steps = [request_selected (), [
+    sees "#popover-always",
+    clicks (&["popover.act@=always"]) "#popover-always",
+  ].to_vec (), demo_answered ()].concat ()
+  scenario "always" "a selected request's popover: Always allow answers it" steps
+
+-- The popover's Deny is a plain deny: no reason field opens.
+popover_deny : Scenario
+popover_deny =
+  steps = [request_selected (), [
+    sees "#popover-deny",
+    clicks (&["popover.act@=deny"]) "#popover-deny",
+    lacks_node "#reason-perm:s2/2",
+  ].to_vec (), demo_answered ()].concat ()
+  scenario "deny" "a selected request's popover: Deny is a plain deny, with no reason field" steps
+
+-- An idle slot selected: its popover's Start session starts one there, and
+-- the slot is busy.
+popover_start : Scenario
+popover_start =
+  steps = [
+    given_fixture "evening",
+    -- The whole fleet in view: muninn is off screen at first.
+    given_act (click "#zoom-fit"),
+    settle 400,
+    sees "#node:slot:muninn/agent-2",
+    has ".slot.idle",
+    given_act (click "#node:slot:muninn/agent-2"),
+    has "#crumb-slot:muninn/agent-2",
+    sees "#popover-start",
+    clicks (&["popover.act@=start"]) "#popover-start",
+    lacks_node "#popover-start",
+    lacks_node ".slot.idle",
+  ].to_vec ()
+  scenario "start" "an idle slot's popover: Start session starts one in it" steps
+
+-- "N needs you": a click opens the session that waits longest and flies to
+-- it, its request's buttons on screen; the pill stays while it waits. The
+-- closed card offers Allow once alone (changes/0400): Always is the open
+-- thread's, so it tells the two apart.
+needs_pill : Scenario
+needs_pill =
+  steps = [
+    given_fixture "evening",
+    shows (text "#needs" "1 needs you"),
+    lacks_node ".card.agent.open",
+    sees "#hot:allow:perm:s2/2",
+    lacks_node "#hot:always:perm:s2/2",
+    clicks (&["top.needs@needs"]) "#needs",
+    settle 400,
+    has ".card.agent.waiting.open",
+    has "#crumb-agent:s2",
+    sees "#hot:always:perm:s2/2",
+    sees "#hot:allow:perm:s2/2",
+    sees "#needs",
+  ].to_vec ()
+  scenario "pill" "N needs you opens the session that waits and flies to its request" steps
+
+-- changes/0402-notify-driven.vlt (implemented): what newly needs the person
+-- is notified under the test driver too, as a node `notice:{id}` (no D-Bus),
+-- and a click on it is the notification's Show.
+notified_show : Scenario
+notified_show =
+  steps = [
+    given_fixture "vpilot",
+    sees "#node:agent:$S",
+    lacks_node ".card.agent.open",
+    -- A second session, prompted: its request is new while vatlas watches.
+    vpilot_act (&[]) (&["start", "$WORK", "--backend", "host"]),
+    vpilot_says (&["ls"]) (contains "\tidle\t"),
+    vpilot_act (&[]) (&["send", "$S", crate::spec::driver::PROMPT]),
+    sees "#notice:perm:$S",
+    clicks (&["notify.show@needs"]) "#notice:perm:$S",
+    settle 400,
+    has ".card.agent.open",
+    sees "#hot:allow:perm:$S",
+  ].to_vec ()
+  scenario "notify" "a notification's Show flies to the request that newly needs the person" steps
+
 pub area : Feature
 area =
   rules = [
-    rule "allow" "Allow once answers the request; it leaves the card" ([allowed_vpilot (), allowed_demo ()].to_vec ()),
+    rule "allow" "Allow once answers the request; it leaves the card" ([allowed_vpilot (), allowed_demo (), allowed_closed ()].to_vec ()),
+    rule "always" "Always for RULE answers the request" ([always_demo (), always_vpilot ()].to_vec ()),
+    rule "deny" "Deny with a reason opens a field; Enter denies with what is typed, Esc cancels, a failure keeps it" ([reason_field (), denied_typed (), denied_empty (), denied_vpilot (), denied_failed ()].to_vec ()),
+    rule "popover" "A selected request or idle slot offers its actions in a popover" ([popover_allow (), popover_always (), popover_deny (), popover_start ()].to_vec ()),
+    rule "needs" "What needs the person is one click away: the pill, a notification's Show" ([needs_pill (), notified_show ()].to_vec ()),
   ].to_vec ()
   feature "permissions" "A session's permission request, shown and answered" rules

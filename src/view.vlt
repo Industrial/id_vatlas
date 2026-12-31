@@ -4,7 +4,7 @@
 -- origin top left. The camera is the world point at the canvas centre and a
 -- zoom (screen units per world unit).
 
-import crate::layout::{Layout, body_at, bounds}
+import crate::layout::{Layout, Role, ancestors, body_at, bounds}
 import crate::model::Graph
 @cfg test
 import crate::model::Kind
@@ -76,20 +76,71 @@ resized c width height = Camera {
   ...c
 }
 
+-- The least zoom a session can be read at: under it (scene.vlt's fleet
+-- level) a session is an icon dot.
+pub readable : f64
+readable = 0.3
+
 -- The camera that shows the whole layout, with a margin, at no more than 1×.
+-- Unless that leaves the sessions as dots only because of what is around
+-- them (a host's history, a far region): when the sessions alone can be
+-- read at once, the camera frames them instead. A fleet whose sessions
+-- cannot be read at once is shown whole (the fleet level is for that).
 pub fitted : Camera -> &Layout -> Camera
 fitted c l =
-  | bounds l is Some (x0, y0, x1, y1) =
+  whole = framed c (bounds l)
+  cards = framed c (bounds (&sessions l))
+  | whole is Some w && w.zoom >= readable = w
+  | whole.is_some () && cards is Some k && k.zoom >= readable = k
+  | whole is Some w = w
+  | _               = c
+
+-- The camera that shows a box (min x, min y, max x, max y) with a margin.
+framed : Camera -> Option (f64, f64, f64, f64) -> Option Camera
+framed c b =
+  | b is Some (x0, y0, x1, y1) =
     margin = 24.0
     zx = c.width / ((x1 - x0) + 2.0 * margin)
     zy = c.height / ((y1 - y0) + 2.0 * margin)
-    Camera {
+    Some $ Camera {
       x = (x0 + x1) / 2.0,
       y = (y0 + y1) / 2.0,
       zoom = (zx.min zy).clamp min_zoom 1.0,
       ...c
     }
-  | _                                 = c
+  | _ = None
+
+-- The session cards of a layout, alone.
+sessions : &Layout -> Layout
+sessions l = Layout {
+  bodies = ((l.bodies.iter ().filter (\kv -> kv.1.role == Role::Card)).map (\kv -> (kv.0.clone (), kv.1.clone ()))).collect (),
+  ...Layout::default ()
+}
+
+-- The camera on one region (the Host level): the whole of it when its
+-- sessions can be read so, else its sessions alone; never under the least
+-- readable zoom.
+pub fitted_to : Camera -> &Layout -> &str -> Camera
+fitted_to c l id =
+  whole = framed c ((l.bodies.get (id)).map (\b -> (b.x, b.y, b.x + b.w, b.y + b.h)))
+  cards = framed c (bounds (&sessions_in l id))
+  | whole is Some w && w.zoom >= readable = w
+  | cards is Some k = Camera {
+    zoom = k.zoom.max readable,
+    ...k
+  }
+  | whole is Some w = Camera {
+    zoom = readable,
+    ...w
+  }
+  | _ = c
+
+-- The session cards inside one region, alone.
+sessions_in : &Layout -> &str -> Layout
+sessions_in l id = Layout {
+  bodies = ((l.bodies.iter ().filter (\kv -> kv.1.role == Role::Card && (ancestors l (kv.0.as_str ())).iter ().any (\p -> p == id))).map (\kv -> (kv.0.clone (), kv.1.clone ()))).collect (),
+  ...Layout::default ()
+}
 
 -- The camera centred on one box at a zoom (to open a node in place).
 pub centred_on : Camera -> &Layout -> &str -> f64 -> Camera
@@ -111,7 +162,7 @@ hit_test g l c sx sy =
   (body_at l w.0 w.1).filter (\id -> g.nodes.contains_key (id.as_str ()))
 
 @cfg test
-import crate::layout::{Body, Role}
+import crate::layout::Body
 @cfg test
 import crate::model::{Change, apply_all, delta, empty, node}
 
@@ -182,3 +233,71 @@ test "fitting shows the whole layout"
   h = to_screen (&c) 180.0 40.0
   assert! \-> a.0 >= 0.0 && h.0 <= 800.0
   assert! \-> (c.x - 80.0).abs () < 1e-9
+
+-- Industrial/id_vatlas#58.
+test "fit on a host with far more history than sessions is a glance, every session in view"
+  g = apply_all empty (&crate::demo::crowded ())
+  v = crate::lens::view_of (&g) crate::lens::Lens::Everything (&std::collections::BTreeSet::new ())
+  l = crate::layout::laid_out (&g) (&v) (&std::collections::BTreeSet::new ())
+  c = fitted (camera 1344.0 818.0) (&l)
+  assert! \-> c.zoom >= 0.75
+  cards = (l.bodies.values ().filter (\b -> b.role == Role::Card)).collect () : Vec (&Body)
+  assert_eq! \-> cards.len () \-> 5
+  assert! \-> cards.iter ().all (\b -> on_screen (&c) b)
+
+@cfg test
+on_screen : &Camera -> &Body -> bool
+on_screen c b =
+  a = to_screen c b.x b.y
+  z = to_screen c (b.x + b.w) (b.y + b.h)
+  a.0 >= 0.0 && a.1 >= 0.0 && z.0 <= c.width && z.1 <= c.height
+
+-- A region, a card at its top left and a chip `far` away.
+@cfg test
+strewn : f64 -> Layout
+strewn far =
+  mut l = Layout::default ()
+  l.bodies.insert ("h".to_string ()) (box_at 0.0 0.0 (far + 300.0) (far + 100.0) Role::Region None)
+  l.bodies.insert ("a".to_string ()) (box_at 16.0 48.0 280.0 112.0 Role::Card (Some ("h".to_string ())))
+  l.bodies.insert ("f".to_string ()) (box_at far far 236.0 32.0 Role::Chip (Some ("h".to_string ())))
+  l
+
+test "fit shows everything while that is readable"
+  l = strewn 1500.0
+  c = fitted (camera 800.0 600.0) (&l)
+  assert! \-> c.zoom >= readable && c.zoom < 1.0
+  assert! \-> l.bodies.values ().all (\b -> on_screen (&c) b)
+
+test "when only what is around them makes the sessions dots, fit frames the sessions"
+  l = strewn 9000.0
+  c = fitted (camera 800.0 600.0) (&l)
+  assert! \-> c.zoom >= readable
+  assert! \-> on_screen (&c) (&l.bodies["a"])
+
+test "sessions too far apart to read at once are still shown whole"
+  mut l = strewn 9000.0
+  l.bodies.insert ("b".to_string ()) (box_at 8000.0 8000.0 280.0 112.0 Role::Card (Some ("h".to_string ())))
+  c = fitted (camera 800.0 600.0) (&l)
+  assert! \-> c.zoom < readable
+  assert! \-> l.bodies.values ().all (\b -> on_screen (&c) b)
+
+test "the camera on one host: all of it while that reads, else its sessions, never smaller than readable"
+  -- A small region: the whole of it.
+  small = fitted_to (camera 800.0 600.0) (&strewn 1500.0) "h"
+  assert! \-> small.zoom >= readable
+  assert! \-> (strewn 1500.0).bodies.values ().all (\b -> on_screen (&small) b)
+  -- A huge one: its session, readable.
+  l = strewn 9000.0
+  big = fitted_to (camera 800.0 600.0) (&l) "h"
+  assert! \-> big.zoom >= readable && on_screen (&big) (&l.bodies["a"])
+  -- Its sessions too far apart: the least readable zoom, on them.
+  mut far = strewn 9000.0
+  far.bodies.insert ("b".to_string ()) (box_at 8000.0 8000.0 280.0 112.0 Role::Card (Some ("h".to_string ())))
+  assert_eq! \-> (fitted_to (camera 800.0 600.0) (&far) "h").zoom \-> readable
+  -- A huge region with no session in it: the least readable zoom, on its middle.
+  mut bare = Layout::default ()
+  bare.bodies.insert ("h".to_string ()) (box_at 0.0 0.0 9000.0 9000.0 Role::Region None)
+  lone = fitted_to (camera 800.0 600.0) (&bare) "h"
+  assert_eq! \-> (lone.zoom, lone.x) \-> (readable, 4500.0)
+  -- No such region: the camera as it was.
+  assert_eq! \-> fitted_to (camera 800.0 600.0) (&bare) "nope" \-> camera 800.0 600.0

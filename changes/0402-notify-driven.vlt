@@ -1,0 +1,13 @@
+-- What newly needs the person gets a desktop notification whose Show flies
+-- the camera there (src/ui.vlt, feed and notified; the model's notify.show).
+-- Under `--test-driver` nothing is notified at all (feed: `quiet`), and the
+-- BDD Driver runs without D-Bus, so the Show cannot be driven: the way in
+-- has no scenario. The driven app should keep what it would have notified
+-- as a driver node `notice:{node id}` (tag `notice`, its text the summary
+-- and body), and take a click on it as the notification's Show (to be
+-- listed in spec/ids.md with the change).
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0402-notify-driven" "A notification's Show can be driven" "The test driver suppresses notifications and has no stand-in for one, so nothing can exercise Show flying to what needs the person.") (&["permissions/needs/notify"])

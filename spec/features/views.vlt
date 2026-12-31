@@ -1,0 +1,327 @@
+-- Area: views. How much of the fleet is shown, and as what: the view
+-- switch (the graph, or the columns), the level of detail (Fleet, Host,
+-- Session), the chain of what live sessions use (repositories, branches,
+-- files, with the arrows between them: changes/0704-graph-chain), a long
+-- column of files by folder, and a host's summary far out
+-- (changes/0700-semantic-zoom).
+--
+-- On the evening demo (drakkar: s1 runs, s2 waits on a permission, two
+-- stopped, one idle; s2 is on a branch and edited two files under src/) and
+-- the crowded one (drakkar: five sessions, three of them on branches of
+-- three repositories with thirteen files between them; 4 repositories, 24
+-- branches and 24 files in all, most of them of sessions that went). Both
+-- are still under the driver: the evening's fit is 57 %, the crowded
+-- demo's 80 %.
+
+import id_vbdd::tree::{Feature, Scenario, Step, click, contains, equals, feature, given_act, given_fixture, key, lacks, rule, run_query, scenario, text, then, wheel}
+
+import crate::spec::steps::{act, clicks, has, lacks_node, presses, sees, settle, shows}
+
+joined : Vec Step -> Vec Step -> Vec Step
+joined base more =
+  mut s = base
+  s.extend more
+  s
+
+-- The zoom control reads `pct`.
+zoom_reads : &str -> Step
+zoom_reads pct = shows (text "#zoom-pct" pct)
+
+-- The breadcrumbs read `t` (the lens, then the selection's ancestors).
+crumbs_read : &str -> Step
+crumbs_read t = shows (text "#crumbs" t)
+
+-- The evening demo, its camera settled on the fit: the graph, the whole fleet.
+fitted : Vec Step
+fitted = [given_fixture "evening", settle 300, sees "#node:agent:s2", zoom_reads "55%", has ".vb.v-graph.on", has ".vb.l-fleet.on"].to_vec ()
+
+-- The view file, read now; `none` when there is none.
+const READ_VIEW : &str = "cat $ROOT/state-home/vatlas/view 2>/dev/null || echo none"
+
+view_kept : &str -> Step
+view_kept t = then (run_query (&["sh", "-c", READ_VIEW])) (equals t)
+
+-- The view switch ------------------------------------------------------------
+
+switch_click : Scenario
+switch_click = scenario "click" "Columns takes the canvas's place, with none of the graph's controls; Graph brings the graph back as it was" (joined (fitted ()) ([
+    lacks_node "#columns",
+    clicks (&["view.columns"]) "#view-columns",
+    has ".vb.v-columns.on",
+    lacks_node ".vb.v-graph.on",
+    shows (text "#columns-title" "Columns"),
+    sees "#col-0",
+    sees "#cols-pane",
+    lacks_node "#canvas",
+    lacks_node "#node:agent:s2",
+    lacks_node "#hot:minimap",
+    lacks_node "#zoom",
+    lacks_node "#level",
+    sees "#rail",
+    sees "#search",
+    clicks (&["view.graph"]) "#view-graph",
+    has ".vb.v-graph.on",
+    lacks_node "#columns",
+    sees "#node:agent:s2",
+    zoom_reads "55%",
+  ].to_vec ()))
+
+switch_key : Scenario
+switch_key = scenario "key" "V switches to the columns and back; there F and Esc do nothing to the graph" (joined (fitted ()) ([
+    given_act (click "#node:agent:s2"),
+    settle 300,
+    has ".card.agent.selected",
+    presses (&["app.key", "key.view@=graph"]) "v",
+    has ".vb.v-columns.on",
+    sees "#columns",
+    lacks_node "#canvas",
+    given_act (key "f"),
+    given_act (key "Escape"),
+    sees "#columns",
+    presses (&["app.key", "key.view@=columns"]) "V",
+    has ".vb.v-graph.on",
+    lacks_node "#columns",
+    -- The graph is as it was left: s2 still selected.
+    has ".card.agent.selected",
+    has "#crumb-agent:s2",
+  ].to_vec ()))
+
+switch_kept : Scenario
+switch_kept = scenario "kept" "the view chosen is kept for the next launch, beside the zoom" (joined (fitted ()) ([
+    view_kept "none",
+    clicks (&["view.columns"]) "#view-columns",
+    view_kept "columns",
+    clicks (&["view.graph"]) "#view-graph",
+    view_kept "graph",
+  ].to_vec ()))
+
+-- The level of detail --------------------------------------------------------
+
+level_host : Scenario
+level_host = scenario "host" "Host frames the first host with sessions and selects it; the breadcrumbs name it" (joined (fitted ()) ([
+    crumbs_read "Everything",
+    clicks (&["level.host@=first"]) "#level-host",
+    settle 400,
+    has ".vb.l-host.on",
+    lacks_node ".vb.l-fleet.on",
+    crumbs_read "Everything / drakkar",
+    has ".region.host.selected",
+    zoom_reads "67%",
+    sees "#node:agent:s1",
+    sees "#node:agent:s2",
+  ].to_vec ()))
+
+level_host_selected : Scenario
+level_host_selected = scenario "host-selected" "with a host selected, Host frames that one" (joined (fitted ()) ([
+    given_act (click "#node:host:mimir"),
+    settle 300,
+    crumbs_read "Everything / mimir",
+    clicks (&["level.host@selected"]) "#level-host",
+    settle 400,
+    has ".vb.l-host.on",
+    crumbs_read "Everything / mimir",
+    zoom_reads "100%",
+    sees "#node:host:mimir",
+  ].to_vec ()))
+
+level_session : Scenario
+level_session = scenario "session" "Session opens the session that waits longest, in place; Fleet shows every host again" (joined (fitted ()) ([
+    lacks_node ".card.agent.open",
+    clicks (&["level.session@=waiting"]) "#level-session",
+    settle 400,
+    has ".vb.l-session.on",
+    has ".card.agent.waiting.open",
+    crumbs_read "Everything / drakkar / slot 2 / vgateway: refuse expired logins",
+    zoom_reads "100%",
+    sees "#hot:allow:perm:s2/2",
+    clicks (&["level.fleet"]) "#level-fleet",
+    settle 400,
+    has ".vb.l-fleet.on",
+    lacks_node ".vb.l-session.on",
+    crumbs_read "Everything",
+    sees "#node:host:mimir",
+    sees "#node:host:muninn",
+    sees "#node:agent:s1",
+    -- What was opened stays open: Fleet is where the camera is, not what is closed.
+    has ".card.agent.waiting.open",
+  ].to_vec ()))
+
+level_session_selected : Scenario
+level_session_selected = scenario "session-selected" "with a session selected, Session opens that one" (joined (fitted ()) ([
+    given_act (click "#node:agent:s1"),
+    settle 300,
+    clicks (&["level.session@selected"]) "#level-session",
+    settle 400,
+    has ".vb.l-session.on",
+    has ".card.agent.running.open",
+    crumbs_read "Everything / drakkar / slot 1 / vpilot: transcript facts",
+  ].to_vec ()))
+
+level_wheel : Scenario
+level_wheel = scenario "wheel" "the wheel still zooms, and the control follows: closer in is Host, fit is Fleet again" (joined (fitted ()) ([
+    act (&["canvas.wheel@=zooms"]) (wheel "#canvas" (-1) false),
+    zoom_reads "61%",
+    has ".vb.l-host.on",
+    lacks_node ".vb.l-fleet.on",
+    clicks (&["zoom.fit"]) "#zoom-fit",
+    zoom_reads "55%",
+    has ".vb.l-fleet.on",
+  ].to_vec ()))
+
+-- The chain ------------------------------------------------------------------
+
+-- The crowded demo, its camera settled on the fit.
+crowded : Vec Step
+crowded = [given_fixture "crowded", settle 300, sees "#node:agent:c1", sees "#node:agent:c5"].to_vec ()
+
+const C1_REPO : &str = "#link:agent:c1>repo:id_vatlas"
+
+const C1_FILE : &str = "#link:branch:id_vatlas/agent/v01-work>file:id_vatlas/src/part1.vlt"
+
+const C1_FOLDER : &str = "dir:branch:id_vatlas/agent/v01-work|src/"
+
+used_only : Scenario
+used_only = scenario "used" "only what a live session uses is on the canvas: of a host's 4 repositories, 24 branches and 24 files, the 3, 4 and 13 in use; nothing stands for the rest" (joined (crowded ()) ([
+    zoom_reads "77%",
+    sees "#node:repo:id_vatlas",
+    sees "#node:repo:id_vbdd",
+    sees "#node:repo:id_vgateway",
+    sees "#node:branch:id_vatlas/agent/v01-work",
+    sees "#node:file:id_vatlas/src/part1.vlt",
+    lacks_node "#node:repo:id_vpilot",
+    lacks_node "#node:branch:id_vatlas/agent/v03-work",
+    lacks_node "#node:file:id_vpilot/src/part6.vlt",
+    lacks_node "#node:pile:host:drakkar",
+    lacks_node "#hot:pile:host:drakkar",
+    shows (lacks "without a session"),
+    shows (lacks "Unfold"),
+  ].to_vec ()))
+
+chain_evening : Scenario
+chain_evening = scenario "chain" "a session's branch and its files are there without opening it: an arrow from its card to the branch, from the branch to each file, none past the branch" (joined (fitted ()) ([
+    lacks_node ".card.agent.open",
+    sees "#node:branch:agent/s2-gw-expiry",
+    sees "#node:file:src/proxy.vlt",
+    sees "#node:file:src/credential.vlt",
+    shows (text "#node:file:src/proxy.vlt" "src/proxy.vlt"),
+    sees "#link:agent:s2>branch:agent/s2-gw-expiry",
+    sees "#link:branch:agent/s2-gw-expiry>file:src/proxy.vlt",
+    sees "#link:branch:agent/s2-gw-expiry>file:src/credential.vlt",
+    lacks_node "#link:agent:s2>file:src/proxy.vlt",
+    -- Two files are chips of their own: no folder's row.
+    lacks_node ".folder",
+    -- Opened, the session keeps them where they are.
+    given_act (click "#level-session"),
+    settle 400,
+    has ".card.agent.waiting.open",
+    has "#node:file:src/proxy.vlt",
+    has "#link:branch:agent/s2-gw-expiry>file:src/proxy.vlt",
+  ].to_vec ()))
+
+arrows : Scenario
+arrows = scenario "arrows" "session to repository to branch to file: a repository two sessions use is there once, with an arrow from each and one on to the branch of each" (joined (crowded ()) ([
+    sees C1_REPO,
+    sees "#link:agent:c5>repo:id_vatlas",
+    sees "#link:agent:c5>repo:id_vgateway",
+    sees "#link:repo:id_vatlas>branch:id_vatlas/agent/v01-work",
+    sees "#link:repo:id_vatlas>branch:id_vatlas/agent/v02-work",
+    sees C1_FILE,
+    -- No arrow skips a column, and a session that uses nothing has none.
+    lacks_node "#link:agent:c1>branch:id_vatlas/agent/v01-work",
+    lacks_node "#link:repo:id_vatlas>file:id_vatlas/src/part1.vlt",
+    lacks_node "#link:agent:c2>repo:id_vatlas",
+  ].to_vec ()))
+
+lit : Scenario
+lit = scenario "selected" "the selected session's arrows are in the accent, down to its files; a repository selected lights what ends at it and what leaves it" (joined (crowded ()) ([
+    lacks_node ".link.lit",
+    shows (text C1_REPO ""),
+    given_act (click "#node:agent:c1"),
+    settle 300,
+    has ".card.agent.selected",
+    shows (text C1_REPO "selected"),
+    shows (text "#link:repo:id_vatlas>branch:id_vatlas/agent/v01-work" "selected"),
+    shows (text C1_FILE "selected"),
+    -- Another session's, and c5's to the same repository, are not.
+    shows (text "#link:agent:c3>repo:id_vbdd" ""),
+    shows (text "#link:agent:c5>repo:id_vatlas" ""),
+    given_act (click "#node:repo:id_vatlas"),
+    settle 300,
+    shows (text "#link:agent:c5>repo:id_vatlas" "selected"),
+    shows (text "#link:repo:id_vatlas>branch:id_vatlas/agent/v02-work" "selected"),
+    shows (text C1_FILE ""),
+  ].to_vec ()))
+
+far : Scenario
+far = scenario "far" "far out the chain is counted in its host's summary, and no arrow is drawn" (joined (crowded ()) ([
+    sees C1_REPO,
+    clicks (&["zoom.out"]) "#zoom-out",
+    settle 300,
+    clicks (&["zoom.out"]) "#zoom-out",
+    settle 300,
+    -- The host level still has them.
+    has ".vb.l-host.on",
+    sees C1_REPO,
+    clicks (&["zoom.out"]) "#zoom-out",
+    settle 300,
+    clicks (&["zoom.out"]) "#zoom-out",
+    settle 300,
+    clicks (&["zoom.out"]) "#zoom-out",
+    settle 300,
+    zoom_reads "25%",
+    lacks_node "link",
+    shows (contains "3 repositories · 4 branches · 13 files"),
+    shows (text "#canvas-text" "drakkar\n5 sessions · 3 running\n3 repositories · 4 branches · 13 files\nmimir\nelsewhere"),
+  ].to_vec ()))
+
+-- A long column of files -------------------------------------------------------
+
+files_by_folder : Scenario
+files_by_folder = scenario "folder" "a host's many files are rows under their folder's row, shown without opening a card; the row puts them away, one arrow to it standing for theirs, and shows them again" (joined (crowded ()) ([
+    lacks_node ".card.agent.open",
+    has (&"#node:{C1_FOLDER}"),
+    shows (text (&"#node:{C1_FOLDER}") "src/"),
+    shows (text "#node:file:id_vatlas/src/part1.vlt" "part1.vlt"),
+    sees C1_FILE,
+    clicks (&["files.folder@=open"]) (&"#hot:{C1_FOLDER}"),
+    lacks_node "#node:file:id_vatlas/src/part1.vlt",
+    lacks_node "#node:file:id_vatlas/src/part6.vlt",
+    has (&"#node:{C1_FOLDER}"),
+    lacks_node C1_FILE,
+    has (&"#link:branch:id_vatlas/agent/v01-work>{C1_FOLDER}"),
+    -- Another branch's folder is as it was.
+    has "#node:file:id_vbdd/src/part1.vlt",
+    clicks (&["files.folder@=closed"]) (&"#hot:{C1_FOLDER}"),
+    has "#node:file:id_vatlas/src/part1.vlt",
+    has "#node:file:id_vatlas/src/part6.vlt",
+    sees C1_FILE,
+  ].to_vec ()))
+
+-- Far out ----------------------------------------------------------------------
+
+summary : Scenario
+summary = scenario "summary" "far out a host is its summary: who waits, how many sessions and how many run, what they use there" (joined (fitted ()) ([
+    clicks (&["zoom.out"]) "#zoom-out",
+    settle 300,
+    clicks (&["zoom.out"]) "#zoom-out",
+    settle 300,
+    clicks (&["zoom.out"]) "#zoom-out",
+    settle 300,
+    zoom_reads "28%",
+    has ".vb.l-fleet.on",
+    shows (contains "drakkar"),
+    shows (contains "1 waiting"),
+    shows (contains "5 sessions · 1 running"),
+    shows (contains "1 branch · 2 files"),
+  ].to_vec ()))
+
+pub area : Feature
+area =
+  rules = [
+    rule "switch" "The view switch, first in the top bar: the graph, or the columns; V is its key; the choice is kept" ([switch_click (), switch_key (), switch_kept ()].to_vec ()),
+    rule "level" "Fleet, Host, Session: the bar's control flies to that level of detail and shows where the camera is" ([level_host (), level_host_selected (), level_session (), level_session_selected (), level_wheel ()].to_vec ()),
+    rule "chain" "What live sessions use is a chain right of their host's sessions: repositories, branches, files, an arrow from each to the next; what no session uses is not listed" ([used_only (), chain_evening (), arrows (), lit (), far ()].to_vec ()),
+    rule "files" "A long column of files is rows by folder" ([files_by_folder ()].to_vec ()),
+    rule "fleet" "Far out a host is its summary" ([summary ()].to_vec ()),
+  ].to_vec ()
+  feature "views" "Views: the graph or the columns, the level of detail, the chain of what sessions use" rules

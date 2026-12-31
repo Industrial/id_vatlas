@@ -207,7 +207,7 @@ fit =
     settle 400,
     presses (&["app.key", "key.fit"]) "f",
     settle 400,
-    shows (text "#zoom-pct" "65%"),
+    shows (text "#zoom-pct" "55%"),
   ].to_vec ()
   scenario "fit" "F fits the graph again after a zoom" steps
 

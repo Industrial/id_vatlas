@@ -1,0 +1,65 @@
+-- A chat is drawn by one painter, in the graph's open card and in the
+-- Columns view's pane; that painter keeps everything inside the card; and
+-- a session's directory is entered from its chat.
+--
+-- What a card holds (src/scene.vlt):
+-- - A tool's output that redrew one line with carriage returns (a build's
+--   progress) shows each line as it ended, not every state on top of the
+--   others (`settled`).
+-- - A permission request stays in its block: a path under the session's
+--   directory is said from there, a long word is broken at the block's
+--   width (four lines at most), "Always for RULE" names a long rule by its
+--   start and its end, and the answers that do not fit one row go on the
+--   next (`permission`, `flowed`).
+-- - A tool call that names nothing yet (it waits on the person) says what
+--   its session's pending request asks for: no bare "Read" row
+--   (`with_asked`).
+-- - A session with no title and a label that is its number alone ("· 1") is
+--   named by its first prompt, else "untitled · 1": in its card, its open
+--   chat, its row in the Columns view and its breadcrumb (`session_title`).
+-- - An edge with one end off screen is not drawn while no card is open (the
+--   long grey curve that left a slot's card for a pull request out of
+--   sight); a branch's (forked from, spawned) still is.
+-- - The bar's search box is one line always: its width is said by the shell
+--   (382 px, giving way with long breadcrumbs to 140), its hint cut to it
+--   with an ellipsis (src/nav.vlt, `search_box`).
+--
+-- The Columns view's pane (src/columns.vlt):
+-- - A picked session's chat is the graph's open card, painted in the pane
+--   (`pane_marks`: the same marks at 100 %, in the pane's box). The pane's
+--   own DOM chat is gone, and with it `cols-chat-title`, `cols-thread`,
+--   `cols-perm`, `cols-allow`, `cols-composer`, `cols-send`, `cols-stop`,
+--   `cols-interrupt` and the rest: the pane's parts are the canvas's
+--   (`hot:allow:…`, `hot:stop:…`, `composer-{card}`, `reason-{request}`).
+-- - So it has what the card has: the request under the reply it follows
+--   (not over it), the composer's placeholder, Stop that asks first (Stop
+--   again takes it back; there is no Cancel), a wheel that scrolls the
+--   thread, the prompt rows' fork, retry and edit.
+-- - Esc interrupts the running session the pane shows, as its composer
+--   says ("Esc interrupts"); there is no Interrupt button.
+--
+-- A session's directory (src/chat.vlt, src/state.vlt, src/ui.vlt):
+-- - An open chat's header has a directory chip after its tags (said from
+--   `~`; its icon beside Fork where the tags leave no room). A click opens
+--   the directory field under the header, with the directory in it; `/cd
+--   PATH` in the composer opens it with PATH. What it opens with is painted
+--   in the field and its text box is after it (a text box cannot be given
+--   its caret at the end of a text it starts with): typing goes on at the
+--   path's end, and Backspace in the empty box takes from the path.
+-- - Claude Code keeps the directory it was started in, so Enter in the
+--   field sends the session `/add-dir PATH` (as any prompt: vpilot types
+--   the line, and queues it while a turn runs). The chip then says "+1",
+--   and the field lists what was added. Esc, or the chip again, closes it.
+-- - "Start a new session here" opens the New session form for the session's
+--   host with the path as its directory, and the form says which session it
+--   stands beside (that one keeps its own directory).
+-- - In the New session form, `/cd PATH` as the first prompt is the
+--   directory the session starts in, not a prompt.
+-- - A session in a VM slot: the field says its paths are the guest's.
+-- - `--demo chat` is the evening with a session that shows all of the
+--   above (no title, a redrawn line, a bare Read, a very long path).
+
+import id_vbdd::change::{Change, adds, implemented, modifies}
+
+pub change : Change
+change = modifies (adds (implemented "0705-chat-and-dir" "One chat painter for the graph's card and the Columns view's pane, nothing drawn over anything else, and a session's directory entered from its chat" "In an open card a build's progress lines, a long path's request and its buttons were drawn over each other and out of the card; the Columns view drew the same chat a second way, with its own faults (a reply under the request, no placeholder, Esc that did not interrupt); and a session's directory could only be given before it started.") (&["cards/holds/hard", "cards/holds/shot", "columns/pane/same", "columns/pane/dir", "columns/new/cd", "composer/dir/chip", "composer/dir/add", "composer/dir/empty"])) (&["columns/lists/lists", "columns/lists/chain", "columns/pane/chat", "columns/pane/send", "columns/pane/allow", "columns/pane/always", "columns/pane/deny", "columns/pane/stop", "columns/pane/interrupt", "columns/pane/file", "columns/keys/arrows", "columns/new/start", "host-figures/chat/who"])

@@ -1,7 +1,7 @@
 //! Atlas: a native desktop graph browser for everything coding agents do.
 //!
 //! The source is Voltaic (`src/*.vlt`); `build.rs` compiles it into `OUT_DIR`
-//! and these `include!`s are the library.
+//! and `modules.rs`, its `include!`s, is the library.
 
 #![allow(
     clippy::match_like_matches_macro,
@@ -27,46 +27,7 @@
     clippy::large_enum_variant
 )]
 
-macro_rules! voltaic {
-    ($name:ident) => {
-        pub mod $name {
-            include!(concat!(env!("OUT_DIR"), "/", stringify!($name), ".rs"));
-        }
-    };
-}
-
-voltaic!(theme);
-voltaic!(icons);
-voltaic!(metrics);
-voltaic!(history);
-voltaic!(model);
-voltaic!(lens);
-voltaic!(layout);
-voltaic!(view);
-voltaic!(actions);
-voltaic!(common);
-voltaic!(demo);
-voltaic!(source);
-voltaic!(commands);
-voltaic!(vpilot);
-voltaic!(graph);
-voltaic!(mesh);
-voltaic!(fleet);
-voltaic!(query);
-voltaic!(chat);
-voltaic!(scene);
-voltaic!(paint);
-voltaic!(clock);
-voltaic!(motion);
-voltaic!(state);
-voltaic!(nav);
-voltaic!(ui);
-voltaic!(canvas);
-voltaic!(shot);
-voltaic!(cli);
-voltaic!(cpu);
-voltaic!(app);
-voltaic!(driver);
+include!("modules.rs");
 
 // The BDD tree (`spec/`, `changes/`: the interaction model, its lint, the
 // Driver, the scenarios) is built on id_vbdd, a dev-dependency: it lives in

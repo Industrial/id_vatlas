@@ -9,12 +9,11 @@
 # `mod __vlt_tests` and test-only helpers) runs from its attribute to the next
 # `}` in column 0, or is one line ending in `;`.
 #
-# The gate is the baseline rounded down (81.5% on 2026-12-28), so coverage
-# cannot regress; the target (Phase B of the BDD tests) is 95%. Raise the gate
-# as tests land, never lower it.
+# The gate is the target, 95% (Phase B of the BDD tests), reached on
+# 2026-12-31 at 96.8%. Never lower it.
 set -euo pipefail
 
-min=${1:-${COVERAGE_MIN:-81}}
+min=${1:-${COVERAGE_MIN:-95}}
 out=${COVERAGE_DIR:-target/coverage}
 mkdir -p "$out"
 
@@ -74,6 +73,6 @@ awk -v min="$min" -v table="$out/table.md" -v crate="$crate" -v src="$PWD/src/" 
       printf "coverage: %.1f%% of lines, under the gate of %s%%\n", pct, min
       exit 1
     }
-    printf "coverage: %.1f%% of lines (gate %s%%, target 95%%)\n", pct, min
+    printf "coverage: %.1f%% of lines (gate %s%%)\n", pct, min
   }
 ' "$out/lcov.info"

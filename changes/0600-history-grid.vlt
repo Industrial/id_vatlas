@@ -1,0 +1,15 @@
+-- Industrial/id_vatlas#58: a host whose repositories keep the branches and
+-- files of sessions that have since ended (drakkar: five sessions, some
+-- fifty chips) laid them out one per row under its sessions, a column
+-- 350 wide and thousands tall, and fit zoomed to 24 %: every session an icon
+-- dot. Now what sits in a region on its own wraps into a grid, the region's
+-- last column, beside the sessions (src/layout.vlt, loose_block), ordered
+-- repositories, branches, files; and fit never leaves the sessions as dots
+-- because of what is around them: when everything fits only under the hosts
+-- level (30 %) and the sessions alone fit above it, fit frames the sessions
+-- (src/view.vlt, fitted). `--demo crowded` is that host (src/demo.vlt).
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0600-history-grid" "A host's history wraps into a grid; fit keeps the sessions readable" "A host with many branch and file chips was one tall column and fit zoomed to 24 %, where nothing can be read.") (&["canvas/history/grid", "canvas/history/shot"])

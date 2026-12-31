@@ -1,0 +1,46 @@
+-- The graph showed what a session uses as chips beside its card, and
+-- everything no open session is linked to as one pile per host, a click
+-- away. Now it shows the same relation the Columns view lists
+-- (changes/0703-columns-chain), as a chain with arrows, and nothing else.
+--
+-- - In each host's region, right of its slots: a column of the
+--   repositories its live sessions use, a column of the branches, a column
+--   of the files (slots | repositories | branches | files; a kind with
+--   none takes no room). Each used thing is there once.
+-- - Arrows, with heads: from a session's card to each repository it uses,
+--   from a repository to each of its branches a session is on, from a
+--   branch to each file touched on it. With no repository known the arrow
+--   to a branch comes from the card; with no branch a file's comes from its
+--   repository, or from the card. An arrow whose straight way a card stands
+--   in runs over it, on a lane above the slots (src/layout.vlt, `lane_of`).
+-- - The graph has no edge from a file to a branch: a file is taken to be of
+--   the branches its session is on in the file's repository. A session on
+--   two branches of one repository shows its files there under both.
+-- - Only what a live session uses is laid out. A repository, a branch, a
+--   file or a worktree that no session uses, or only a stopped or an ended
+--   one, is not on the canvas at all: the pile is gone (`pile:{host}`, its
+--   hotspot, "N branches without a session", Unfold and Fold).
+-- - A session's files show without opening its card. More than eight in a
+--   host are rows by folder under their branch, its first folder open, the
+--   others closed; a click on a folder's row flips it, and one arrow to a
+--   closed row stands for its files' (`dir:{branch}|{folder}`).
+-- - Selecting a session puts its arrows in the accent, down to its files;
+--   selecting a repository, a branch or a file lights the arrows that end
+--   at it and leave it. The others are drawn quiet meanwhile.
+-- - Far out (the fleet level) no arrow is drawn, and a host's summary
+--   counts what is used there: "3 repositories · 4 branches · 13 files".
+-- - The edges that said this before ("on branch", "edited", in violet when
+--   a tool call of the open session did it) are not drawn: the arrows are.
+-- - Under the driver an arrow is a node, `link:{from}>{to}` (spec/ids.md).
+-- - The Columns view reads the same relation (`Layout.uses`, the live
+--   sessions' part), so a stopped session's columns are empty there too;
+--   and it lists every host again, with sessions or without: hosts are its
+--   root, and a host without a session is where its first one is started
+--   ("+ New session on mimir").
+-- - The regions are wider (the chain is in them): the evening demo fits at
+--   55 % in a 1400 px window (it was 65 %), the crowded one at 77 %.
+
+import id_vbdd::change::{Change, adds, implemented, modifies, removes}
+
+pub change : Change
+change = removes (modifies (adds (implemented "0704-graph-chain" "The graph shows what sessions use as a chain with arrows: session, repository, branch, file; what no session uses is not listed" "What a session works on was chips strewn beside its card, and what nobody uses was a pile to unfold: neither shows which session is on which repository, branch and file.") (&["views/chain/used", "views/chain/chain", "views/chain/arrows", "views/chain/selected", "views/chain/far"])) (&["views/files/folder", "views/fleet/summary", "canvas/history/grid", "canvas/history/shot", "cards/graph/waiting", "columns/lists/lists", "columns/lists/hosts", "columns/lists/unused", "columns/keys/arrows", "session-acts/slot/start", "lenses/rail/picks", "host-figures/graph/far", "host-figures/columns/row"])) (&["views/fold/pile", "views/fold/linked"])
