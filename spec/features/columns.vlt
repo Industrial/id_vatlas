@@ -1,0 +1,396 @@
+-- Area: columns. The Columns view (src/columns.vlt, changes/0701-columns):
+-- the fleet as Hosts › Sessions › Repositories › Branches › Files changed,
+-- and at the right the picked session (its chat, as the graph's card draws
+-- it: changes/0705-chat-and-dir), a picked file, or the New session form.
+--
+-- On the evening demo (drakkar: s2 waits on a permission to push, s1 runs,
+-- three more; muninn: a STIG check and an idle VM slot; mimir: no session)
+-- and the crowded one (drakkar: five sessions, three of them on a branch,
+-- with files; 4 repositories, 24 branches and 24 files in all, most of
+-- them of sessions that went).
+
+import id_vbdd::tree::{Feature, Scenario, Step, click, contains, feature, given_act, given_fixture, inject, key, lacks, rule, run_query, scenario, text, then, type_text}
+
+import crate::spec::steps::{act, clicks, has, lacks_node, presses, sees, settle, shows}
+
+joined : Vec Step -> Vec Step -> Vec Step
+joined base more =
+  mut s = base
+  s.extend more
+  s
+
+-- What is typed, exercising these model ids.
+types : &[&str] -> &str -> Step
+types ids t = act ids (type_text t)
+
+-- The evening demo, in the Columns view.
+evening : Vec Step
+evening = [given_fixture "evening", settle 300, clicks (&["view.columns"]) "#view-columns", sees "#columns"].to_vec ()
+
+-- The evening demo's columns with s2 picked: its chat in the pane.
+on_s2 : Vec Step
+on_s2 = joined (evening ()) ([clicks (&["cols.row@=session"]) "#cols-agent:s2", sees "#cols-chat", sees "#hot:allow:perm:s2/2"].to_vec ())
+
+-- The pointer moved over `sel`, no button held (the driver's own line).
+move_to : &str -> String
+move_to sel = "{{\"move\":{{\"sel\":\"{sel}\"}}}}"
+
+-- A column's count reads `t`.
+counts : usize -> &str -> Step
+counts col t = shows (text (&"#col-count-{col}") t)
+
+-- The file the directories last used are kept in, read now.
+const READ_DIRS : &str = "cat $ROOT/state-home/vatlas/dirs 2>/dev/null || echo none"
+
+dirs_have : &str -> Step
+dirs_have t = then (run_query (&["sh", "-c", READ_DIRS])) (contains t)
+
+-- The columns ------------------------------------------------------------------
+
+lists : Scenario
+lists = scenario "lists" "hosts, their sessions, and what the picked session is on: each a column with its count; a pick in one drives the next" (joined (evening ()) ([
+    counts 0 "3",
+    counts 1 "5",
+    sees "#cols-host:drakkar",
+    sees "#cols-host:muninn",
+    -- Nothing is picked yet: the columns after Sessions are empty.
+    counts 3 "0",
+    counts 4 "0",
+    sees "#cols-new",
+    sees "#cols-empty",
+    -- A host's row keeps a place for its load.
+    has "#host-sys-host:drakkar",
+    clicks (&["cols.row@=session"]) "#cols-agent:s2",
+    sees "#cols-chat",
+    shows (contains "waiting on you"),
+    sees "#cols-branch:agent/s2-gw-expiry",
+    sees "#cols-file:src/proxy.vlt",
+    sees "#cols-file:src/credential.vlt",
+    counts 3 "1",
+    counts 4 "2",
+    -- Another host: its sessions, its first one picked.
+    clicks (&["cols.row@=host"]) "#cols-host:muninn",
+    sees "#cols-agent:stig",
+    lacks_node "#cols-agent:s2",
+    lacks_node "#cols-file:src/proxy.vlt",
+    counts 1 "1",
+  ].to_vec ()))
+
+selection : Scenario
+selection = scenario "selection" "the session picked is the graph's selection too" (joined (on_s2 ()) ([
+    clicks (&["view.graph"]) "#view-graph",
+    has ".card.agent.selected",
+    has "#crumb-agent:s2",
+  ].to_vec ()))
+
+quiet_host : Scenario
+quiet_host = scenario "hosts" "every host is listed, with sessions or without: a host without one is picked, lists no session, and a new one is started there" (joined (evening ()) ([
+    counts 0 "3",
+    sees "#cols-host:mimir",
+    lacks_node "#cols-none",
+    lacks_node "#cols-linked",
+    lacks_node ".crow.more",
+    shows (lacks "without sessions"),
+    clicks (&["cols.row@=host"]) "#cols-host:mimir",
+    counts 1 "0",
+    counts 2 "0",
+    lacks_node "#cols-agent:s2",
+    sees "#cols-new",
+    clicks (&["cols.row@=new"]) "#cols-new",
+    shows (text "#cols-new-title" "New session on mimir"),
+  ].to_vec ()))
+
+unused : Scenario
+unused = scenario "unused" "a repository, a branch and a file no session uses are not listed: of the crowded host's 4 repositories, 24 branches and 24 files a session's columns have only its own" ([
+    given_fixture "crowded",
+    settle 300,
+    clicks (&["view.columns"]) "#view-columns",
+    counts 1 "5",
+    -- c2 uses nothing.
+    clicks (&["cols.row@=session"]) "#cols-agent:c2",
+    counts 2 "0",
+    counts 3 "0",
+    counts 4 "0",
+    lacks_node "#cols-repo:id_vatlas",
+    lacks_node "#cols-branch:id_vatlas/agent/v01-work",
+    lacks_node "#cols-file:id_vatlas/src/part1.vlt",
+    -- c1 is on one branch of id_vatlas and edited six files there.
+    given_act (click "#cols-agent:c1"),
+    counts 2 "1",
+    counts 3 "1",
+    counts 4 "6",
+    has "#cols-repo:id_vatlas",
+    has "#cols-branch:id_vatlas/agent/v01-work",
+    lacks_node "#cols-repo:id_vpilot",
+    lacks_node "#cols-branch:id_vatlas/agent/v02-work",
+    lacks_node "#cols-file:id_vbdd/src/part1.vlt",
+    lacks_node ".crow.more",
+    lacks_node "#cols-linked",
+    shows (lacks "without a session"),
+    shows (lacks "more on drakkar"),
+  ].to_vec ())
+
+-- The evening demo ten seconds on: its feed has said s2's branch is
+-- id_vgateway's.
+chain : Scenario
+chain = scenario "chain" "each column is of the pick before it: the picked session's repository, that one's branch the session is on, its files; another session, and they are that one's" (joined ([given_fixture "evening", settle 10000, clicks (&["view.columns"]) "#view-columns", sees "#columns"].to_vec ()) ([
+    clicks (&["cols.row@=session"]) "#cols-agent:s2",
+    counts 2 "1",
+    counts 3 "1",
+    counts 4 "2",
+    has "#cols-repo:id_vgateway",
+    shows (contains "id_vgateway"),
+    -- A file picked, then its repository again: the files start over, the chat is back.
+    given_act (click "#cols-file:src/proxy.vlt"),
+    sees "#cols-file-path",
+    clicks (&["cols.row@=repo"]) "#cols-repo:id_vgateway",
+    lacks_node "#cols-file-path",
+    sees "#cols-chat",
+    given_act (click "#cols-file:src/proxy.vlt"),
+    clicks (&["cols.row@=branch"]) "#cols-branch:agent/s2-gw-expiry",
+    lacks_node "#cols-file-path",
+    counts 4 "2",
+    -- A session that uses nothing: nothing of s2's stays.
+    given_act (click "#cols-agent:s1"),
+    counts 2 "0",
+    counts 3 "0",
+    counts 4 "0",
+    lacks_node "#cols-branch:agent/s2-gw-expiry",
+  ].to_vec ()))
+
+-- The pane ---------------------------------------------------------------------
+--
+-- A session's chat in the pane is the graph's open card, painted in the
+-- pane (src/columns.vlt, `pane_marks`): its hotspots are the canvas's
+-- (`#hot:allow:…`, `#hot:stop:…`), its composer and its reason field the
+-- shell's own (`#composer-{card}`, `#reason-{request}`).
+
+chat : Scenario
+chat = scenario "chat" "the picked session's chat, and its composer: the session's draft, sent with Enter" (joined (on_s2 ()) ([
+    shows (contains "git push -u origin agent/s2-gw-expiry"),
+    -- With nothing typed the composer says what it is for.
+    shows (contains "Reply, / for commands"),
+    act (&["cols.pane.hover"]) (inject (&move_to "#hot:allow:perm:s2/2")),
+    given_act (click "#composer-agent:s2"),
+    types (&["composer.type@open"]) "go on",
+    shows (text "#composer-agent:s2" "go on"),
+    presses (&["composer.send@waiting-prompt"]) "Enter",
+    shows (text "#composer-agent:s2" ""),
+    sees "#columns",
+  ].to_vec ()))
+
+send : Scenario
+send = scenario "send" "Send sends the draft" (joined (on_s2 ()) ([
+    given_act (click "#composer-agent:s2"),
+    given_act (type_text "and then push"),
+    clicks (&["cols.pane.click@=send"]) "#hot:send:agent:s2",
+    shows (text "#composer-agent:s2" ""),
+  ].to_vec ()))
+
+allow : Scenario
+allow = scenario "allow" "Allow once answers the request the session waits on" (joined (on_s2 ()) ([
+    clicks (&["cols.pane.click@=allow"]) "#hot:allow:perm:s2/2",
+    lacks_node "#hot:allow:perm:s2/2",
+    sees "#composer-agent:s2",
+  ].to_vec ()))
+
+always : Scenario
+always = scenario "always" "Always for … answers it, and the like of it" (joined (on_s2 ()) ([
+    shows (contains "Always for git push"),
+    clicks (&["cols.pane.click@=always"]) "#hot:always:perm:s2/2",
+    lacks_node "#hot:always:perm:s2/2",
+  ].to_vec ()))
+
+deny : Scenario
+deny = scenario "deny" "Deny with a reason opens its field: Esc closes it and the request still waits, Enter denies with what was typed" (joined (on_s2 ()) ([
+    clicks (&["cols.pane.click@=deny"]) "#hot:deny:perm:s2/2",
+    settle 50,
+    sees "#reason-perm:s2/2",
+    given_act (click "#reason-perm:s2/2"),
+    types (&["reason.type@reason"]) "not yet",
+    shows (text "#reason-perm:s2/2" "not yet"),
+    presses (&["reason.key@reason"]) "Escape",
+    settle 50,
+    lacks_node "#reason-perm:s2/2",
+    sees "#hot:allow:perm:s2/2",
+    given_act (click "#hot:deny:perm:s2/2"),
+    settle 50,
+    given_act (click "#reason-perm:s2/2"),
+    given_act (type_text "push from the release branch"),
+    presses (&["reason.deny@=typed"]) "Enter",
+    lacks_node "#hot:allow:perm:s2/2",
+    lacks_node "#reason-perm:s2/2",
+  ].to_vec ()))
+
+stop : Scenario
+stop = scenario "stop" "Stop asks first: Stop again takes it back, Stop session stops it" (joined (on_s2 ()) ([
+    clicks (&["cols.pane.click@=stop"]) "#hot:stop:agent:s2",
+    sees "#hot:stop!:agent:s2",
+    given_act (click "#hot:stop:agent:s2"),
+    lacks_node "#hot:stop!:agent:s2",
+    given_act (click "#hot:stop:agent:s2"),
+    clicks (&["cols.pane.click@=stop-confirm"]) "#hot:stop!:agent:s2",
+    lacks_node "#hot:stop!:agent:s2",
+    shows (contains "stopped"),
+  ].to_vec ()))
+
+interrupt : Scenario
+interrupt = scenario "interrupt" "Esc interrupts the running session the pane shows, as its composer says" (joined (evening ()) ([
+    clicks (&["cols.row@=session"]) "#cols-agent:s1",
+    shows (contains "Enter queues"),
+    shows (contains "Esc interrupts"),
+    presses (&["app.key", "key.escape@=pane"]) "Escape",
+    shows (contains "Enter sends"),
+    sees "#columns",
+  ].to_vec ()))
+
+file : Scenario
+file = scenario "file" "a file picked shows what was changed in it, with the way back to the chat" (joined (on_s2 ()) ([
+    clicks (&["cols.row@=file"]) "#cols-file:src/proxy.vlt",
+    shows (text "#cols-file-path" "src/proxy.vlt"),
+    sees "#cols-file",
+    lacks_node "#cols-chat",
+    clicks (&["cols.back"]) "#cols-back",
+    sees "#cols-chat",
+    lacks_node "#cols-file-path",
+  ].to_vec ()))
+
+-- The keys ---------------------------------------------------------------------
+
+arrows : Scenario
+arrows = scenario "arrows" "Up and Down go within a column and pick what they reach; Left and Right go between the columns; Enter picks" (joined (evening ()) ([
+    presses (&["app.key", "key.cols.down"]) "ArrowDown",
+    sees "#hot:stop:agent:s2",
+    given_act (key "ArrowDown"),
+    sees "#hot:stop:agent:s1",
+    presses (&["app.key", "key.cols.up"]) "ArrowUp",
+    sees "#hot:stop:agent:s2",
+    presses (&["app.key", "key.cols.left"]) "ArrowLeft",
+    has ".col.c0.focus",
+    -- Down the hosts: mimir (no session), then muninn.
+    given_act (key "ArrowDown"),
+    lacks_node "#cols-agent:s2",
+    given_act (key "ArrowDown"),
+    sees "#cols-agent:stig",
+    lacks_node "#cols-agent:s2",
+    presses (&["app.key", "key.cols.right"]) "ArrowRight",
+    has ".col.c1.focus",
+    given_act (key "ArrowUp"),
+    presses (&["app.key", "key.cols.enter@=new"]) "Enter",
+    shows (text "#cols-new-title" "New session on muninn"),
+  ].to_vec ()))
+
+typing : Scenario
+typing = scenario "typing" "in a field of the form a key is typing: no shortcut, no column key" (joined (evening ()) ([
+    clicks (&["cols.row@=new"]) "#cols-new",
+    given_act (click "#cols-new-branch"),
+    types (&["cols.field.type@=branch"]) "v",
+    shows (text "#cols-new-branch" "v"),
+    sees "#columns",
+    presses (&["cols.field.key"]) "ArrowDown",
+    sees "#cols-new-form",
+    shows (text "#cols-new-title" "New session on drakkar"),
+  ].to_vec ()))
+
+-- New session ------------------------------------------------------------------
+
+start : Scenario
+start = scenario "start" "the form starts a session in the host's idle VM slot; it comes up picked, the first prompt in its composer; the directory is kept for the host" (joined (evening ()) ([
+    dirs_have "none",
+    clicks (&["cols.row@=host"]) "#cols-host:muninn",
+    clicks (&["cols.row@=new"]) "#cols-new",
+    shows (text "#cols-new-title" "New session on muninn"),
+    shows (text "#cols-new-dir" "~/.dotfiles"),
+    sees "#cols-new-slot",
+    lacks_node "#cols-new-none",
+    given_act (click "#cols-new-dir"),
+    types (&["cols.field.type@=dir"]) "2",
+    shows (text "#cols-new-dir" "~/.dotfiles2"),
+    given_act (click "#cols-new-prompt"),
+    types (&["cols.field.type@=prompt"]) "Fix y",
+    clicks (&["cols.start@=free-slot"]) "#cols-start",
+    lacks_node "#cols-new-form",
+    shows (contains "Fix y"),
+    counts 1 "2",
+    dirs_have "~/.dotfiles2",
+    -- The slot is taken: the next one has nowhere to start.
+    given_act (click "#cols-new"),
+    sees "#cols-new-none",
+    shows (text "#cols-new-dir" "~/.dotfiles2"),
+  ].to_vec ()))
+
+no_slot : Scenario
+no_slot = scenario "no-slot" "a host with no idle VM slot says so, and Start starts nothing; Cancel closes the form" (joined (evening ()) ([
+    clicks (&["cols.row@=new"]) "#cols-new",
+    shows (text "#cols-new-none" "No free VM slot on drakkar. Sessions on demand need vpilot support (coming)."),
+    has ".btn.start.off",
+    clicks (&["cols.start@=no-slot"]) "#cols-start",
+    settle 50,
+    sees "#cols-new-form",
+    counts 1 "5",
+    dirs_have "none",
+    clicks (&["cols.cancel"]) "#cols-cancel",
+    lacks_node "#cols-new-form",
+  ].to_vec ()))
+
+-- The chat scene's columns (src/demo.vlt, `chat`), muninn's untitled
+-- session picked: its chat in the pane.
+on_stig : Vec Step
+on_stig = [given_fixture "chat", settle 300, clicks (&["view.columns"]) "#view-columns", given_act (click "#cols-host:muninn"), given_act (click "#cols-agent:stig"), sees "#cols-chat", sees "#hot:allow:perm:stig/1"].to_vec ()
+
+same : Scenario
+same = scenario "same" "the pane's chat is the graph's card: a long path asked for stays in its request, its answers on rows of their own; a line a build redrew shows as it ended; a Read that names nothing yet says what it asks for; a session with no title is named by its first prompt" (joined (on_stig ()) ([
+    shows (contains "Check the agent VM against the STIG"),
+    shows (contains "Read wants to run"),
+    shows (contains "scene_before_the_overlap_fix.rs"),
+    shows (lacks "untitled"),
+    sees "#hot:always:perm:stig/1",
+    sees "#hot:deny:perm:stig/1",
+    sees "#composer-agent:stig",
+    -- Its build's output, unfolded: the line it redrew is its last state.
+    given_act (click "#hot:row:tool:stig/1"),
+    shows (contains "Compiling 212/212"),
+    shows (lacks "Compiling 104/212"),
+  ].to_vec ()))
+
+dir : Scenario
+dir = scenario "dir" "the pane's directory chip opens the directory field; Start a new session here opens the New session form for that host, its directory the one typed, and says which session it stands beside" (joined (on_stig ()) ([
+    clicks (&["cols.pane.click@=dir"]) "#hot:cwd:agent:stig",
+    settle 50,
+    sees "#cwd-agent:stig",
+    -- The field opens with the session's directory, painted; its text box is for what is typed on after it.
+    shows (text "#cwd-agent:stig" ""),
+    shows (contains "a path here is the guest's"),
+    given_act (click "#cwd-agent:stig"),
+    -- Backspace in the empty box takes from the path: /work/dotfile, then typed on.
+    presses (&["cwd.backspace"]) "Backspace",
+    given_act (type_text "s/sub"),
+    shows (text "#cwd-agent:stig" "s/sub"),
+    clicks (&["chat.dir-new"]) "#hot:newhere:agent:stig",
+    shows (text "#cols-new-title" "New session on muninn"),
+    shows (text "#cols-new-dir" "/work/dotfiles/sub"),
+    sees "#cols-new-from",
+    lacks_node "#cwd-agent:stig",
+  ].to_vec ()))
+
+cd : Scenario
+cd = scenario "cd" "/cd PATH as the form's first prompt is where the session starts, not a prompt" (joined (evening ()) ([
+    given_act (click "#cols-host:muninn"),
+    given_act (click "#cols-new"),
+    given_act (click "#cols-new-prompt"),
+    given_act (type_text "/cd ~/src/x"),
+    clicks (&["cols.start@=free-slot"]) "#cols-start",
+    lacks_node "#cols-new-form",
+    dirs_have "~/src/x",
+    shows (lacks "/cd"),
+  ].to_vec ()))
+
+pub area : Feature
+area =
+  rules = [
+    rule "lists" "Hosts, sessions, repositories, branches and files are columns of the one graph: every host is listed; each column after it lists what belongs to the pick before it, and only what a live session uses" ([lists (), selection (), quiet_host (), unused (), chain ()].to_vec ()),
+    rule "pane" "The pane is the picked session's chat as the graph's card draws it (its request, its composer, Stop), or a picked file" ([chat (), send (), allow (), always (), deny (), stop (), interrupt (), file (), same (), dir ()].to_vec ()),
+    rule "keys" "The arrow keys and Enter move through the columns; in a text box they are typing" ([arrows (), typing ()].to_vec ()),
+    rule "new" "New session: a form that starts one in the host's idle VM slot, or says there is none" ([start (), no_slot (), cd ()].to_vec ()),
+  ].to_vec ()
+  feature "columns" "Columns: the fleet as lists, and the picked session beside them" rules

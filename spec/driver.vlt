@@ -81,9 +81,11 @@ pub data Setup
 pub setup_of : &str -> Result Setup String
 setup_of name =
   (base, play) = (name.split_once ':').unwrap_or ((name, ""))
+  -- mesh, mesh-nocookie, graph-away: a daemon and a remote (`fleet_setup`).
+  | fleet_base base = fleet_setup base play
   | !play.is_empty () && base != "vpilot" && base != "graph" && base != "graph-noblobs" = Err "fixture {name}: only vpilot and graph take a play"
   | base == "default" || base == "evening" = Ok $ demo_setup "evening"
-  | base == "fleet" || base == "target"    = Ok $ demo_setup base
+  | base == "fleet" || base == "target" || base == "crowded" || base == "figures" || base == "chat" = Ok $ demo_setup base
   | base == "vpilot"                       = daemon_setup play false
   -- graph-noblobs: the same, but its daemon cannot keep long texts (its
   -- blobs directory is a file, `prepared`): the graph names blobs not there.
@@ -94,7 +96,7 @@ setup_of name =
     graph = false,
     vatlas = false,
   }
-  | _                                      = Err "no fixture {name} (evening, fleet, target, vpilot[:PLAY], graph[:PLAY], graph-noblobs[:PLAY], none)"
+  | _                                      = Err "no fixture {name} (evening, fleet, target, crowded, figures, chat, vpilot[:PLAY], graph[:PLAY], graph-noblobs[:PLAY], none)"
 
 demo_setup : &str -> Setup
 demo_setup d = Setup {
@@ -273,7 +275,7 @@ vatlas_args s root graph window =
       "--vpilot".to_string (),
       "{root}run/api.sock",
     ].to_vec ())
-  | s.play.is_some () = args.extend (["--vpilot".to_string (), "{root}run/api.sock"].to_vec ())
+  | s.play.is_some () && !fleet_meshed s = args.extend (["--vpilot".to_string (), "{root}run/api.sock"].to_vec ())
   args
 
 -- The scratch environment every program of a fixture runs in.
@@ -370,24 +372,12 @@ prepared p fixture mode = rust
           std::fs::write(root.join("state/blobs"), "not a directory\n").map_err(|e| format!("state/blobs: {e}"))?;
       }
       let graph = format!("127.0.0.1:{}", free_port()?);
-      let args: Vec<String> = [
-          "daemon", "--socket", &at("run/api.sock"), "--hook-socket", &at("run/hook.sock"),
-          "--claude", &at("bin/claude"), "--vagent", &at("bin/vagent"),
-          "--state-dir", &at("state"), "--runtime-dir", &at("run"), "--facts", &at("state/facts.jsonl"),
-          "--graph", &at("state/graph"), "--graph-listen", &graph, "--graph-token", &at("run/graph.token"),
-          "--host", "bdd", "--mesh-listen", "off",
-      ].iter().map(|s| s.to_string()).collect();
-      let log = std::fs::File::create(root.join("daemon.log")).map_err(|e| format!("the daemon's log: {e}"))?;
-      let mut cmd = std::process::Command::new(&p.vpilot);
-      cmd.args(&args)
-          .env("VPILOT_PLAY", at("play/script"))
-          .env("VPILOT_PLAY_LOG", at("play/log"))
-          .env("VPILOT_PLAY_DIR", at("play"))
-          .stdin(std::process::Stdio::null())
-          .stdout(log.try_clone().map_err(|e| format!("the daemon's log: {e}"))?)
-          .stderr(log);
-      scratched(&mut cmd, &root_s, "");
-      lab.daemon = Some(cmd.spawn().map_err(|e| format!("starting the daemon ({}): {e}", p.vpilot))?);
+      // A mesh fixture's daemon also listens on the mesh ($MESH), pinned to vatlas's node.
+      let mesh = if fixture.starts_with("mesh") { fleet_mesh_made(&p.vpilot, &root_s, !fixture.starts_with("mesh-nocookie"))? } else { String::new() };
+      lab.daemon = Some(fleet_daemon_spawned(&p.vpilot, &root_s, &graph, &mesh)?);
+      if !mesh.is_empty() {
+          lab.vars.insert("MESH".to_string(), mesh);
+      }
       lab.vars.insert("GRAPH".to_string(), graph.clone());
       lab.graph = graph;
   }
@@ -476,14 +466,34 @@ bound p args out = rust
   }
   let id = serde_json::from_str::<serde_json::Value>(out.trim()).ok().and_then(|v| v["id"].as_str().map(str::to_string));
   if let (Some(id), Ok(mut lab)) = (id, p.lab.lock()) {
-      let n = lab.vars.keys().filter(|k| k.starts_with('S')).count();
-      lab.vars.insert(format!("S{}", n.max(1)), id.clone());
+      let name = next_session_var(&lab.vars);
+      lab.vars.insert(name, id.clone());
       lab.vars.insert("S".to_string(), id);
   }
+
+-- The name the next started session gets: S1, then S2, … Only `S` and a
+-- number is a session's ($SPEC is not: counted, it made the second session
+-- $S3, and `$S2` was read as `$S` then "2").
+pub next_session_var : &BTreeMap String String -> String
+next_session_var vars =
+  started = (vars.keys ().filter (\k -> (k.strip_prefix 'S').is_some_and (\d -> !d.is_empty () && d.chars ().all (\c -> c.is_ascii_digit ())))).count ()
+  "S{started + 1}"
+
+test "started sessions are $S1, $S2, … whatever other variables start with S"
+  mut vars = BTreeMap::new ()
+  vars.insert ("SPEC".to_string ()) ("/spec".to_string ())
+  assert_eq! \-> next_session_var (&vars) \-> "S1"
+  vars.insert ("S1".to_string ()) ("v1-1".to_string ())
+  vars.insert ("S".to_string ()) ("v1-1".to_string ())
+  assert_eq! \-> next_session_var (&vars) \-> "S2"
 
 -- A CLI act: it must succeed (or, after "!", must fail); kept for `query Output`.
 pub cli_acted : &Atlas -> &[String] -> Result () String
 cli_acted p args = rust
+  // `daemon stop|start|pause|resume`: the fixture's daemon itself (`fleet_daemon_act`).
+  if args.first().map(String::as_str) == Some("daemon") {
+      return fleet_daemon_act(p, args.get(1).map(String::as_str).unwrap_or(""));
+  }
   let (refusal, args) = match args.split_first() {
       Some((bang, rest)) if bang == "!" => (true, rest),
       _ => (false, args),
@@ -567,7 +577,8 @@ launched p mode = rust
   if !lab.setup.vatlas {
       return Ok(());
   }
-  let args = vatlas_args(&lab.setup, &lab.root, &lab.graph, mode == Mode::Window);
+  // A fleet fixture's remote names $MESH and $ROOT (`fleet_setup`).
+  let args: Vec<String> = vatlas_args(&lab.setup, &lab.root, &lab.graph, mode == Mode::Window).iter().map(|a| substituted(&lab.vars, a)).collect();
   let log = std::fs::File::create(format!("{}vatlas.log", lab.root)).map_err(|e| format!("vatlas's log: {e}"))?;
   let mut cmd = std::process::Command::new(&p.vatlas);
   cmd.args(&args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(log);
@@ -833,6 +844,153 @@ atlases vatlas vpilot = Drivers {
     vpilot,
   }),
 }
+
+-- fleet: the fixtures of the fleet area (spec/features/fleet.vlt), a daemon
+-- and a remote each:
+--
+--   mesh[:PLAY]           the daemon also serves the mesh ($MESH, loopback;
+--                         its mesh directory $ROOTmesh/daemon) as host `bdd`;
+--                         vatlas has no source here and one remote, `--remote
+--                         bdd=$MESH --mesh-dir $ROOTmesh/atlas` (each node's
+--                         certificate pinned in the other's peers, one cookie)
+--   mesh-nocookie[:PLAY]  the same, but vatlas's mesh directory has no cookie
+--                         yet (it is kept in $ROOTmesh/cookie): the remote is
+--                         not reachable until a scenario copies it in
+--   graph-away[:PLAY]     `graph`, and a remote nobody answers for (`--remote
+--                         away=127.0.0.1:9`, no mesh directory)
+--
+-- and `act (Cli ["daemon", VERB])` on the fixture's daemon itself: `stop`
+-- (SIGINT, waited for), `start` (the same daemon again, on the same
+-- addresses and directories), `pause` and `resume` (SIGSTOP, SIGCONT: a host
+-- that stops answering, and answers again).
+pub fleet_base : &str -> bool
+fleet_base base = base == "mesh" || base == "mesh-nocookie" || base == "graph-away"
+
+-- A fleet fixture's setup: a daemon's, and the remote in vatlas's arguments
+-- ($MESH and $ROOT are replaced when vatlas starts).
+pub fleet_setup : &str -> &str -> Result Setup String
+fleet_setup base play = rust
+  let graph = base == "graph-away";
+  let more: &[&str] = if graph {
+      &["--remote", "away=127.0.0.1:9", "--mesh-dir", "$ROOTmesh/none"]
+  } else {
+      &["--remote", "bdd=$MESH", "--mesh-dir", "$ROOTmesh/atlas"]
+  };
+  daemon_setup(play, graph).map(|s| Setup { source: more.iter().map(|a| a.to_string()).collect(), ..s })
+
+-- Whether a setup's only source is its daemon over the mesh (no `--vpilot`).
+pub fleet_meshed : &Setup -> bool
+fleet_meshed s = s.source.iter ().any (\a -> a == "bdd=$MESH")
+
+-- The cookie a mesh fixture's nodes share.
+pub const FLEET_COOKIE : &str = "a-bdd-cookie-of-thirty-two-bytes-or-more"
+
+-- A mesh fixture's two mesh directories made (`vpilot mesh-id` makes each
+-- node's certificate and says its fingerprint; both are pinned in both), the
+-- cookie in the daemon's and (with `cookie`) in vatlas's, else kept aside.
+-- Returned: the address the daemon's mesh listens on.
+fleet_mesh_made : &str -> &str -> bool -> Result String String
+fleet_mesh_made vpilot root cookie = rust
+  use std::os::unix::fs::PermissionsExt;
+  let dirs = [format!("{root}mesh/daemon"), format!("{root}mesh/atlas")];
+  let mut pins = String::new();
+  for d in &dirs {
+      std::fs::create_dir_all(d).map_err(|e| format!("{d}: {e}"))?;
+      std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{d}: {e}"))?;
+      let said = ran(vpilot, &["--mesh-dir".to_string(), d.clone(), "mesh-id".to_string()], root, "", true)?;
+      if said.exit != Some(0) {
+          return Err(format!("vpilot mesh-id in {d}: {}", said.text.trim()));
+      }
+      pins.push_str(said.text.split_whitespace().next().unwrap_or(""));
+      pins.push('\n');
+  }
+  for d in &dirs {
+      std::fs::write(format!("{d}/peers"), &pins).map_err(|e| format!("{d}/peers: {e}"))?;
+  }
+  let kept = if cookie { format!("{}/cookie", dirs[1]) } else { format!("{root}mesh/cookie") };
+  for f in [format!("{}/cookie", dirs[0]), kept] {
+      std::fs::write(&f, FLEET_COOKIE).map_err(|e| format!("{f}: {e}"))?;
+  }
+  Ok(format!("127.0.0.1:{}", free_port()?))
+
+-- The fixture's daemon started in the scratch root `root`: its graph on
+-- `graph`, its mesh on `mesh` (empty: off). Its log is appended to (a
+-- scenario may start it again).
+fleet_daemon_spawned : &str -> &str -> &str -> &str -> Result std::process::Child String
+fleet_daemon_spawned vpilot root graph mesh = rust
+  let at = |rel: &str| format!("{root}{rel}");
+  let mut args: Vec<String> = [
+      "daemon", "--socket", &at("run/api.sock"), "--hook-socket", &at("run/hook.sock"),
+      "--claude", &at("bin/claude"), "--vagent", &at("bin/vagent"),
+      "--state-dir", &at("state"), "--runtime-dir", &at("run"), "--facts", &at("state/facts.jsonl"),
+      "--graph", &at("state/graph"), "--graph-listen", graph, "--graph-token", &at("run/graph.token"),
+      "--host", "bdd", "--mesh-listen", if mesh.is_empty() { "off" } else { mesh },
+  ].iter().map(|s| s.to_string()).collect();
+  if !mesh.is_empty() {
+      args.extend(["--mesh-dir".to_string(), at("mesh/daemon")]);
+  }
+  let log = std::fs::OpenOptions::new().create(true).append(true).open(at("daemon.log")).map_err(|e| format!("the daemon's log: {e}"))?;
+  let mut cmd = std::process::Command::new(vpilot);
+  cmd.args(&args)
+      .env("VPILOT_PLAY", at("play/script"))
+      .env("VPILOT_PLAY_LOG", at("play/log"))
+      .env("VPILOT_PLAY_DIR", at("play"))
+      .stdin(std::process::Stdio::null())
+      .stdout(log.try_clone().map_err(|e| format!("the daemon's log: {e}"))?)
+      .stderr(log);
+  scratched(&mut cmd, root, "");
+  cmd.spawn().map_err(|e| format!("starting the daemon ({vpilot}): {e}"))
+
+-- `daemon VERB` on the fixture's daemon: stop (interrupted and waited for:
+-- it stops its sessions and removes its sockets), start (again, as it was
+-- started), pause and resume (it stops answering, and answers again).
+fleet_daemon_act : &Atlas -> &str -> Result () String
+fleet_daemon_act p verb = rust
+  let mut guard = p.lab.lock().map_err(|_| "the lab's lock".to_string())?;
+  let lab = &mut *guard;
+  if lab.setup.play.is_none() {
+      return Err("daemon: this fixture runs no daemon".to_string());
+  }
+  let signal = |child: &std::process::Child, s: i32| {
+      // SAFETY: kill(2) on our own child's pid.
+      unsafe { libc::kill(child.id() as i32, s) };
+  };
+  match (verb, lab.daemon.take()) {
+      ("stop", Some(mut child)) => {
+          signal(&child, libc::SIGINT);
+          child.wait().map(|_| ()).map_err(|e| format!("daemon stop: {e}"))
+      }
+      ("pause", Some(child)) | ("resume", Some(child)) => {
+          signal(&child, if verb == "pause" { libc::SIGSTOP } else { libc::SIGCONT });
+          lab.daemon = Some(child);
+          Ok(())
+      }
+      ("start", None) => {
+          let mesh = lab.vars.get("MESH").cloned().unwrap_or_default();
+          lab.daemon = Some(fleet_daemon_spawned(&p.vpilot, &lab.root, &lab.graph, &mesh)?);
+          Ok(())
+      }
+      (_, held) => {
+          let running = held.is_some();
+          lab.daemon = held;
+          Err(format!("daemon {verb}: stop, pause and resume need it running, start needs it stopped (running: {running})"))
+      }
+  }
+
+test "fleet fixtures: a daemon and a remote; only the mesh ones leave the daemon's socket out"
+  m = (setup_of "mesh:idle").unwrap ()
+  assert_eq! \-> (m.play.clone (), m.graph) \-> (Some ("idle".to_string ()), false)
+  assert! \-> fleet_meshed (&m)
+  assert! \-> !(vatlas_args (&m) "/r/" "127.0.0.1:9" false).contains (&"--vpilot".to_string ())
+  assert! \-> (vatlas_args (&m) "/r/" "127.0.0.1:9" false).contains (&"bdd=$MESH".to_string ())
+  assert_eq! \-> setup_of "mesh-nocookie" \-> setup_of "mesh"
+  a = (setup_of "graph-away:cards").unwrap ()
+  assert! \-> a.graph && !fleet_meshed (&a)
+  assert! \-> (vatlas_args (&a) "/r/" "127.0.0.1:9" false).contains (&"away=127.0.0.1:9".to_string ())
+  assert! \-> (vatlas_args (&a) "/r/" "127.0.0.1:9" false).contains (&"--vpilot".to_string ())
+  assert! \-> (setup_of "mesh:nope").is_err ()
+  p = atlas ("/x/vatlas".to_string ()) ("/x/vpilot".to_string ())
+  assert! \-> (cli_acted (&p) (&["daemon".to_string (), "stop".to_string ()])).is_err ()
 
 test "fixtures: the demos, a daemon with a play, none; anything else is refused"
   assert! \-> (setup_of "default").map (\s -> s.source) == Ok (["--demo".to_string (), "evening".to_string ()].to_vec ())

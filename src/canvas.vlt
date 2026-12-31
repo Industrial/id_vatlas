@@ -29,6 +29,9 @@ pub data GraphCanvas
   -- ATLAS_CAPTURE=FILE: write the first frame with the graph drawn on the GPU as a PNG
   -- (a check that the window path paints; compositors may refuse screen capture).
   pub capture (Option String)
+  -- Whether it paints the Columns view's chat pane (a part of the canvas's
+  -- box) and not the whole canvas.
+  pub pane   bool
 
 instance CustomPaintSource GraphCanvas
     resume : &mut Self -> &DeviceHandle -> ()
@@ -56,24 +59,7 @@ instance CustomPaintSource GraphCanvas
     render : &mut Self -> CustomPaintCtx<'_> -> u32 -> u32 -> f64 -> Option TextureHandle
     render it ctx width height scale = rust
       let mut ctx = ctx;
-      if width == 0 || height == 0 {
-          return None;
-      }
-      let lw = f64::from(width) / scale;
-      let lh = f64::from(height) / scale;
-      let atlas = match self.shared.lock() {
-          Ok(mut s) => {
-              s.size = (lw, lh);
-              s.atlas.clone()
-          }
-          Err(_) => None,
-      };
-      let marks = atlas.map(|a| marks_of(&sized(a, lw, lh))).unwrap_or_default();
-      let mut scene = Scene::new();
-      {
-          let mut painter = VelloScenePainter::new(&mut scene);
-          paint(&mut painter, &mut self.fonts, &marks, lw, lh, Affine::scale(scale), canvas_bg());
-      }
+      let (scene, drawn) = framed_part(&self.shared, &mut self.fonts, width, height, scale, self.pane)?;
       let gpu = self.gpu.as_mut()?;
       let fresh = !matches!(&gpu.target, Some((_, _, w, h)) if *w == width && *h == height);
       if fresh {
@@ -104,24 +90,76 @@ instance CustomPaintSource GraphCanvas
           antialiasing_method: AaConfig::Area,
       };
       gpu.renderer.render_to_texture(&gpu.device, &gpu.queue, &scene, &view, &params).ok()?;
-      if let Some(path) = self.capture.take_if(|_| marks.len() > 10) {
+      if let Some(path) = self.capture.take_if(|_| drawn > 10) {
           let written = captured(&gpu.device, &gpu.queue, texture, width, height, &path);
           eprintln!("vatlas: capture {path}: {written:?}");
       }
       Some(handle.clone())
 
+-- The paint source of the Columns view's chat pane.
+pub GraphCanvas::pane : Arc (Mutex Shared) -> GraphCanvas
+GraphCanvas::pane shared = GraphCanvas {
+  pane = true,
+  ...GraphCanvas::new shared
+}
+
 pub GraphCanvas::new : Arc (Mutex Shared) -> GraphCanvas
 GraphCanvas::new shared = GraphCanvas {
+  pane = false,
   shared,
   fonts = fonts (),
   gpu = None,
   capture = (std::env::var "ATLAS_CAPTURE").ok (),
 }
 
+-- A frame of `width` × `height` device pixels at `scale`, without a device:
+-- the canvas's size (logical pixels) written into the shared state, and that
+-- state's marks painted into a vello scene; with how many marks it drew.
+-- None for a canvas with no area.
+pub framed_scene : &Arc (Mutex Shared) -> &mut Fonts -> u32 -> u32 -> f64 -> Option (Scene, usize)
+framed_scene shared f width height scale = framed_part shared f width height scale false
+
+-- The same; with `pane` the frame is the Columns view's chat pane: only
+-- that part of the canvas's box (src/columns.vlt, `box_of_pane` says how
+-- large the box then is), the marks moved so the pane's corner is the
+-- frame's.
+pub framed_part : &Arc (Mutex Shared) -> &mut Fonts -> u32 -> u32 -> f64 -> bool -> Option (Scene, usize)
+framed_part shared fonts width height scale pane = rust
+  if width == 0 || height == 0 {
+      return None;
+  }
+  let lw = f64::from(width) / scale;
+  let lh = f64::from(height) / scale;
+  let (bw, bh) = if pane { crate::columns::box_of_pane(lw, lh) } else { (lw, lh) };
+  let atlas = match shared.lock() {
+      Ok(mut s) => {
+          s.size = (bw, bh);
+          s.atlas.clone()
+      }
+      Err(_) => None,
+  };
+  let marks = atlas.map(|a| marks_of(&sized(a, bw, bh))).unwrap_or_default();
+  let mut scene = Scene::new();
+  {
+      let mut painter = VelloScenePainter::new(&mut scene);
+      paint(&mut painter, fonts, &marks, bw, bh, Affine::scale(scale) * Affine::translate((lw - bw, lh - bh)), canvas_bg());
+  }
+  Some((scene, marks.len()))
+
+-- A texture's row in a buffer it is copied to: its bytes, padded to wgpu's
+-- 256-byte row alignment.
+pub padded_row : u32 -> u32
+padded_row width = ((width * 4).div_ceil 256) * 256
+
+-- The pixels of rows padded to `row` bytes, without the padding.
+pub unpadded : &[u8] -> u32 -> u32 -> u32 -> Vec u8
+unpadded padded row width height = rust
+  padded.chunks(row as usize).take(height as usize).flat_map(|r| r[..(width * 4) as usize].iter().copied()).collect()
+
 -- Copy a rendered texture back from the GPU and write it as a PNG.
 captured : &wgpu::Device -> &wgpu::Queue -> &wgpu::Texture -> u32 -> u32 -> &str -> Result () String
 captured device queue texture width height path = rust
-  let row = (width * 4).div_ceil(256) * 256;
+  let row = padded_row(width);
   let buffer = device.create_buffer(&wgpu::BufferDescriptor {
       label: Some("atlas capture"),
       size: u64::from(row * height),
@@ -142,14 +180,78 @@ captured device queue texture width height path = rust
   slice.map_async(wgpu::MapMode::Read, |_| ());
   device.poll(wgpu::PollType::Wait).map_err(|e| e.to_string())?;
   let data = slice.get_mapped_range();
-  let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-  for y in 0..height as usize {
-      let start = y * row as usize;
-      pixels.extend_from_slice(&data[start..start + (width * 4) as usize]);
-  }
-  let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-  let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
-  encoder.set_color(png::ColorType::Rgba);
-  encoder.set_depth(png::BitDepth::Eight);
-  let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-  writer.write_image_data(&pixels).map_err(|e| e.to_string())
+  crate::shot::png_to(&unpadded(&data, row, width, height), width, height, path)
+
+-- No device is opened here: only what the paint source is before Blitz
+-- resumes it, and after a suspend.
+test "the canvas's paint source starts with no GPU half, the shell's state, and has none after a suspend"
+  shared = Arc::new $ Mutex::new $ Shared::default ()
+  mut c = GraphCanvas::new (shared.clone ())
+  assert! \-> c.gpu.is_none ()
+  assert! \-> Arc::ptr_eq (&c.shared) (&shared)
+  assert_eq! \-> c.capture \-> (std::env::var "ATLAS_CAPTURE").ok ()
+  CustomPaintSource::suspend (&mut c)
+  assert! \-> c.gpu.is_none ()
+
+-- A shared state whose lock is poisoned: a painter died holding it.
+@cfg test
+dead_shared : Arc (Mutex Shared)
+dead_shared = rust
+  let shared = Arc::new(Mutex::new(Shared::default()));
+  let held = shared.clone();
+  let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+      let _guard = held.lock();
+      panic!("a painter died holding the shared state (this test's own panic)");
+  }));
+  shared
+
+test "a frame without a device: none for a canvas with no area, else the state's marks in a scene and the size written"
+  mut f = fonts ()
+  shared = Arc::new $ Mutex::new $ Shared::default ()
+  assert! \-> (framed_scene (&shared) (&mut f) 0 600 1.0).is_none ()
+  assert! \-> (framed_scene (&shared) (&mut f) 900 0 1.0).is_none ()
+  -- No area: the size is not written either.
+  assert_eq! \-> crate::ui::size_of (&shared) \-> (0.0, 0.0)
+  -- Nothing to draw yet: no marks, and the size in logical pixels.
+  bare = (framed_scene (&shared) (&mut f) 900 600 2.0).expect "a frame"
+  assert_eq! \-> bare.1 \-> 0
+  assert_eq! \-> crate::ui::size_of (&shared) \-> (450.0, 300.0)
+  a = (crate::shot::scene_wiring "evening" crate::lens::Lens::Everything None 900.0 600.0).initial
+  assert_eq! \-> crate::ui::published (&shared) (&a) \-> 1
+  want = (marks_of (&sized a 900.0 600.0)).len ()
+  drawn = (framed_scene (&shared) (&mut f) 1800 1200 2.0).expect "a frame"
+  assert! \-> drawn.1 > 10
+  assert_eq! \-> drawn.1 \-> want
+  assert! \-> drawn.0.encoding ().n_paths > bare.0.encoding ().n_paths
+  assert_eq! \-> crate::ui::size_of (&shared) \-> (900.0, 600.0)
+  -- The state cannot be read: a frame of the background alone.
+  lost = (framed_scene (&dead_shared ()) (&mut f) 900 600 1.0).expect "a frame"
+  assert_eq! \-> lost.1 \-> 0
+  -- The Columns view's pane: its frame is the pane's part of the canvas's
+  -- box, whose size it works out and writes (the pane is two fifths wide,
+  -- under the view's heading).
+  cols = crate::state::with_mode (crate::state::select ((crate::shot::scene_wiring "evening" crate::lens::Lens::Everything None 900.0 600.0).initial) ("agent:s2".to_string ())) crate::state::ViewMode::Columns
+  _ = crate::ui::published (&shared) (&cols)
+  pane = (framed_part (&shared) (&mut f) 360 554 1.0 true).expect "a frame"
+  assert_eq! \-> crate::ui::size_of (&shared) \-> (900.0, 600.0)
+  assert_eq! \-> pane.1 \-> (marks_of (&sized cols 900.0 600.0)).len ()
+  assert! \-> pane.1 > 10
+  assert! \-> (GraphCanvas::pane (shared.clone ())).pane && !(GraphCanvas::new (shared.clone ())).pane
+
+test "a texture's rows are padded to 256 bytes when copied back; the pixels without the padding are written as a PNG"
+  assert_eq! \-> [padded_row 0, padded_row 1, padded_row 64, padded_row 65, padded_row 900].to_vec () \-> [0, 256, 256, 512, 3840].to_vec ()
+  row = padded_row 2
+  pad = (std::iter::repeat_n 238 248).collect () : Vec u8
+  top = [255, 0, 0, 255, 0, 255, 0, 255].to_vec () : Vec u8
+  low = [0, 0, 255, 255, 255, 255, 255, 255].to_vec () : Vec u8
+  -- Three rows in the buffer, two high: the third is not the picture's.
+  bytes = [top.clone (), pad.clone (), low.clone (), pad.clone (), top.clone (), pad].concat ()
+  pixels = unpadded (&bytes) row 2 2
+  out = std::env::temp_dir ().join "vatlas-canvas-capture-{std::process::id ()}.png"
+  assert_eq! \-> crate::shot::png_to (&pixels) 2 2 (&out.to_string_lossy ()) \-> Ok (())
+  png = (std::fs::read (&out)).expect "the PNG"
+  assert! \-> png[1..4] == *b"PNG"
+  -- A path under a file is nowhere to write.
+  assert! \-> (crate::shot::png_to (&pixels) 2 2 (&(out.join "x.png").to_string_lossy ())).is_err ()
+  _ = std::fs::remove_file (&out)
+  assert_eq! \-> pixels \-> [top, low].concat ()

@@ -1,7 +1,387 @@
 -- Area: lenses. Lenses: the rail, the drawer, saved lenses.
 -- Its scenarios go in rules below; the area is one line in spec/suite.vlt.
+--
+-- All on the evening demo, still under the driver: s1 and STIG run, s2 waits
+-- on a permission, so what each lens shows is the same every run (Waiting on
+-- me: s2 and not s1; Running now: s1 and not s2; By repository: the branch
+-- and no file or issue; By ticket: the issue, no branch, and not mimir, which
+-- has nothing of it; Changed today: everything, the demo is one day).
+--
+-- A saved lens is Datalog (src/query.vlt), written in the drawer as `Name =
+-- rules` and appended to the lens file. The Driver gives every scenario a
+-- config home of its own ($ROOT/config), so that file is
+-- $ROOT/config/vatlas/lenses, never the person's. The + starts from a
+-- template with the caret at its start: Home, then Shift End, selects it, and what is
+-- typed next replaces it.
 
-import id_vbdd::tree::{Feature, feature}
+import id_vbdd::tree::{Feature, Scenario, Step, click, contains, count, equals, feature, given_act, given_fixture, key, key_with, rule, run_query, scenario, text, then, type_text}
+
+import crate::spec::steps::{act, clicks, has, lacks_node, presses, sees, settle, shows}
+
+-- What the + starts a lens from.
+const TEMPLATE : &str = "Name = show(X) :- kind(X, \"Agent\")."
+
+-- Every session, and nothing else but the hosts and slots they sit in.
+const AGENTS : &str = "Agents = show(A) :- kind(A, \"Agent\")."
+
+-- Every file.
+const FILES : &str = "Files = show(F) :- kind(F, \"File\")."
+
+-- Rules that parse and show nothing: no `show`.
+const NO_SHOW : &str = "Busy = busy(S) :- kind(S, \"Agent\")."
+
+-- The lens file, read now; `none` when there is none.
+const READ_FILE : &str = "cat $ROOT/config/vatlas/lenses 2>/dev/null || echo none"
+
+joined : Vec Step -> Vec Step -> Vec Step
+joined base more =
+  mut s = base
+  s.extend more
+  s
+
+-- The evening demo, its camera settled, no drawer.
+still : Vec Step
+still = [given_fixture "evening", settle 300, sees "#node:agent:s2", lacks_node "#drawer-lenses"].to_vec ()
+
+-- The evening demo with the lens drawer open (its slide over).
+drawer : Vec Step
+drawer = joined (still ()) ([given_act (click "#rail-lenses"), settle 400, sees "#drawer-lenses"].to_vec ())
+
+-- The drawer open and a lens being written: the template, focused.
+drafting : Vec Step
+drafting = joined (drawer ()) ([given_act (click "#drawer-add"), shows (text "#drawer-draft" TEMPLATE)].to_vec ())
+
+-- The draft replaced by `line`, typed.
+typed : &str -> Vec Step
+typed line = [
+    act (&["lenses.draft.key@draft"]) (key "Home"),
+    act (&["lenses.draft.key@draft"]) (key_with "End" (&["shift"])),
+    act (&["lenses.draft.type@draft", "lenses.draft.key@draft"]) (type_text line),
+    shows (text "#drawer-draft" line),
+  ].to_vec ()
+
+-- The same, as a given (exercising nothing).
+given_typed : &str -> Vec Step
+given_typed line = [given_act (key "Home"), given_act (key_with "End" (&["shift"])), given_act (type_text line), shows (text "#drawer-draft" line)].to_vec ()
+
+-- The lens in the breadcrumbs (nothing selected).
+lens_is : &str -> Step
+lens_is name = shows (text "#crumbs" name)
+
+-- The lens file holds exactly this (surrounding whitespace aside).
+file_is : &str -> Step
+file_is t = then (run_query (&["sh", "-c", READ_FILE])) (equals t)
+
+-- The lens file holds this.
+file_has : &str -> Step
+file_has t = then (run_query (&["sh", "-c", READ_FILE])) (contains t)
+
+-- The rail -------------------------------------------------------------------
+
+rail_toggle : Scenario
+rail_toggle = scenario "toggle" "the rail's sidebar button opens the lens drawer, and closes it again" (joined (still ()) ([
+    clicks (&["rail.lenses@=closed"]) "#rail-lenses",
+    settle 400,
+    sees "#drawer-lenses",
+    shows (text "#drawer-lens-all" "Everything no filter"),
+    shows (text "#drawer-lens-waiting" "Waiting on me 1"),
+    shows (text "#drawer-lens-running" "Running now 2"),
+    clicks (&["rail.lenses@lenses"]) "#rail-lenses",
+    settle 400,
+    lacks_node "#drawer-lenses",
+  ].to_vec ()))
+
+rail_star : Scenario
+rail_star = scenario "star" "the rail's star opens the lens drawer at its saved lenses, and closes it again" (joined (still ()) ([
+    clicks (&["rail.saved@=closed"]) "#rail-saved",
+    settle 400,
+    sees "#drawer-lenses",
+    sees "#drawer-add",
+    clicks (&["rail.saved@lenses"]) "#rail-saved",
+    settle 400,
+    lacks_node "#drawer-lenses",
+  ].to_vec ()))
+
+rail_picks : Scenario
+rail_picks = scenario "picks" "each rail button picks its lens: the breadcrumbs name it, the graph shows what it picks" (joined (still ()) ([
+    lens_is "Everything",
+    clicks (&["rail.lens@=waiting"]) "#rail-lens-waiting",
+    lens_is "Waiting on me",
+    has "#node:agent:s2",
+    lacks_node "#node:agent:s1",
+    clicks (&["rail.lens@=running"]) "#rail-lens-running",
+    lens_is "Running now",
+    has "#node:agent:s1",
+    lacks_node "#node:agent:s2",
+    clicks (&["rail.lens@=today"]) "#rail-lens-today",
+    lens_is "Changed today",
+    has "#node:branch:agent/s2-gw-expiry",
+    -- (The files a session uses are in its host's chain, in a lens that shows files.)
+    has "#node:file:src/proxy.vlt",
+    has "#node:agent:s2",
+    clicks (&["rail.lens@=repo"]) "#rail-lens-repo",
+    lens_is "By repository",
+    has "#node:branch:agent/s2-gw-expiry",
+    lacks_node "#node:file:src/proxy.vlt",
+    lacks_node "#node:issue:402",
+    clicks (&["rail.lens@=ticket"]) "#rail-lens-ticket",
+    lens_is "By ticket",
+    has "#node:issue:402",
+    lacks_node "#node:branch:agent/s2-gw-expiry",
+    lacks_node "#node:host:mimir",
+    clicks (&["rail.lens@=all"]) "#rail-lens-all",
+    lens_is "Everything",
+    has "#node:branch:agent/s2-gw-expiry",
+    has "#node:host:mimir",
+    lacks_node "#drawer-lenses",
+  ].to_vec ()))
+
+rail_pick_closes : Scenario
+rail_pick_closes = scenario "pick-closes" "a rail pick closes the open drawer, unless it is pinned" (joined (drawer ()) ([
+    clicks (&["rail.lens@=running"]) "#rail-lens-running",
+    settle 400,
+    lacks_node "#drawer-lenses",
+    lens_is "Running now",
+    given_act (click "#rail-lenses"),
+    settle 400,
+    given_act (click "#drawer-pin"),
+    clicks (&["rail.lens@=ticket"]) "#rail-lens-ticket",
+    settle 400,
+    sees "#drawer-lenses",
+    lens_is "By ticket",
+  ].to_vec ()))
+
+-- The drawer -----------------------------------------------------------------
+
+drawer_picks : Scenario
+drawer_picks = scenario "picks" "pinned, the drawer stays while each row picks its lens and is the one marked" (joined (drawer ()) ([
+    shows (text ".lens.on" "Everything no filter"),
+    clicks (&["lenses.pin@=unpinned"]) "#drawer-pin",
+    sees ".btn.icon.on",
+    clicks (&["lenses.lens@=waiting"]) "#drawer-lens-waiting",
+    lens_is "Waiting on me",
+    shows (text ".lens.on" "Waiting on me 1"),
+    lacks_node "#node:agent:s1",
+    clicks (&["lenses.lens@=running"]) "#drawer-lens-running",
+    lens_is "Running now",
+    shows (text ".lens.on" "Running now 2"),
+    lacks_node "#node:agent:s2",
+    clicks (&["lenses.lens@=today"]) "#drawer-lens-today",
+    lens_is "Changed today",
+    shows (text ".lens.on" "Changed today 27"),
+    has "#node:branch:agent/s2-gw-expiry",
+    clicks (&["lenses.lens@=repo"]) "#drawer-lens-repo",
+    lens_is "By repository",
+    shows (text ".lens.on" "By repository 1"),
+    lacks_node "#node:issue:402",
+    clicks (&["lenses.lens@=ticket"]) "#drawer-lens-ticket",
+    lens_is "By ticket",
+    shows (text ".lens.on" "By ticket 2"),
+    lacks_node "#node:branch:agent/s2-gw-expiry",
+    clicks (&["lenses.lens@=all"]) "#drawer-lens-all",
+    lens_is "Everything",
+    shows (text ".lens.on" "Everything no filter"),
+    has "#node:host:mimir",
+    settle 400,
+    sees "#drawer-lenses",
+    shows (count ".lens.on" 1),
+  ].to_vec ()))
+
+drawer_pick_closes : Scenario
+drawer_pick_closes = scenario "pick-closes" "not pinned, a pick in the drawer closes it" (joined (drawer ()) ([
+    clicks (&["lenses.lens@=waiting"]) "#drawer-lens-waiting",
+    settle 400,
+    lacks_node "#drawer-lenses",
+    lens_is "Waiting on me",
+    lacks_node "#node:agent:s1",
+  ].to_vec ()))
+
+drawer_unpin : Scenario
+drawer_unpin = scenario "unpin" "the pin again unpins: the drawer stays until the next pick" (joined (drawer ()) ([
+    clicks (&["lenses.pin@=unpinned"]) "#drawer-pin",
+    sees ".btn.icon.on",
+    clicks (&["lenses.pin@pinned"]) "#drawer-pin",
+    lacks_node ".btn.icon.on",
+    settle 400,
+    sees "#drawer-lenses",
+    clicks (&["lenses.lens@=running"]) "#drawer-lens-running",
+    settle 400,
+    lacks_node "#drawer-lenses",
+    lens_is "Running now",
+  ].to_vec ()))
+
+canvas_closes : Scenario
+canvas_closes = scenario "canvas-closes" "a click on the graph closes the drawer" (joined (drawer ()) ([
+    clicks (&["canvas.click@live", "canvas.close-lenses@lenses"]) "#canvas",
+    settle 400,
+    lacks_node "#drawer-lenses",
+  ].to_vec ()))
+
+canvas_pinned : Scenario
+canvas_pinned = scenario "canvas-pinned" "pinned, a click on the graph leaves the drawer open" (joined (drawer ()) ([
+    given_act (click "#drawer-pin"),
+    sees ".btn.icon.on",
+    clicks (&["canvas.click@live", "canvas.close-lenses@pinned"]) "#canvas",
+    settle 400,
+    sees "#drawer-lenses",
+    sees ".btn.icon.on",
+  ].to_vec ()))
+
+-- Saved lenses ---------------------------------------------------------------
+
+add_template : Scenario
+add_template = scenario "add" "the Saved heading's + starts a lens from a template, nothing saved yet" (joined (drawer ()) ([
+    lacks_node "#drawer-draft",
+    lacks_node "#drawer-save",
+    clicks (&["lenses.add@lenses"]) "#drawer-add",
+    shows (text "#drawer-draft" TEMPLATE),
+    sees "#drawer-save",
+    lacks_node "#drawer-lens-saved-0",
+    file_is "none",
+  ].to_vec ()))
+
+save_button : Scenario
+save_button = scenario "save" "Save lens: the lens joins the list, is the one shown, and is a line of the lens file" (joined (joined (drafting ()) (typed AGENTS)) ([
+    clicks (&["lenses.save@=valid"]) "#drawer-save",
+    shows (text "#drawer-lens-saved-0" "Agents"),
+    shows (text ".lens.on" "Agents"),
+    lens_is "Agents",
+    lacks_node "#drawer-draft",
+    lacks_node "#drawer-save",
+    has "#node:agent:s1",
+    has "#node:agent:s2",
+    has "#node:host:mimir",
+    lacks_node "#node:issue:402",
+    lacks_node "#node:file:src/proxy.vlt",
+    file_is AGENTS,
+  ].to_vec ()))
+
+save_enter : Scenario
+save_enter = scenario "enter" "Enter in the lens box saves it too" (joined (joined (drafting ()) (typed FILES)) ([
+    presses (&["lenses.draft.key@draft", "lenses.draft.save@=valid"]) "Enter",
+    shows (text "#drawer-lens-saved-0" "Files"),
+    lens_is "Files",
+    lacks_node "#drawer-draft",
+    has "#node:file:src/proxy.vlt",
+    shows (count ".card.agent" 0),
+    file_is FILES,
+  ].to_vec ()))
+
+save_second : Scenario
+save_second = scenario "second" "a second lens is appended: both are listed and both are in the file" (joined (joined (drafting ()) (given_typed AGENTS)) (joined ([
+    given_act (click "#drawer-save"),
+    sees "#drawer-lens-saved-0",
+    clicks (&["lenses.add@lenses"]) "#drawer-add",
+    shows (text "#drawer-draft" TEMPLATE),
+  ].to_vec ()) (joined (typed FILES) ([
+    clicks (&["lenses.save@=valid"]) "#drawer-save",
+    shows (text "#drawer-lens-saved-0" "Agents"),
+    shows (text "#drawer-lens-saved-1" "Files"),
+    shows (text ".lens.on" "Files"),
+    lens_is "Files",
+    file_has AGENTS,
+    file_has FILES,
+  ].to_vec ()))))
+
+pick_saved : Scenario
+pick_saved = scenario "pick" "a saved lens's row picks it again, and the drawer closes" (joined (joined (drafting ()) (given_typed AGENTS)) ([
+    given_act (click "#drawer-save"),
+    sees "#drawer-lens-saved-0",
+    clicks (&["lenses.lens@=all"]) "#drawer-lens-all",
+    settle 400,
+    lacks_node "#drawer-lenses",
+    lens_is "Everything",
+    has "#node:issue:402",
+    given_act (click "#rail-saved"),
+    settle 400,
+    shows (text "#drawer-lens-saved-0" "Agents"),
+    clicks (&["lenses.saved@lenses"]) "#drawer-lens-saved-0",
+    lens_is "Agents",
+    lacks_node "#node:issue:402",
+    has "#node:agent:s1",
+    settle 400,
+    lacks_node "#drawer-lenses",
+  ].to_vec ()))
+
+refused_enter : Scenario
+refused_enter = scenario "enter-refused" "Enter on rules with no show(…): nothing is saved, the status bar says why, the box keeps the text" (joined (joined (drafting ()) (typed NO_SHOW)) ([
+    presses (&["lenses.draft.key@draft", "lenses.draft.save@=invalid"]) "Enter",
+    shows (contains "no show(…) rule"),
+    shows (text "#drawer-draft" NO_SHOW),
+    lacks_node "#drawer-lens-saved-0",
+    lens_is "Everything",
+    file_is "none",
+  ].to_vec ()))
+
+refused_button : Scenario
+refused_button = scenario "save-refused" "Save lens on rules with no show(…): nothing is saved, the status bar says why" (joined (joined (drafting ()) (typed NO_SHOW)) ([
+    clicks (&["lenses.save@=invalid"]) "#drawer-save",
+    shows (contains "no show(…) rule"),
+    shows (text "#drawer-draft" NO_SHOW),
+    lacks_node "#drawer-lens-saved-0",
+    lens_is "Everything",
+    file_is "none",
+  ].to_vec ()))
+
+-- changes/0200-lens-refusal-shown: a line that is no `Name = rules`, or a
+-- broken atom, used to be refused without a word (its reason did not read as
+-- an error to the status bar); every refusal is now `lens refused: WHY`.
+refused_why : Scenario
+refused_why = scenario "refusal-shown" "a line that is no Name = rules, or a broken atom, is refused with its reason on screen" (joined (joined (drafting ()) (typed "nope")) (joined ([
+    presses (&["lenses.draft.key@draft", "lenses.draft.save@=invalid"]) "Enter",
+    lacks_node "#drawer-lens-saved-0",
+    shows (contains "write it as: Name = show(X)"),
+  ].to_vec ()) (joined (typed "Odd = show(S) :- kind S") ([
+    clicks (&["lenses.save@=invalid"]) "#drawer-save",
+    lacks_node "#drawer-lens-saved-0",
+    shows (contains "not an atom: kind S"),
+    file_is "none",
+  ].to_vec ()))))
+
+cancelled : Scenario
+cancelled = scenario "cancel" "Esc in the lens box drops what was written; the drawer stays" (joined (joined (drafting ()) (typed AGENTS)) ([
+    presses (&["lenses.draft.key@draft", "lenses.draft.cancel@draft"]) "Escape",
+    lacks_node "#drawer-draft",
+    lacks_node "#drawer-save",
+    lacks_node "#drawer-lens-saved-0",
+    settle 400,
+    sees "#drawer-lenses",
+    lens_is "Everything",
+    file_is "none",
+    given_act (click "#drawer-add"),
+    shows (text "#drawer-draft" TEMPLATE),
+  ].to_vec ()))
+
+-- Nothing matches --------------------------------------------------------------
+
+-- s2's request allowed, nobody waits: Waiting on me matches nothing.
+clear_filter : Scenario
+clear_filter = scenario "clear" "a lens that matches nothing says so; Clear filter goes back to Everything" (joined (still ()) ([
+    given_act (click "#node:agent:s2"),
+    settle 300,
+    given_act (click "#node:agent:s2"),
+    settle 400,
+    has "#hot:allow:perm:s2/2",
+    given_act (click "#hot:allow:perm:s2/2"),
+    shows (count ".card.agent.waiting" 0),
+    lacks_node "#empty",
+    clicks (&["rail.lens@=waiting"]) "#rail-lens-waiting",
+    sees "#empty",
+    shows (text "#empty" "Nothing matches this lens Clear filter"),
+    shows (count ".card" 0),
+    clicks (&["empty.clear@no-match"]) "#empty-clear",
+    lacks_node "#empty",
+    has "#node:agent:s1",
+    has "#node:agent:s2",
+    shows (contains "Everything"),
+  ].to_vec ()))
 
 pub area : Feature
-area = feature "lenses" "Lenses: the rail, the drawer, saved lenses" (Vec::new ())
+area =
+  rules = [
+    rule "rail" "The rail: its sidebar button and its star open and close the drawer, its six buttons pick a lens" ([rail_toggle (), rail_star (), rail_picks (), rail_pick_closes ()].to_vec ()),
+    rule "drawer" "The drawer: a row picks its lens and closes the drawer unless it is pinned; so does a click on the graph" ([drawer_picks (), drawer_pick_closes (), drawer_unpin (), canvas_closes (), canvas_pinned ()].to_vec ()),
+    rule "saved" "Saved lenses: written as Name = rules after the +, saved by the button or Enter into the list and the lens file, dropped by Esc, refused with a reason" ([add_template (), save_button (), save_enter (), save_second (), pick_saved (), refused_enter (), refused_button (), refused_why (), cancelled ()].to_vec ()),
+    rule "empty" "A lens that matches nothing shows a card that clears the filter" ([clear_filter ()].to_vec ()),
+  ].to_vec ()
+  feature "lenses" "Lenses: the rail, the drawer, saved lenses" rules

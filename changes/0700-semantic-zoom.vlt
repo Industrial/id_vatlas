@@ -1,0 +1,25 @@
+-- A real fleet showed 42 branches and 209 files at once: every chip a box,
+-- whatever the zoom. Now the zoom picks the level of detail, and what is
+-- not linked to an open session folds.
+--
+-- - Per host, the branches, worktrees and repositories no open (not
+--   stopped) session is linked to are one pile, "N branches without a
+--   session" (src/layout.vlt, pile_block): a click unfolds it into its
+--   grid, the next folds it. Folded, they are not laid out: the layout, the
+--   fit and the minimap are that much smaller.
+-- - A session's files show only once it is opened, as rows under their
+--   folder's row ("src/  8"); the first folder open, a click on a row
+--   closes or opens it (src/layout.vlt, file_rows).
+-- - Fleet | Host | Session in the top bar flies to that level and shows
+--   where the camera is (src/nav.vlt, level_of); the wheel zooms as before.
+-- - Far out a host is its summary: its name and whether it is reached, who
+--   waits, a square per session by its state, how many run, what is folded
+--   (src/scene.vlt, host_summary).
+-- - A view switch, first in the bar: the graph, or the columns (V); the
+--   choice is kept between runs beside the zoom. The columns themselves are
+--   src/columns.vlt, to be laid out next.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0700-semantic-zoom" "The zoom picks the level of detail; what no open session is linked to folds; a view switch" "A fleet with 42 branches and 209 files drew every one of them at once, at every zoom.") (&["views/switch/click", "views/switch/key", "views/switch/kept", "views/level/host", "views/level/host-selected", "views/level/session", "views/level/session-selected", "views/level/wheel", "views/files/folder", "views/fleet/summary", "cli/window/view"])

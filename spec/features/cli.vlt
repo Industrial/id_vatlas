@@ -263,6 +263,17 @@ window_demo = on "none" "demo" "vatlas with no source there opens the window on 
   said "vatlas: the window on scripted demo",
 ].to_vec ())
 
+-- The view the window was left in (spec/features/views.vlt) is kept beside
+-- its zoom, under $XDG_STATE_HOME, and the next window opens in it.
+window_view : Scenario
+window_view = on "none" "view" "the window opens in the view it was left in, kept under $XDG_STATE_HOME" ([
+  prepared "mkdir -p $ROOT/state-home/vatlas && printf '%s\\n' columns > $ROOT/state-home/vatlas/view",
+  script (&["cli.run@demo", "cli.env.state-home.window"]) "bash $SPEC/cli/window.sh 4 $VATLAS",
+  said "up 4 s",
+  said "vatlas: the window on scripted demo",
+  said "vatlas: the columns view, as it was left",
+].to_vec ())
+
 window_vpilot : Scenario
 window_vpilot = on "vpilot" "vpilot" "vatlas opens on vpilot's socket in $XDG_RUNTIME_DIR when it exists" ([
   prepared "mkdir -p $ROOT/xdg/vpilot && ln -s $ROOT/run/api.sock $ROOT/xdg/vpilot/api.sock",
@@ -456,7 +467,7 @@ area =
       lens_saved (),
     ].to_vec ()),
     rule "test-driver" "--test-driver: JSON lines on stdin, an answer each on stdout" ([driver_demo (), driver_vpilot (), driver_graph (), driver_window ()].to_vec ()),
-    rule "window" "vatlas with no action: the window on the first source there" ([window_demo (), window_vpilot (), window_graph (), window_fleet (), window_no_display ()].to_vec ()),
+    rule "window" "vatlas with no action: the window on the first source there" ([window_demo (), window_view (), window_vpilot (), window_graph (), window_fleet (), window_no_display ()].to_vec ()),
     rule "fleet" "Other hosts: --remote, --mesh-dir, --key, --fleet and the fleet file" ([fleet_remote (), fleet_malformed (), fleet_state_home (), fleet_file (), fleet_config_home (), fleet_key ()].to_vec ()),
     rule "act" "--act ACTION --on ID [--text T]: one action through the same sources, then exit" ([act_allow (), act_always (), act_deny (), act_send (), act_stop (), act_interrupt (), act_start (), act_fork (), act_retry (), act_edit (), act_unknown ()].to_vec ()),
   ].to_vec ()

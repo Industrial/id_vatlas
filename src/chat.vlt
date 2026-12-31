@@ -41,6 +41,45 @@ pub data Chat
   pub drafts   (BTreeMap String String)
   -- The session whose Stop was pressed once: Stop session (beside it) stops it.
   pub stopping (Option String)
+  -- The chat shows the past (History has rewound): nothing in it is offered
+  -- to act on (no Stop, Fork, composer, answers, Start), and nothing armed
+  -- before stays armed. The state keeps it with its `as_of` (state.vlt).
+  pub past     bool
+  -- The sessions' directories as the window has them (`Dirs`): shared, so
+  -- the chat stays as small to hand on as it was.
+  pub dirs     (std::sync::Arc Dirs)
+
+-- What the window knows of sessions' directories beside the graph.
+@derive Debug Clone PartialEq Default
+pub data Dirs
+  -- The session whose directory field is open (a click on its directory
+  -- chip, or `/cd` in its composer), and the path so far.
+  pub cwd   (Option (String, String))
+  -- What of that path the field opened with and still has: it is painted
+  -- before the text box, which holds only what is typed after it (a text
+  -- box cannot be given its caret at the end of a text it starts with).
+  pub kept  String
+  -- The directories added to each running session since this window opened
+  -- (`/add-dir PATH` sent to it), by card id: the chip's "+N".
+  pub added (BTreeMap String (Vec String))
+  -- The person's home directory, said as `~` in a directory chip ("" when
+  -- it is not known: paths are said whole).
+  pub home  String
+
+-- The chat as the past shows it (or, live again, as now): in the past
+-- nothing is armed, hovered or being answered.
+pub in_past : Chat -> bool -> Chat
+in_past chat past =
+  | chat.past == past = chat
+  | past = closed_cwd (Chat { past = true, stopping = None, hovered = None, reason = None, ...chat })
+  | _    = Chat { past = false, ...chat }
+
+test "the past disarms Stop, closes the reason field and forgets the hover; live again offers again"
+  armed = opened_reason (armed_stop (Chat::default ()) ("agent:s2".to_string ())) ("perm:1".to_string ())
+  p = in_past (Chat { hovered = Some ("turn:1".to_string ()), ...armed }) true
+  assert! \-> p.past && p.stopping.is_none () && p.reason.is_none () && p.hovered.is_none ()
+  assert_eq! \-> in_past (p.clone ()) true \-> p
+  assert! \-> !(in_past p false).past
 
 -- Stop pressed on a session: armed, or (pressed again) disarmed.
 pub armed_stop : Chat -> String -> Chat
@@ -86,6 +125,126 @@ closed_reason chat =
   mut out = chat
   out.reason := None
   out
+
+-- The chat with these directories.
+pub with_dirs : Chat -> Dirs -> Chat
+with_dirs chat d = Chat { dirs = std::sync::Arc::new d, ...chat }
+
+-- The person's home directory, said as `~` in a directory chip.
+pub with_home : Chat -> String -> Chat
+with_home chat home =
+  d = Dirs { home, ...Dirs::clone (&chat.dirs) }
+  with_dirs chat d
+
+-- The directory field as `cwd` says, `kept` of its path not in the text box.
+with_field : Chat -> Option (String, String) -> String -> Chat
+with_field chat cwd kept =
+  d = Dirs { cwd, kept, ...Dirs::clone (&chat.dirs) }
+  with_dirs chat d
+
+-- A session's directory field opened with `text` in it; a click on the chip
+-- of the session whose field is open closes it. What it opens with is kept
+-- before the text box (`Dirs.kept`): typing goes on after it.
+pub toggled_cwd : Chat -> String -> String -> Chat
+toggled_cwd chat id text =
+  again = (chat.dirs.cwd.as_ref ()).is_some_and (\c -> c.0 == id)
+  | again = with_field chat None (String::new ())
+  | _     = with_field chat (Some ((id, text.clone ()))) text
+
+-- What is typed in the field's text box so far: the path is what the field
+-- opened with and this after it (nothing when no field is open).
+pub with_cwd : Chat -> String -> Chat
+with_cwd chat typed =
+  kept = chat.dirs.kept.clone ()
+  next = (chat.dirs.cwd.clone ()).map (\c -> (c.0, "{kept}{typed}"))
+  with_field chat next kept
+
+-- What of the path is in the text box.
+pub typed_of : &Chat -> String
+typed_of chat = (((chat.dirs.cwd.as_ref ()).and_then (\c -> c.1.strip_prefix (chat.dirs.kept.as_str ()))).unwrap_or "").to_string ()
+
+-- Backspace in an empty text box: the last character of what the field
+-- opened with goes (with something typed, the text box deletes its own).
+pub cwd_back : Chat -> Chat
+cwd_back chat =
+  | chat.dirs.cwd.is_none () || !(typed_of (&chat)).is_empty () = chat
+  | _ =
+    mut kept = chat.dirs.kept.clone ()
+    _ = kept.pop ()
+    next = (chat.dirs.cwd.clone ()).map (\c -> (c.0, kept.clone ()))
+    with_field chat next kept
+
+-- The directory field closed: applied, or cancelled with Esc.
+pub closed_cwd : Chat -> Chat
+closed_cwd chat =
+  | chat.dirs.cwd.is_none () = chat
+  | _                        = with_field chat None (String::new ())
+
+-- A directory was added to a running session (its `/add-dir` went): it is
+-- one of the chip's "+N", once.
+pub with_added : Chat -> String -> String -> Chat
+with_added chat card path =
+  old = ((chat.dirs.added.get (&card)).cloned ()).unwrap_or_default ()
+  list = ((old.into_iter ().filter (\d -> *d != path)).chain ([path.clone ()])).collect () : Vec String
+  mut d = Dirs::clone (&chat.dirs)
+  d.added.insert card list
+  with_dirs chat d
+
+-- What `/cd` in a composer asks for: the path after it ("" for `/cd`
+-- alone); none for any other draft.
+pub cd_of : &str -> Option String
+cd_of draft =
+  rest = (draft.trim ().strip_prefix "/cd").filter (\r -> r.is_empty () || r.starts_with ' ')
+  rest.map (\r -> r.trim ().to_string ())
+
+-- The line that adds a directory to a running session: Claude Code's own
+-- command, typed into it as any prompt is.
+pub add_dir_line : &str -> String
+add_dir_line path = "/add-dir {path.trim ()}"
+
+-- A path as a chip says it: under the person's home, from `~`.
+pub tilde : &str -> &str -> String
+tilde path home =
+  rest = (path.strip_prefix home).filter (\r -> !home.is_empty () && (r.is_empty () || r.starts_with '/'))
+  | rest is Some r = "~{r}"
+  | _              = path.to_string ()
+
+test "a directory field: opened with a path, typed on after it, deleted back into it, closed; its chip again closes it; the past has none"
+  a = toggled_cwd (Chat::default ()) ("agent:s2".to_string ()) ("/work/x".to_string ())
+  assert_eq! \-> a.dirs.cwd.clone () \-> Some (("agent:s2".to_string (), "/work/x".to_string ()))
+  assert_eq! \-> (a.dirs.kept.as_str (), typed_of (&a)) \-> ("/work/x", String::new ())
+  -- What is typed goes after what the field opened with.
+  b = with_cwd (a.clone ()) ("/y".to_string ())
+  assert_eq! \-> b.dirs.cwd.clone () \-> Some (("agent:s2".to_string (), "/work/x/y".to_string ()))
+  assert_eq! \-> typed_of (&b) \-> "/y"
+  -- Backspace with nothing typed takes from what it opened with; with something typed it is the text box's.
+  c = cwd_back (a.clone ())
+  assert_eq! \-> (c.dirs.cwd.clone (), c.dirs.kept.as_str ()) \-> (Some (("agent:s2".to_string (), "/work/".to_string ())), "/work/")
+  assert_eq! \-> cwd_back (b.clone ()) \-> b
+  assert_eq! \-> cwd_back (Chat::default ()) \-> Chat::default ()
+  assert_eq! \-> (toggled_cwd (b.clone ()) ("agent:s2".to_string ()) (String::new ())).dirs.cwd \-> None
+  assert_eq! \-> (toggled_cwd (b.clone ()) ("agent:s1".to_string ()) ("~".to_string ())).dirs.cwd \-> Some (("agent:s1".to_string (), "~".to_string ()))
+  assert_eq! \-> ((closed_cwd (b.clone ())).dirs.cwd.clone (), (closed_cwd (b.clone ())).dirs.kept.as_str ()) \-> (None, "")
+  assert_eq! \-> closed_cwd (Chat::default ()) \-> Chat::default ()
+  assert_eq! \-> (in_past b true).dirs.cwd \-> None
+  assert_eq! \-> (with_cwd (Chat::default ()) ("x".to_string ())).dirs.cwd \-> None
+  assert_eq! \-> (with_home (Chat::default ()) ("/home/x".to_string ())).dirs.home \-> "/home/x"
+
+test "/cd in a composer names a path; /add-dir is the line a running session gets; an added directory counts once"
+  assert_eq! \-> cd_of "/cd ~/src/thing " \-> Some ("~/src/thing".to_string ())
+  assert_eq! \-> cd_of "/cd" \-> Some (String::new ())
+  assert_eq! \-> cd_of "/cdx" \-> None
+  assert_eq! \-> cd_of "cd /x" \-> None
+  assert_eq! \-> add_dir_line " /work/docs " \-> "/add-dir /work/docs"
+  once = with_added (Chat::default ()) ("agent:s2".to_string ()) ("/work/docs".to_string ())
+  twice = with_added (with_added once ("agent:s2".to_string ()) ("/work/b".to_string ())) ("agent:s2".to_string ()) ("/work/docs".to_string ())
+  assert_eq! \-> twice.dirs.added.get "agent:s2" \-> Some (&["/work/b".to_string (), "/work/docs".to_string ()].to_vec ())
+
+test "a path under the person's home is said from ~; any other, and with no home known, whole"
+  assert_eq! \-> tilde "/home/tom/src/x" "/home/tom" \-> "~/src/x"
+  assert_eq! \-> tilde "/home/tom" "/home/tom" \-> "~"
+  assert_eq! \-> tilde "/home/tomas/x" "/home/tom" \-> "/home/tomas/x"
+  assert_eq! \-> tilde "/work/x" "" \-> "/work/x"
 
 -- A text statement: `pred`, else the blob `pred_ref` names ("…" until it is
 -- in); none when the node has neither.
@@ -330,15 +489,31 @@ suggestions g text =
     ((commands ().into_iter ().filter (\c -> c.starts_with text && *c != text)).map (\c -> (c.to_string (), "{c} "))).collect ()
   | last.starts_with "@" =
     want = (last.strip_prefix "@").unwrap_or ""
-    paths = ((g.nodes.values ().filter (\n -> kind_name (&n.kind) == "File")).filter_map (\n -> node_prop n "path")).collect () : BTreeSet String
+    paths = (((g.nodes.values ().filter (\n -> kind_name (&n.kind) == "File")).map (\n -> mention_of n)).filter (\p -> !p.is_empty ())).collect () : BTreeSet String
     ((((paths.into_iter ()).filter (\p -> p.contains want)).take 6).map (\p -> (p.clone (), "{head}@{p} "))).collect ()
   | _ = Vec::new ()
+
+-- What a mention of a node says: a file's path, else its label (a demo's
+-- file, or any source's known by its label alone). `@` suggests it and a
+-- drop writes it: the same words either way.
+pub mention_of : &Node -> String
+mention_of n = (node_prop n "path").unwrap_or (n.label.clone ())
+
+test "@ suggests a file that has no path by its label, as a drop mentions it"
+  mut f = node "file:src/credential.vlt" (Kind::Other ("File".to_string ())) (Vec::new ())
+  f.label := "src/credential.vlt".to_string ()
+  mut g = crate::model::empty ()
+  g.nodes.insert (f.id.clone ()) (f.clone ())
+  g.nodes.insert ("a".to_string ()) (node "credential agent" Kind::Agent (Vec::new ()))
+  assert_eq! \-> suggestions (&g) "see @cred" \-> [("src/credential.vlt".to_string (), "see @src/credential.vlt ".to_string ())].to_vec ()
+  assert_eq! \-> mentioned "see" (&f) \-> "see @src/credential.vlt "
+  assert! \-> (suggestions (&g) "see @nope").is_empty ()
 
 -- A node dropped on the composer: its mention (a file's path, else its
 -- label) after the text.
 pub mentioned : &str -> &Node -> String
 mentioned text n =
-  what = (node_prop n "path").unwrap_or (n.label.clone ())
+  what = mention_of n
   sep =
     | text.is_empty () || text.ends_with ' ' = ""
     | _                                     = " "

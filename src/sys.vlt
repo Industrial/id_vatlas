@@ -1,0 +1,814 @@
+-- The hosts' own figures: CPU, memory, disk, load, IO, network, uptime.
+--
+-- They are the `sys.*` properties of a Host node, every value a string, as
+-- vpilot publishes them (id_vpilot's `sysinfo`: `sys.at` the reading's time
+-- in ms since the epoch, `sys.cpu` busy %, `sys.mem_used`/`sys.mem_total`
+-- bytes, `sys.io_read` bytes a second, …). A figure that could not be read
+-- is not there, and is not shown: never a zero in its place.
+--
+-- Two sources say them. A host's vpilot, through the graph; and this
+-- window, which samples the machine it runs on itself (`Meter`,
+-- `read_here`, every `sample_ms` on the wiring's clock, src/ui.vlt) and
+-- puts what it read on the Host node whose label is this machine's name, so
+-- the own machine has figures before any vpilot says them. Where both say
+-- them, the reading with the newer `sys.at` is the one shown (`with_local`).
+--
+-- Here: the figures read from a node (`figures_of`), how they are written
+-- ("41/62 GB", "1.0 MB/s", "12d 7h"), their level (calm, from 80% high, from
+-- 95% full), when they are stale (older than 10 s), the cells both views
+-- draw (`cells_of`), the last 60 readings of CPU and memory a host
+-- (`Trail`, for the sparklines), and the room the block takes on a host's
+-- region (`band_h`). Everything but the probe is pure.
+
+import std::collections::{BTreeMap, BTreeSet}
+import std::sync::Arc
+import std::sync::atomic::{AtomicU64, Ordering}
+
+import id_effect::{Effect, HNil, Never}
+import id_vpilot::sysinfo::{Probe, ProbeTool, Sampler, host_probe, sampled, sampler_of}
+
+import crate::model::{Change, Delta, Graph, Kind, Node, age, prop}
+import crate::theme::{Rgba, accent, amber, red}
+
+-- A host's figures at a time, each as far as it was read.
+@derive Debug Clone PartialEq Default
+pub data Figures
+  -- The reading's time, ms since the epoch.
+  pub at     i64
+  pub cores  (Option u64)
+  -- The load averages over 1, 5 and 15 minutes, as written.
+  pub load   (Option (String, String, String))
+  -- Busy, in per cent.
+  pub cpu    (Option f64)
+  -- Used and total, in bytes.
+  pub mem    (Option (u64, u64))
+  pub disk   (Option (u64, u64))
+  pub mount  (Option String)
+  -- Read and written, received and sent: bytes a second.
+  pub io     (Option u64, Option u64)
+  pub net    (Option u64, Option u64)
+  -- Seconds.
+  pub uptime (Option u64)
+
+whole : &[(String, String)] -> &str -> Option u64
+whole props key = (prop props key).and_then (\v -> ((v.trim ().parse ()) : Result u64 std::num::ParseIntError).ok ())
+
+-- A percentage as written ("23.4"): finite, within 0 and 100.
+pub pct_of : &str -> Option f64
+pct_of text =
+  v = ((text.trim ().parse ()) : Result f64 std::num::ParseFloatError).ok ()
+  (v.filter (\p -> p.is_finite ())).map (\p -> p.clamp 0.0 100.0)
+
+-- The time of the reading among properties.
+pub at_of : &[(String, String)] -> Option i64
+at_of props = (prop props "sys.at").and_then (\v -> ((v.trim ().parse ()) : Result i64 std::num::ParseIntError).ok ())
+
+-- The figures among properties: none without a reading's time.
+pub figures_in : &[(String, String)] -> Option Figures
+figures_in props = (at_of props).map (\at -> Figures {
+  at,
+  cores = whole props "sys.cores",
+  load = (((prop props "sys.load1").zip (prop props "sys.load5")).zip (prop props "sys.load15")).map (\l -> (l.0.0, l.0.1, l.1)),
+  cpu = (prop props "sys.cpu").and_then (\v -> pct_of (&v)),
+  mem = (whole props "sys.mem_used").zip (whole props "sys.mem_total"),
+  disk = (whole props "sys.disk_used").zip (whole props "sys.disk_total"),
+  mount = prop props "sys.disk_mount",
+  io = (whole props "sys.io_read", whole props "sys.io_write"),
+  net = (whole props "sys.net_rx", whole props "sys.net_tx"),
+  uptime = whole props "sys.uptime",
+})
+
+pub figures_of : &Node -> Option Figures
+figures_of n = figures_in (&n.props)
+
+pub has_figures : &Node -> bool
+has_figures n = (at_of (&n.props)).is_some ()
+
+-- How they are written ---------------------------------------------------------
+
+-- The unit bytes are said in: what one of it is, and its name (1024s, said
+-- as people do: KB, MB, GB).
+pub unit_of : u64 -> (f64, &'static str)
+unit_of b =
+  | b < 1024          = (1.0, "B")
+  | b < 1048576       = (1024.0, "KB")
+  | b < 1073741824    = (1048576.0, "MB")
+  | b < 1099511627776 = (1073741824.0, "GB")
+  | _                 = (1099511627776.0, "TB")
+
+-- A number as it is said: a decimal under ten when it has one ("4.2"), else
+-- whole ("41").
+pub digits : f64 -> String
+digits v =
+  tenths = (v * 10.0).round ()
+  small = tenths / 10.0
+  | tenths < 100.0 && tenths % 10.0 != 0.0 = "{small:.1}"
+  | _                                      = "{v.round ()}"
+
+-- "512 B", "4.2 KB", "41 GB".
+pub size_text : u64 -> String
+size_text b =
+  u = unit_of b
+  "{digits ((b as f64) / u.0)} {u.1}"
+
+-- "1.0 MB/s" is "1 MB/s": bytes a second.
+pub rate_text : u64 -> String
+rate_text b = "{size_text b}/s"
+
+-- "41/62 GB": used of total, both in the total's unit.
+pub used_text : u64 -> u64 -> String
+used_text used total =
+  u = unit_of total
+  "{digits ((used as f64) / u.0)}/{digits ((total as f64) / u.0)} {u.1}"
+
+-- What is used of a total, in per cent; none of nothing.
+pub share : u64 -> u64 -> Option f64
+share used total =
+  | total == 0 = None
+  | _          = Some ((((used as f64) / (total as f64)) * 100.0).clamp 0.0 100.0)
+
+-- "23%".
+pub pct_text : f64 -> String
+pct_text p = "{p.round ()}%"
+
+-- "12d 7h", "7h 3m", "3m", "42s".
+pub up_text : u64 -> String
+up_text s =
+  d = s / 86400
+  h = (s % 86400) / 3600
+  m = (s % 3600) / 60
+  | d > 0 = "{d}d {h}h"
+  | h > 0 = "{h}h {m}m"
+  | m > 0 = "{m}m"
+  | _     = "{s}s"
+
+-- How full: calm, high from 80%, full from 95%.
+@derive Debug Clone Copy PartialEq Eq
+pub data Level
+  = Calm
+  | High
+  | Full
+
+pub level_of : f64 -> Level
+level_of p =
+  | p >= 95.0 = Full
+  | p >= 80.0 = High
+  | _         = Calm
+
+-- A level's colour on the canvas: the accent, amber, red.
+pub level_colour : Level -> Rgba
+level_colour l =
+  | l == Full = red ()
+  | l == High = amber ()
+  | _         = accent ()
+
+-- A level's class in the Columns view ("" calm).
+pub level_class : Level -> &'static str
+level_class l =
+  | l == Full = "full"
+  | l == High = "high"
+  | _         = ""
+
+-- Figures older than this (ms) against the clock are stale.
+pub stale_ms : i64
+stale_ms = 10000
+
+-- How old stale figures are at `now` (ms); none while they are fresh.
+pub stale_for : &Figures -> i64 -> Option i64
+stale_for f now =
+  | now - f.at > stale_ms () = Some (now - f.at)
+  | _                        = None
+
+-- "stale · 45s ago".
+pub stale_text : i64 -> String
+stale_text ms = "stale · {age ms} ago"
+
+-- One figure as both views draw it: its key ("cpu", "mem", "load", "up",
+-- "disk", "io", "net"), its label, a bar's per cent when it has one, and
+-- what it says.
+@derive Debug Clone PartialEq
+pub data Cell
+  pub key   &'static str
+  pub label &'static str
+  pub bar   (Option f64)
+  pub text  String
+
+cell : &'static str -> &'static str -> Option f64 -> String -> Cell
+cell key label bar text = Cell {
+  key,
+  label,
+  bar,
+  text,
+}
+
+-- "↓ 1 MB/s ↑ 256 KB/s": what comes in and what goes out, each if read.
+pub arrows : Option u64 -> Option u64 -> Option String
+arrows down up =
+  parts = (([(down, "↓"), (up, "↑")].into_iter ()).filter_map (\p -> p.0.map (\v -> "{p.1} {rate_text v}"))).collect () : Vec String
+  | parts.is_empty () = None
+  | _                 = Some (parts.join " ")
+
+-- "1.23 · 0.98 · 0.80 · 16 cores".
+pub load_text : &Figures -> Option String
+load_text f =
+  avg = (f.load.as_ref ()).map (\l -> "{l.0} · {l.1} · {l.2}")
+  cores = f.cores.map (\c -> cores_text c)
+  parts = (([avg, cores].into_iter ()).flatten ()).collect () : Vec String
+  | parts.is_empty () = None
+  | _                 = Some (parts.join " · ")
+
+cores_text : u64 -> String
+cores_text c =
+  | c == 1 = "1 core".to_string ()
+  | _      = "{c} cores"
+
+-- "71% /home".
+disk_text : f64 -> &Option String -> String
+disk_text p mount =
+  | mount is Some m = "{pct_text p} {m}"
+  | _               = pct_text p
+
+-- The figures' cells, in the order they are drawn: only what was read.
+pub cells_of : &Figures -> Vec Cell
+cells_of f =
+  cpu = f.cpu.map (\p -> cell "cpu" "CPU" (Some p) (pct_text p))
+  mem = f.mem.and_then (\m -> (share m.0 m.1).map (\p -> cell "mem" "MEM" (Some p) (used_text m.0 m.1)))
+  load = (load_text f).map (\t -> cell "load" "LOAD" None t)
+  up = f.uptime.map (\s -> cell "up" "UP" None (up_text s))
+  disk = f.disk.and_then (\d -> (share d.0 d.1).map (\p -> cell "disk" "DISK" (Some p) (disk_text p (&f.mount))))
+  io = (arrows f.io.0 f.io.1).map (\t -> cell "io" "IO" None t)
+  net = (arrows f.net.0 f.net.1).map (\t -> cell "net" "NET" None t)
+  (([cpu, mem, load, up, disk, io, net].into_iter ()).flatten ()).collect ()
+
+-- CPU and memory in per cent, each if read: the mini bars.
+pub mini_of : &Figures -> (Option f64, Option f64)
+mini_of f = (f.cpu, f.mem.and_then (\m -> share m.0 m.1))
+
+-- "cpu 23% · mem 66%": a host's row in the Columns view ("" with neither).
+pub brief : &Figures -> String
+brief f =
+  m = mini_of f
+  parts = (([m.0.map (\p -> "cpu {pct_text p}"), m.1.map (\p -> "mem {pct_text p}")].into_iter ()).flatten ()).collect () : Vec String
+  parts.join " · "
+
+-- The room the block takes on a region -----------------------------------------
+
+-- A cell's width in world pixels (its text at 11 px): its label, its bar and
+-- the longest it says. Fixed, so a region's layout does not move with what
+-- the figures say.
+pub cell_w : &str -> f64
+cell_w key =
+  | key == "cpu"  = 154.0
+  | key == "mem"  = 144.0
+  | key == "load" = 201.0
+  | key == "up"   = 66.0
+  | key == "disk" = 158.0
+  | key == "io"   = 148.0
+  | _             = 156.0
+
+-- Every cell's key, in the order drawn.
+pub keys : Vec (&'static str)
+keys = ["cpu", "mem", "load", "up", "disk", "io", "net"].to_vec ()
+
+-- A row's height, the gap between two cells, the block's distance from a
+-- region's sides, and the space under its last row (world pixels).
+pub row_h : f64
+row_h = 18.0
+
+pub cell_gap : f64
+cell_gap = 14.0
+
+pub side : f64
+side = 14.0
+
+pub band_pad : f64
+band_pad = 6.0
+
+-- Widths flowed into rows of `inner`: each one's row and left.
+pub flowed : &[f64] -> f64 -> f64 -> Vec (usize, f64)
+flowed widths inner gap = ((widths.iter ()).fold ((0, 0.0, Vec::new ())) (\acc w -> flowed_on acc (*w) inner gap)).2
+
+flowed_on : (usize, f64, Vec (usize, f64)) -> f64 -> f64 -> f64 -> (usize, f64, Vec (usize, f64))
+flowed_on acc w inner gap =
+  wraps = acc.1 > 0.0 && acc.1 + w > inner
+  row =
+    | wraps = acc.0 + 1
+    | _     = acc.0
+  x =
+    | wraps = 0.0
+    | _     = acc.1
+  mut out = acc.2
+  out.push ((row, x))
+  (row, x + w + gap, out)
+
+-- How many rows the block takes on a region `width` wide: every cell flowed,
+-- read or not, so the room is there before a figure is.
+pub band_rows : f64 -> usize
+band_rows width =
+  ws = ((keys ()).iter ().map (\k -> cell_w k)).collect () : Vec f64
+  ((flowed (&ws) (width - 2.0 * side ()) (cell_gap ())).last ().map (\p -> p.0 + 1)).unwrap_or 1
+
+-- The block's height on a region `width` wide.
+pub band_h : f64 -> f64
+band_h width = ((band_rows width) as f64) * row_h () + band_pad ()
+
+-- The last readings ---------------------------------------------------------------
+
+-- How many readings a trail keeps.
+pub trail_max : usize
+trail_max = 60
+
+-- A host's last readings of CPU and memory (per cent), oldest first, and
+-- the time of the latest.
+@derive Debug Clone PartialEq Default
+pub data Trail
+  pub at  i64
+  pub cpu (Vec f64)
+  pub mem (Vec f64)
+
+added : Vec f64 -> Option f64 -> Vec f64
+added v x =
+  mut out = v
+  out.extend x
+  skip = (out.len ()).saturating_sub (trail_max ())
+  ((out.into_iter ()).skip skip).collect ()
+
+-- A trail with a reading, if it is newer than its latest.
+pub grown : Trail -> &Figures -> Trail
+grown t f =
+  m = mini_of f
+  | f.at <= t.at = t
+  | _            = Trail {
+    at = f.at,
+    cpu = added t.cpu m.0,
+    mem = added t.mem m.1,
+  }
+
+-- What the window keeps of the figures: this machine's name and its own
+-- last reading (none until the first sample), that reading's time (the
+-- clock stale figures are judged against), every host's trail by its node
+-- id, and the cursors of the last batch that only renewed figures
+-- (`quiet_cursor`).
+@derive Debug Clone PartialEq Default
+pub data Sys
+  pub host   String
+  pub local  (Vec (String, String))
+  pub now    i64
+  pub trails (BTreeMap String Trail)
+  pub hush   (u64, u64)
+
+pub is_sys : &str -> bool
+is_sys key = key.starts_with "sys."
+
+-- The Host node that is the machine called `name`.
+pub own_host : &Graph -> &str -> Option String
+own_host g name = (((g.nodes.values ()).filter (\n -> n.kind == Kind::Host && !name.is_empty () && n.label == name)).map (\n -> n.id.clone ())).next ()
+
+-- Whether a reading is newer than the node's own (or the node has none).
+pub newer : &Node -> &[(String, String)] -> bool
+newer n props = (at_of props).is_some_and (\t -> (at_of (&n.props)).is_none_or (\o -> t > o))
+
+-- A node with `props`' figures in place of its own.
+pub with_figures : &Node -> &[(String, String)] -> Node
+with_figures n props = Node {
+  props = (((n.props.iter ()).filter (\p -> !is_sys (&p.0))).chain ((props.iter ()).filter (\p -> is_sys (&p.0)))).cloned ().collect (),
+  ...n.clone ()
+}
+
+-- The graph with this machine's own reading on its Host node, where that
+-- reading is the newer one.
+pub with_local : Graph -> &Sys -> Graph
+with_local g sys =
+  node = ((own_host (&g) (&sys.host)).and_then (\id -> (g.nodes.get (id.as_str ())).cloned ())).filter (\n -> newer n (&sys.local))
+  | node is Some n =
+    mut out = g
+    out.nodes.insert (n.id.clone ()) (with_figures (&n) (&sys.local))
+    out
+  | _ = g
+
+trailed_node : Sys -> &Node -> Sys
+trailed_node sys n =
+  | (figures_of n) is Some f && n.kind == Kind::Host =
+    mut trails = sys.trails
+    t = (trails.remove (n.id.as_str ())).unwrap_or_default ()
+    trails.insert (n.id.clone ()) (grown t (&f))
+    Sys {
+      trails,
+      ...sys
+    }
+  | _ = sys
+
+trailed_delta : Sys -> &Delta -> Sys
+trailed_delta sys d =
+  | (&d.change) is Change::NodeUp n = trailed_node sys n
+  | _                               = sys
+
+-- The trails with every reading a batch brings, in its order.
+pub trailed_batch : Sys -> &[Delta] -> Sys
+trailed_batch sys batch = (batch.iter ()).fold sys (\acc d -> trailed_delta acc d)
+
+-- The trails with the graph's readings; a host that is gone keeps none.
+pub trailed : Sys -> &Graph -> Sys
+trailed sys g =
+  next = (g.nodes.values ()).fold sys (\acc n -> trailed_node acc n)
+  mut trails = next.trails
+  trails.retain (\k _t -> g.nodes.contains_key (k.as_str ()))
+  Sys {
+    trails,
+    ...next
+  }
+
+plain : &Node -> Vec (String, String)
+plain n = (((n.props.iter ()).filter (\p -> !is_sys (&p.0))).cloned ()).collect ()
+
+-- Whether a delta only renews a host's figures: the host is there already,
+-- and nothing else of it differs.
+pub figures_only : &Graph -> &Delta -> bool
+figures_only g d =
+  | (&d.change) is Change::NodeUp n = (g.nodes.get (n.id.as_str ())).is_some_and (\old -> n.kind == Kind::Host && has_figures n && old.kind == n.kind && old.label == n.label && plain old == plain n)
+  | _                               = false
+
+-- A batch without the deltas that only renew figures: what History and the
+-- status bar are told (a host says its figures every two seconds).
+pub loud : &Graph -> &[Delta] -> Vec Delta
+loud g batch = (((batch.iter ()).filter (\d -> !figures_only g d)).cloned ()).collect ()
+
+-- The hosts that have figures.
+pub figured : &Graph -> BTreeSet String
+figured g = (((g.nodes.values ()).filter (\n -> n.kind == Kind::Host && has_figures n)).map (\n -> n.id.clone ())).collect ()
+
+-- The graph's cursor as the minimap's pulse sees it: where it was before a
+-- batch that only renewed figures, while the graph is still at that batch.
+pub quiet_cursor : &Sys -> u64 -> u64
+quiet_cursor sys cursor =
+  | cursor == sys.hush.1 && sys.hush.1 > 0 = sys.hush.0
+  | _                                      = cursor
+
+-- This machine ----------------------------------------------------------------------
+
+-- How often this machine is sampled (ms).
+pub sample_ms : u64
+sample_ms = 2000
+
+-- What samples this machine: id_vpilot's sampler on a probe, and whether
+-- that probe is the machine itself (never under the test driver) or a
+-- scripted one.
+@derive Clone
+pub data Meter
+  pub sampler Sampler
+  pub real    bool
+
+pub meter_of : ProbeTool -> bool -> Meter
+meter_of probe real = Meter {
+  sampler = sampler_of probe,
+  real,
+}
+
+-- This machine's meter.
+pub host_meter : Meter
+host_meter = meter_of (host_probe ()) true
+
+-- The machine's name, as the kernel has it ("" when it cannot be read).
+pub name_of : &ProbeTool -> String
+name_of p = ((p.0.text_of "/proc/sys/kernel/hostname").map (\t -> t.trim ().to_string ())).unwrap_or_default ()
+
+-- A sample: this machine's name and its figures.
+pub type Sample = (String, Vec (String, String))
+
+-- One sample: this machine's name and its figures now.
+pub read_here : Meter -> Effect Sample Never HNil
+read_here m =
+  probe = m.sampler.probe.clone ()
+  (sampled m.sampler).map (move \props -> (name_of (&probe), props))
+
+-- The demo's machine (`--demo figures`): "drakkar", 16 cores, 64 GB, whose
+-- counters go on by the same amount every reading, so every sample after
+-- the first says the same: CPU 23%, 1 MB/s read, 256 KB/s written, 2 MB/s
+-- in, 340 KB/s out. Its clock starts at `start` and goes two seconds on
+-- with every reading.
+@derive Debug Clone
+pub data DemoProbe
+  pub start u64
+  pub tick  (Arc AtomicU64)
+
+pub demo_probe : u64 -> DemoProbe
+demo_probe start = DemoProbe {
+  start,
+  tick = Arc::new $ AtomicU64::new 0,
+}
+
+-- The demo's meter, its clock from `start` (ms since the epoch).
+pub demo_meter : i64 -> Meter
+demo_meter start = meter_of (ProbeTool $ Arc::new $ demo_probe ((u64::try_from start).unwrap_or 0)) false
+
+demo_cores : String
+demo_cores = ((0..16).map (\i -> "cpu{i} 1 0 0 1 0 0 0 0 0 0\n")).collect ()
+
+-- A file of the demo's machine at its `n`th reading.
+pub demo_file : &str -> u64 -> Option String
+demo_file path n =
+  | path == "/proc/sys/kernel/hostname" = Some ("drakkar\n".to_string ())
+  | path == "/proc/loadavg"             = Some ("1.23 0.98 0.80 2/1234 4242\n".to_string ())
+  | path == "/proc/stat"                = Some ("cpu  {1000000 + 736 * n} 0 0 {9000000 + 2464 * n} 0 0 0 0 0 0\n{demo_cores ()}")
+  | path == "/proc/meminfo"             = Some ("MemTotal:       67108864 kB\nMemAvailable:   23068672 kB\nSwapTotal:      16777216 kB\nSwapFree:       16777216 kB\n".to_string ())
+  | path == "/proc/diskstats"           = Some (" 259       0 nvme0n1 1 0 {8000000 + 4096 * n} 0 1 0 {6000000 + 1024 * n} 0 0 0 0\n")
+  | path == "/proc/net/dev"             = Some ("enp5s0: {5000000000 + 4194304 * n} 1 0 0 0 0 0 0 {900000000 + 696320 * n} 1 0 0 0 0 0 0\n")
+  | path == "/proc/uptime"              = Some ("{1106557 + 2 * n}.00 17000000.00\n")
+  | path == "/proc/self/mounts"         = Some ("/dev/nvme0n1p2 / ext4 rw 0 0\n/dev/nvme0n1p3 /home ext4 rw 0 0\n".to_string ())
+  | _                                   = None
+
+demo_names : &str -> Vec String
+demo_names dir =
+  | dir == "/sys/block"     = ["nvme0n1".to_string ()].to_vec ()
+  | dir == "/sys/class/net" = ["enp5s0".to_string (), "lo".to_string ()].to_vec ()
+  | _                       = Vec::new ()
+
+instance Probe DemoProbe
+  text_of : &Self -> &str -> Option String
+  text_of it path = demo_file path (it.tick.load Ordering::SeqCst)
+  entries : &Self -> &str -> Vec String
+  entries it dir = demo_names dir
+  has : &Self -> &str -> bool
+  has it path = path == "/sys/class/net/enp5s0/device"
+  space_of : &Self -> &str -> Option (u64, u64)
+  space_of it _path = Some ((1073741824000, 762356695040))
+  clock_ms : &Self -> u64
+  clock_ms it = it.start + sample_ms () * (it.tick.fetch_add 1 Ordering::SeqCst)
+  home_dir : &Self -> Option String
+  home_dir it = Some ("/home/demo".to_string ())
+
+@cfg test
+props_of : &[(&str, &str)] -> Vec (String, String)
+props_of ps = (ps.iter ().map (\p -> (p.0.to_string (), p.1.to_string ()))).collect ()
+
+@cfg test
+host_node : &str -> &str -> &[(&str, &str)] -> Node
+host_node id label ps = Node {
+  id = id.to_string (),
+  kind = Kind::Host,
+  label = label.to_string (),
+  props = props_of ps,
+  since = 0,
+}
+
+@cfg test
+graph_of : &[Node] -> Graph
+graph_of ns = Graph {
+  nodes = (ns.iter ().map (\n -> (n.id.clone (), n.clone ()))).collect (),
+  ...Graph::default ()
+}
+
+@cfg test
+up : u64 -> i64 -> Node -> Delta
+up cursor at n = Delta {
+  cursor,
+  at,
+  change = Change::NodeUp n,
+}
+
+@cfg test
+all_props : Vec (String, String)
+all_props = props_of (&[("sys.at", "5000"), ("sys.cores", "32"), ("sys.load1", "1.23"), ("sys.load5", "0.98"), ("sys.load15", "0.80"), ("sys.cpu", "23.4"), ("sys.mem_used", "44023414784"), ("sys.mem_total", "66571993088"), ("sys.swap_used", "0"), ("sys.swap_total", "1024"), ("sys.disk_used", "762356695040"), ("sys.disk_total", "1073741824000"), ("sys.disk_mount", "/home"), ("sys.io_read", "1048576"), ("sys.io_write", "262144"), ("sys.net_rx", "2097152"), ("sys.net_tx", "348160"), ("sys.uptime", "1106557")])
+
+test "figures are read from a node's sys.* properties; without a reading's time there are none"
+  f = (figures_in (&all_props ())).expect "figures"
+  assert_eq! \-> f.at \-> 5000
+  assert_eq! \-> f.cores \-> Some 32
+  assert_eq! \-> f.load \-> Some (("1.23".to_string (), "0.98".to_string (), "0.80".to_string ()))
+  assert_eq! \-> f.cpu \-> Some 23.4
+  assert_eq! \-> f.mem \-> Some ((44023414784, 66571993088))
+  assert_eq! \-> f.disk \-> Some ((762356695040, 1073741824000))
+  assert_eq! \-> f.mount \-> Some ("/home".to_string ())
+  assert_eq! \-> (f.io, f.net) \-> ((Some 1048576, Some 262144), (Some 2097152, Some 348160))
+  assert_eq! \-> f.uptime \-> Some 1106557
+  assert_eq! \-> figures_in (&props_of (&[("sys.cpu", "23.4"), ("role", "desktop")])) \-> None
+  assert_eq! \-> figures_in (&props_of (&[("sys.at", "soon")])) \-> None
+  n = host_node "host:a" "a" (&[("sys.at", "7")])
+  assert! \-> has_figures (&n) && !has_figures (&host_node "host:b" "b" (&[]))
+  assert_eq! \-> figures_of (&n) \-> Some (Figures {
+    at = 7,
+    ...Figures::default ()
+  })
+
+test "a figure that was not read is not there: no cell, no zero in its place"
+  first = (figures_in (&props_of (&[("sys.at", "1"), ("sys.cores", "4"), ("sys.mem_used", "1073741824"), ("sys.mem_total", "4294967296"), ("sys.uptime", "42")]))).expect "figures"
+  read = ((cells_of (&first)).iter ().map (\c -> c.key)).collect () : Vec (&str)
+  assert_eq! \-> read \-> ["mem", "load", "up"].to_vec ()
+  assert_eq! \-> brief (&first) \-> "mem 25%"
+  bare = (figures_in (&props_of (&[("sys.at", "1")]))).expect "figures"
+  assert! \-> (cells_of (&bare)).is_empty ()
+  assert_eq! \-> brief (&bare) \-> ""
+  assert_eq! \-> mini_of (&bare) \-> (None, None)
+  -- A broken value is no value; a total of nothing has no share.
+  odd = (figures_in (&props_of (&[("sys.at", "1"), ("sys.cpu", "NaN"), ("sys.mem_used", "-4"), ("sys.mem_total", "8"), ("sys.disk_used", "0"), ("sys.disk_total", "0"), ("sys.io_write", "2048")]))).expect "figures"
+  assert_eq! \-> (odd.cpu, odd.mem) \-> (None, None)
+  told = ((cells_of (&odd)).iter ().map (\c -> (c.key, c.text.clone ()))).collect () : Vec (&str, String)
+  assert_eq! \-> told \-> [("io", "↑ 2 KB/s".to_string ())].to_vec ()
+
+test "the cells: CPU, memory, load with the cores, uptime, disk with its mount, IO and network as rates"
+  f = (figures_in (&all_props ())).expect "figures"
+  told = ((cells_of (&f)).iter ().map (\c -> (c.label, c.text.clone (), c.bar.map (\b -> b.round ())))).collect () : Vec (&str, String, Option f64)
+  assert_eq! \-> told \-> [("CPU", "23%".to_string (), Some 23.0), ("MEM", "41/62 GB".to_string (), Some 66.0), ("LOAD", "1.23 · 0.98 · 0.80 · 32 cores".to_string (), None), ("UP", "12d 19h".to_string (), None), ("DISK", "71% /home".to_string (), Some 71.0), ("IO", "↓ 1 MB/s ↑ 256 KB/s".to_string (), None), ("NET", "↓ 2 MB/s ↑ 340 KB/s".to_string (), None)].to_vec ()
+  assert_eq! \-> brief (&f) \-> "cpu 23% · mem 66%"
+  drawn = ((cells_of (&f)).iter ().map (\c -> c.key)).collect () : Vec (&str)
+  assert_eq! \-> drawn \-> keys ()
+  one = Figures {
+    cores = Some 1,
+    load = None,
+    mount = None,
+    ...f.clone ()
+  }
+  assert_eq! \-> load_text (&one) \-> Some ("1 core".to_string ())
+  assert! \-> (cells_of (&one)).iter ().any (\c -> c.key == "disk" && c.text == "71%")
+
+test "bytes are said in the unit they reach, a decimal only under ten; rates by the second"
+  assert_eq! \-> size_text 0 \-> "0 B"
+  assert_eq! \-> size_text 512 \-> "512 B"
+  assert_eq! \-> size_text 1024 \-> "1 KB"
+  assert_eq! \-> size_text 4300 \-> "4.2 KB"
+  assert_eq! \-> size_text 10240 \-> "10 KB"
+  assert_eq! \-> size_text 1048576 \-> "1 MB"
+  assert_eq! \-> size_text 1572864 \-> "1.5 MB"
+  assert_eq! \-> size_text 44023414784 \-> "41 GB"
+  assert_eq! \-> size_text 2199023255552 \-> "2 TB"
+  assert_eq! \-> rate_text 348160 \-> "340 KB/s"
+  assert_eq! \-> rate_text 2097152 \-> "2 MB/s"
+  assert_eq! \-> used_text 44023414784 66571993088 \-> "41/62 GB"
+  assert_eq! \-> used_text 1288490189 4080218931 \-> "1.2/3.8 GB"
+  assert_eq! \-> used_text 0 0 \-> "0/0 B"
+  assert_eq! \-> digits 9.96 \-> "10"
+  assert_eq! \-> arrows None None \-> None
+  assert_eq! \-> arrows (Some 1024) None \-> Some ("↓ 1 KB/s".to_string ())
+
+test "a share is used of total in per cent, none of nothing; a percentage is whole"
+  assert_eq! \-> share 1 4 \-> Some 25.0
+  assert_eq! \-> share 9 4 \-> Some 100.0
+  assert_eq! \-> share 0 0 \-> None
+  assert_eq! \-> pct_text 22.5 \-> "23%"
+  assert_eq! \-> pct_text 0.2 \-> "0%"
+  assert_eq! \-> pct_of " 23.4 " \-> Some 23.4
+  assert_eq! \-> pct_of "140" \-> Some 100.0
+  assert_eq! \-> pct_of "inf" \-> None
+  assert_eq! \-> pct_of "busy" \-> None
+
+test "uptime: days and hours, hours and minutes, minutes, seconds"
+  assert_eq! \-> up_text 1106557 \-> "12d 19h"
+  assert_eq! \-> up_text 25380 \-> "7h 3m"
+  assert_eq! \-> up_text 185 \-> "3m"
+  assert_eq! \-> up_text 42 \-> "42s"
+
+test "a bar is calm under 80%, high from 80%, full from 95%: the accent, amber, red"
+  assert_eq! \-> (level_of 0.0, level_of 79.9) \-> (Calm, Calm)
+  assert_eq! \-> (level_of 80.0, level_of 94.9) \-> (High, High)
+  assert_eq! \-> (level_of 95.0, level_of 100.0) \-> (Full, Full)
+  assert_eq! \-> (level_colour Calm, level_colour High, level_colour Full) \-> (accent (), amber (), red ())
+  assert_eq! \-> (level_class Calm, level_class High, level_class Full) \-> ("", "high", "full")
+
+test "figures are stale once they are more than ten seconds old against the clock"
+  f = Figures {
+    at = 100000,
+    ...Figures::default ()
+  }
+  assert_eq! \-> stale_for (&f) 100000 \-> None
+  assert_eq! \-> stale_for (&f) 110000 \-> None
+  assert_eq! \-> stale_for (&f) 110001 \-> Some 10001
+  -- A host whose clock is ahead is not stale.
+  assert_eq! \-> stale_for (&f) 90000 \-> None
+  assert_eq! \-> stale_text 45000 \-> "stale · 45s ago"
+  assert_eq! \-> stale_text 240000 \-> "stale · 4m ago"
+
+test "of two readings the newer is shown: this machine's own over the graph's older one, and the graph's over an older own"
+  mine = props_of (&[("sys.at", "9000"), ("sys.cpu", "23.0")])
+  sys = Sys {
+    host = "drakkar".to_string (),
+    local = mine.clone (),
+    now = 9000,
+    ...Sys::default ()
+  }
+  older = graph_of (&[host_node "host:drakkar" "drakkar" (&[("role", "desktop"), ("sys.at", "5000"), ("sys.cpu", "61.0"), ("sys.uptime", "7")]), host_node "host:muninn" "muninn" (&[("sys.at", "100"), ("sys.cpu", "9.0")])])
+  g = with_local (older.clone ()) (&sys)
+  -- Its own figures, whole: the older reading's uptime does not linger.
+  assert_eq! \-> g.nodes["host:drakkar"].props \-> props_of (&[("role", "desktop"), ("sys.at", "9000"), ("sys.cpu", "23.0")])
+  assert_eq! \-> g.nodes["host:muninn"] \-> older.nodes["host:muninn"]
+  newer_graph = graph_of (&[host_node "host:drakkar" "drakkar" (&[("sys.at", "9500"), ("sys.cpu", "61.0")])])
+  assert_eq! \-> with_local (newer_graph.clone ()) (&sys) \-> newer_graph
+  same = graph_of (&[host_node "host:drakkar" "drakkar" (&[("sys.at", "9000"), ("sys.cpu", "61.0")])])
+  assert_eq! \-> with_local (same.clone ()) (&sys) \-> same
+  -- A host with none takes them; a machine not in the graph changes nothing.
+  none = graph_of (&[host_node "host:drakkar" "drakkar" (&[("role", "desktop")])])
+  assert_eq! \-> (with_local none (&sys)).nodes["host:drakkar"].props \-> props_of (&[("role", "desktop"), ("sys.at", "9000"), ("sys.cpu", "23.0")])
+  away = graph_of (&[host_node "host:mimir" "mimir" (&[])])
+  assert_eq! \-> with_local (away.clone ()) (&sys) \-> away
+  assert_eq! \-> with_local (away.clone ()) (&Sys::default ()) \-> away
+  -- Only a Host is a machine; no name is no machine.
+  assert_eq! \-> own_host (&older) "drakkar" \-> Some ("host:drakkar".to_string ())
+  assert_eq! \-> own_host (&older) "" \-> None
+  slot = Node {
+    kind = Kind::Slot,
+    ...host_node "slot:x" "drakkar" (&[])
+  }
+  assert_eq! \-> own_host (&graph_of (&[slot])) "drakkar" \-> None
+  assert! \-> !newer (&older.nodes["host:drakkar"]) (&props_of (&[("sys.cpu", "1.0")]))
+
+test "a trail keeps the last sixty readings of CPU and memory, a reading once"
+  at = \i -> Figures {
+    at = i,
+    cpu = Some (i as f64),
+    mem = Some ((1, 4)),
+    ...Figures::default ()
+  }
+  t = (1..101).fold (Trail::default ()) (\acc i -> grown acc (&at i))
+  assert_eq! \-> (t.at, t.cpu.len (), t.mem.len ()) \-> (100, 60, 60)
+  assert_eq! \-> (t.cpu[0], t.cpu[59]) \-> (41.0, 100.0)
+  assert! \-> t.mem.iter ().all (\m -> *m == 25.0)
+  -- The same reading again, or an older one, adds nothing.
+  assert_eq! \-> grown (t.clone ()) (&at 100) \-> t
+  assert_eq! \-> grown (t.clone ()) (&at 3) \-> t
+  -- A reading without CPU adds none to that trail.
+  bare = grown (t.clone ()) (&Figures {
+    at = 200,
+    ...Figures::default ()
+  })
+  assert_eq! \-> (bare.at, bare.cpu.len (), bare.mem.len ()) \-> (200, 60, 60)
+  assert_eq! \-> trail_max () \-> 60
+
+test "trails grow per host from a batch's readings and the graph's, and go with their host"
+  a1 = host_node "host:a" "a" (&[("sys.at", "1000"), ("sys.cpu", "10.0")])
+  a2 = host_node "host:a" "a" (&[("sys.at", "3000"), ("sys.cpu", "30.0")])
+  b1 = host_node "host:b" "b" (&[("sys.at", "2000"), ("sys.cpu", "50.0")])
+  agent = Node {
+    kind = Kind::Agent,
+    ...host_node "agent:x" "x" (&[("sys.at", "1"), ("sys.cpu", "99.0")])
+  }
+  batch = [up 1 1000 (a1.clone ()), up 2 2000 (b1.clone ()), up 3 3000 (a2.clone ()), up 4 3000 (agent.clone ()), Delta {
+    cursor = 5,
+    at = 3000,
+    change = Change::Gone ("edge:x".to_string ()),
+  }].to_vec ()
+  sys = trailed_batch (Sys::default ()) (&batch)
+  assert_eq! \-> sys.trails["host:a"].cpu \-> [10.0, 30.0].to_vec ()
+  assert_eq! \-> sys.trails["host:b"].cpu \-> [50.0].to_vec ()
+  assert! \-> !sys.trails.contains_key "agent:x"
+  -- The graph's own readings: the one already kept adds nothing.
+  g = graph_of (&[a2.clone (), agent])
+  kept = trailed (sys.clone ()) (&g)
+  assert_eq! \-> kept.trails["host:a"].cpu \-> [10.0, 30.0].to_vec ()
+  assert! \-> !kept.trails.contains_key "host:b"
+  assert_eq! \-> figured (&g) \-> ["host:a".to_string ()].into_iter ().collect ()
+
+test "a delta that only renews a host's figures is quiet; anything else of the host, or a new host, is not"
+  old = host_node "host:a" "a" (&[("role", "desktop"), ("sys.at", "1000"), ("sys.cpu", "10.0")])
+  g = graph_of (std::slice::from_ref (&old))
+  renewed = up 7 3000 (host_node "host:a" "a" (&[("role", "desktop"), ("sys.at", "3000"), ("sys.cpu", "30.0")]))
+  renamed = up 8 3000 (host_node "host:a" "alpha" (&[("role", "desktop"), ("sys.at", "3000")]))
+  moved = up 9 3000 (host_node "host:a" "a" (&[("role", "server"), ("sys.at", "3000")]))
+  bare = up 10 3000 (host_node "host:a" "a" (&[("role", "desktop")]))
+  new = up 11 3000 (host_node "host:b" "b" (&[("sys.at", "3000")]))
+  gone = Delta {
+    cursor = 12,
+    at = 3000,
+    change = Change::Gone ("host:a".to_string ()),
+  }
+  assert! \-> figures_only (&g) (&renewed)
+  assert! \-> ![&renamed, &moved, &bare, &new, &gone].iter ().any (\d -> figures_only (&g) d)
+  assert_eq! \-> loud (&g) (&[renewed.clone (), new.clone (), renewed.clone ()]) \-> [new].to_vec ()
+  -- While the graph is at a quiet batch's cursor, the pulse sees the one before.
+  sys = Sys {
+    hush = (6, 7),
+    ...Sys::default ()
+  }
+  assert_eq! \-> (quiet_cursor (&sys) 7, quiet_cursor (&sys) 8, quiet_cursor (&Sys::default ()) 0) \-> (6, 8, 0)
+
+test "the block's room on a region: every cell flowed into rows, the same whatever was read"
+  assert_eq! \-> flowed (&[100.0, 100.0, 100.0]) 250.0 10.0 \-> [(0, 0.0), (0, 110.0), (1, 0.0)].to_vec ()
+  -- A cell wider than the row still takes one.
+  assert_eq! \-> flowed (&[300.0, 20.0]) 250.0 10.0 \-> [(0, 0.0), (1, 0.0)].to_vec ()
+  assert! \-> (flowed (&[]) 250.0 10.0).is_empty ()
+  assert_eq! \-> band_rows 350.0 \-> 4
+  assert_eq! \-> band_rows 700.0 \-> 2
+  assert_eq! \-> band_rows 1400.0 \-> 1
+  assert_eq! \-> band_rows 10.0 \-> 7
+  assert_eq! \-> band_h 350.0 \-> 4.0 * row_h () + band_pad ()
+  assert! \-> (keys ()).iter ().all (\k -> cell_w k >= 60.0)
+
+test "the demo's machine: drakkar, whose every sample after the first says the same figures"
+  m = demo_meter 1798319280000
+  assert! \-> !m.real && (host_meter ()).real
+  first = (id_effect::testing::run_test (read_here (m.clone ()))).into_result ().unwrap_or_default ()
+  assert_eq! \-> first.0 \-> "drakkar"
+  f1 = (figures_in (&first.1)).expect "figures"
+  assert_eq! \-> (f1.at, f1.cpu, f1.io, f1.net) \-> (1798319280000, None, (None, None), (None, None))
+  second = (id_effect::testing::run_test (read_here (m.clone ()))).into_result ().unwrap_or_default ()
+  third = (id_effect::testing::run_test (read_here (m.clone ()))).into_result ().unwrap_or_default ()
+  f2 = (figures_in (&second.1)).expect "figures"
+  f3 = (figures_in (&third.1)).expect "figures"
+  assert_eq! \-> (f2.at, f3.at) \-> (1798319282000, 1798319284000)
+  told = ((cells_of (&f2)).iter ().map (\c -> c.text.clone ())).collect () : Vec String
+  assert_eq! \-> told \-> ["23%", "42/64 GB", "1.23 · 0.98 · 0.80 · 16 cores", "12d 19h", "71% /home", "↓ 1 MB/s ↑ 256 KB/s", "↓ 2 MB/s ↑ 340 KB/s"].to_vec ()
+  assert_eq! \-> cells_of (&f3) \-> cells_of (&f2)
+  -- What its probe has, and what it has not.
+  p = demo_probe 5
+  assert_eq! \-> p.text_of "/proc/nothing" \-> None
+  assert! \-> (p.entries "/nowhere").is_empty ()
+  assert_eq! \-> (p.clock_ms (), p.clock_ms ()) \-> (5, 2005)
+  assert_eq! \-> name_of (&(ProbeTool $ Arc::new $ id_vpilot::sysinfo::FakeProbe::default ())) \-> ""

@@ -42,6 +42,9 @@ features = [
     crate::spec::features::history::area (),
     crate::spec::features::fleet::area (),
     crate::spec::features::keyboard::area (),
+    crate::spec::features::views::area (),
+    crate::spec::features::columns::area (),
+    crate::spec::features::host_figures::area (),
     crate::spec::features::animations::area (),
     crate::spec::features::cli::area (),
   ].to_vec ()
@@ -115,7 +118,7 @@ test "the suite as written has no problems"
 
 test "every area is in the tree, once, in its own file's order"
   slugs = ((features ()).iter ().map (\f -> f.slug.clone ())).collect () : Vec String
-  assert_eq! \-> slugs \-> (["canvas", "cards", "composer", "permissions", "session-acts", "lenses", "history", "fleet", "keyboard", "animations", "cli"].iter ().map (\s -> s.to_string ())).collect () : Vec String
+  assert_eq! \-> slugs \-> (["canvas", "cards", "composer", "permissions", "session-acts", "lenses", "history", "fleet", "keyboard", "views", "columns", "host-figures", "animations", "cli"].iter ().map (\s -> s.to_string ())).collect () : Vec String
 
 test "a failure fails the judgement; a gap in coverage does not"
   s = vatlas ()

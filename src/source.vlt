@@ -240,3 +240,67 @@ test "as_of answers from the log"
   s = demo_source ()
   g = (run_test $ s.as_of (demo::t0 () + 20 * demo::minute () + 30000)).into_result ().map_err (\_e -> ())
   assert! \-> (g.map (\g -> g.nodes.contains_key ("file:src/proxy.vlt"))).unwrap_or false
+
+test "the scripted source says its name, keeps no long texts and has nothing being written"
+  s = demo_source ()
+  assert_eq! \-> s.name () \-> "scripted demo"
+  no_blob = (((run_test $ s.blob ("ab12".to_string ())).into_result ().err ()).map (\c -> "{c:?}")).unwrap_or_default ()
+  assert! \-> no_blob.contains "no blob ab12 in the demo"
+  written = (run_test $ (s.partials ("v1-2".to_string ())).run_collect ()).into_result ()
+  assert! \-> written.is_ok_and (\v -> v.is_empty ())
+
+test "a tool's clone is the same source: what one is told the other answers"
+  s = scripted_with $ Vec::new ()
+  tool = SourceTool $ Arc::new $ s.clone ()
+  other = tool.clone ()
+  run_test $ append (&s) 5 ([demo::n "x:1" Kind::Task "one" (&[]) 5].to_vec ())
+  g = (run_test $ other.0.as_of (i64::MAX)).into_result ()
+  assert! \-> g.is_ok_and (\g -> g.nodes.contains_key ("x:1"))
+  assert_eq! \-> other.0.name () \-> tool.0.name ()
+
+test "changes appended with their own times keep them, numbered on from the log's end"
+  s = scripted_with $ Vec::new ()
+  -- Nothing in the log: the latest time is the demo's now.
+  assert_eq! \-> latest_of (&s) \-> demo::now ()
+  run_test $ append (&s) 5 ([demo::n "x:1" Kind::Task "one" (&[]) 5].to_vec ())
+  run_test $ append_timed (&s) ([(7, demo::n "x:2" Kind::Task "two" (&[]) 7), (9, Change::Gone ("x:1".to_string ()))].to_vec ())
+  got = ((log_of (&s)).iter ().map (\d -> (d.cursor, d.at))).collect () : Vec (u64, i64)
+  assert_eq! \-> got \-> [(1, 5), (2, 7), (3, 9)].to_vec ()
+  assert_eq! \-> (tail_of (&s.log) 1).len () \-> 2
+  assert! \-> (tail_of (&s.log) 3).is_empty ()
+  g = apply_all empty (&log_of (&s))
+  assert! \-> g.nodes.contains_key ("x:2") && !g.nodes.contains_key ("x:1")
+  -- Facts older than the demo's now leave the latest time there; a later one moves it.
+  assert_eq! \-> latest_of (&s) \-> demo::now ()
+  run_test $ append (&s) (demo::now () + 5) ([demo::n "x:3" Kind::Task "three" (&[]) 5].to_vec ())
+  assert_eq! \-> latest_of (&s) \-> demo::now () + 5
+
+test "a subscriber with nothing to read yet gets the next batch when it is appended"
+  s = scripted_with $ Vec::new ()
+  stream = s.subscribe (String::new ())
+  told = (append (&s) 5 ([demo::n "x:1" Kind::Task "one" (&[]) 5].to_vec ())).widen ()
+  both = (run_test $ id_effect::zip_par ((stream.take 1).run_collect ()) told).into_result ()
+  got = ((both.map (\p -> p.0.concat ())).map_err (\_e -> ())).unwrap_or_default ()
+  cursors = (got.iter ().map (\d -> d.cursor)).collect () : Vec u64
+  assert_eq! \-> cursors \-> [1].to_vec ()
+
+test "a scene's source holds that scene's history"
+  assert_eq! \-> (log_of (&scene_source "target")).len () \-> (demo::scene_history "target").len ()
+  assert_eq! \-> (log_of (&scene_source "evening")).len () \-> demo::history ().len ()
+
+test "the drivers: the scripted source plays the evening, a fleet part its own host's part of it"
+  s = demo_source ()
+  whole = DriverTool $ Arc::new $ s.clone ()
+  run_test $ (whole.clone ()).0.drive (crate::clock::real_clock ())
+  assert_eq! \-> (log_of (&s)).len () \-> demo::history ().len () + demo::live ().len ()
+  src = scripted_with $ demo::fleet_history "muninn"
+  part = DriverTool $ Arc::new $ Part {
+    host = "muninn".to_string (),
+    source = src.clone (),
+  }
+  run_test $ part.0.drive (crate::clock::real_clock ())
+  assert_eq! \-> (log_of (&src)).len () \-> (demo::fleet_history "muninn").len () + (demo::fleet_live "muninn").len ()
+  -- muninn's part: the STIG session finished and waits for a prompt; drakkar's new repository is not its business.
+  g = apply_all empty (&log_of (&src))
+  assert_eq! \-> crate::model::node_prop (&g.nodes["agent:stig"]) "waits for" \-> Some ("a prompt".to_string ())
+  assert! \-> !g.nodes.contains_key ("repo:id_vgateway")

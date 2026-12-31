@@ -374,11 +374,158 @@ scene_saved name =
 test "the target's saved lenses parse"
   assert! \-> (target_saved ()).iter ().all (\l -> (crate::query::parsed (&l.query)).is_ok ())
 
+-- `--demo crowded`: a host as issue #58 saw drakkar, with far more history
+-- than sessions. Five sessions run on the host itself; four repositories of
+-- it keep the six branches and six files each that sessions left. Three of
+-- the five use some of that now (`crowded_uses`): c1 is on a branch of
+-- id_vatlas and edited its six files, c3 the same in id_vbdd, c5 is on
+-- another branch of id_vatlas and on one of id_vgateway, where it edited
+-- one file. The rest (id_vpilot whole, 20 branches, 11 files) no session
+-- uses: neither view shows it. Two PRs earlier sessions opened are
+-- elsewhere; a branch of a repository on no host is nowhere (layout.vlt,
+-- `stray`).
+crowded_repos : Vec (&'static str)
+crowded_repos = ["id_vatlas", "id_vbdd", "id_vgateway", "id_vpilot"].to_vec ()
+
+crowded_changes : Vec (i64, Change)
+crowded_changes =
+  hosts = [ (at 0 0, n "host:drakkar" Host "drakkar" (&[("role", "desktop · sessions on the host")]) (at 0 0))
+          , (at 0 0, n "host:mimir" Host "mimir" (&[("role", "server · no agent slots yet")]) (at 0 0))
+          ].to_vec ()
+  sessions = ((1..6).flat_map (\i -> crowded_session i)).collect () : Vec (i64, Change)
+  repos = ((crowded_repos ().into_iter ().enumerate ()).flat_map (\p -> crowded_repo (p.0 as i64) p.1)).collect () : Vec (i64, Change)
+  rest = [ (at 40 0, n "pr:71" PullRequest "PR #71  the history wraps into a grid" (&[("state", "green"), ("checks", "checks ✓")]) (at 40 0))
+         , (at 41 0, n "pr:73" PullRequest "PR #73  fit keeps the sessions readable" (&[("state", "open")]) (at 41 0))
+         , (at 42 0, n "branch:gone/agent/left-behind" (kind_of "Branch") "agent/left-behind" (&[]) (at 42 0))
+         ].to_vec ()
+  ((((hosts.into_iter ().chain sessions).chain repos).chain (crowded_uses ())).chain rest).collect ()
+
+-- What the crowded host's sessions use now.
+crowded_uses : Vec (i64, Change)
+crowded_uses =
+  on = [ (at 30 0, r "agent:c1" "on_branch" "branch:id_vatlas/agent/v01-work" (at 30 0))
+       , (at 30 1, r "agent:c3" "on_branch" "branch:id_vbdd/agent/v11-work" (at 30 1))
+       , (at 30 2, r "agent:c5" "on_branch" "branch:id_vatlas/agent/v02-work" (at 30 2))
+       , (at 30 3, r "agent:c5" "on_branch" "branch:id_vgateway/agent/v21-work" (at 30 3))
+       ].to_vec ()
+  c1 = ((1..7).map (\f -> (at 31 f, r "agent:c1" "edited" (&"file:id_vatlas/src/part{f}.vlt") (at 31 f)))).collect () : Vec (i64, Change)
+  c3 = ((1..7).map (\f -> (at 32 f, r "agent:c3" "edited" (&"file:id_vbdd/src/part{f}.vlt") (at 32 f)))).collect () : Vec (i64, Change)
+  c5 = [(at 33 0, r "agent:c5" "edited" "file:id_vgateway/src/part1.vlt" (at 33 0))].to_vec ()
+  (((on.into_iter ().chain c1).chain c3).chain c5).collect ()
+
+crowded_session : i64 -> Vec (i64, Change)
+crowded_session i =
+  id = "agent:c{i}"
+  label = "c{i} · host"
+  title = "session {i}: today's work on the host"
+  turns = "{i * 3}"
+  state =
+    | i % 2 == 0 = "idle"
+    | _          = "running"
+  [ (at i 0, n (&id) Agent (&label) (&[("state", state), ("title", title.as_str ()), ("turns", turns.as_str ()), ("model", "sonnet"), ("last", "Reading the layout, then the tests.")]) (at i 0))
+  , (at i 0, r (&id) "runs_on" "host:drakkar" (at i 0))
+  ].to_vec ()
+
+crowded_repo : i64 -> &str -> Vec (i64, Change)
+crowded_repo k name =
+  repo = "repo:{name}"
+  own = [ (at 6 k, n (&repo) Repository name (&[]) (at 6 k))
+        , (at 6 k, r (&repo) "part_of" "host:drakkar" (at 6 k))
+        ].to_vec ()
+  branches = ((1..7).flat_map (\b -> crowded_part (&repo) "Branch" (&"branch:{name}/agent/v{k}{b}-work") (&"agent/v{k}{b}-work") (at (10 + k) b))).collect () : Vec (i64, Change)
+  files = ((1..7).flat_map (\f -> crowded_part (&repo) "File" (&"file:{name}/src/part{f}.vlt") (&"src/part{f}.vlt") (at (20 + k) f))).collect () : Vec (i64, Change)
+  ((own.into_iter ().chain branches).chain files).collect ()
+
+-- A branch or a file of a repository.
+crowded_part : &str -> &str -> &str -> &str -> i64 -> Vec (i64, Change)
+crowded_part repo kind id label t =
+  [ (t, n id (kind_of kind) label (&[]) t)
+  , (t, r id "part_of" repo t)
+  ].to_vec ()
+
+pub crowded : Vec Delta
+crowded = numbered (crowded_changes ()) 1
+
+-- `--demo figures`: the evening, its hosts saying their figures
+-- (src/sys.vlt) as vpilot does, every two seconds. drakkar and muninn say
+-- them up to "now" (muninn's memory is high, its disk full); mimir's last
+-- are 45 s old: stale. The window samples the demo's own machine, drakkar,
+-- on top of it (`crate::sys::demo_meter`).
+figures_changes : Vec (i64, Change)
+figures_changes =
+  said = ((0..20).flat_map (\i -> [host_figures "drakkar" "desktop · 2 slots · gateway on tom's login" (at 67 (18 + 2 * i)) (wave i 23.0 14.0) (42, 64) (710, 1000) 16, host_figures "muninn" "laptop · intermittent" (at 67 (20 + 2 * i)) (wave (i + 3) 38.0 22.0) (14, 16) (491, 512) 8])).collect () : Vec (i64, Change)
+  quiet = ((0..10).map (\i -> host_figures "mimir" "server · no agent slots yet" (at 66 (57 + 2 * i)) (wave i 4.0 2.0) (12, 64) (2200, 4000) 16)).collect () : Vec (i64, Change)
+  mut all = (((history_changes ()).into_iter ().chain said).chain quiet).collect () : Vec (i64, Change)
+  all.sort_by_key (\p -> p.0)
+  all
+
+-- A figure that moves: `base`, up and down by `amp`, the same at every run.
+wave : i64 -> f64 -> f64 -> f64
+wave i base amp = base + amp * ((((i * 7) % 11) - 5) as f64) / 5.0
+
+-- A host saying its figures at `t`: `cpu` busy %, memory and disk as GB
+-- used of total, its cores; its load, IO and network follow from them.
+host_figures : &str -> &str -> i64 -> f64 -> (u64, u64) -> (u64, u64) -> u64 -> (i64, Change)
+host_figures name role t cpu mem disk cores =
+  gb = 1073741824
+  load = cpu * (cores as f64) / 100.0
+  l5 = load * 0.8
+  l15 = load * 0.65
+  io = (cpu * 40000.0) as u64
+  figs = [("role", role.to_string ()), ("sys.at", t.to_string ()), ("sys.cores", cores.to_string ()), ("sys.load1", "{load:.2}"), ("sys.load5", "{l5:.2}"), ("sys.load15", "{l15:.2}"), ("sys.cpu", "{cpu:.1}"), ("sys.mem_used", (mem.0 * gb).to_string ()), ("sys.mem_total", (mem.1 * gb).to_string ()), ("sys.disk_used", (disk.0 * gb).to_string ()), ("sys.disk_total", (disk.1 * gb).to_string ()), ("sys.disk_mount", "/home".to_string ()), ("sys.io_read", io.to_string ()), ("sys.io_write", (io / 4).to_string ()), ("sys.net_rx", (io * 2).to_string ()), ("sys.net_tx", (io / 3).to_string ()), ("sys.uptime", (1106557 + cores * 86400).to_string ())].to_vec ()
+  (t, NodeUp $ Node {
+    id = "host:{name}",
+    kind = Host,
+    label = name.to_string (),
+    props = (figs.into_iter ().map (\p -> (p.0.to_string (), p.1))).collect (),
+    since = at 0 0,
+  })
+
+pub figures : Vec Delta
+figures = numbered (figures_changes ()) 1
+
+-- `--demo chat`: the evening, and muninn's STIG session as a chat that is
+-- hard to hold in a card: it has no title (its label is its number alone,
+-- "· 1"), a build whose output redrew one line with carriage returns, a
+-- Read that names nothing yet, and a request for a very long path under
+-- its directory. It runs in a VM slot, so its paths are the guest's.
+pub chat_path : &'static str
+chat_path = "/work/dotfiles/.tmp/vatlas-dev/target/debug/build/id_vatlas-d1637d03a2164ecf/out/generated/scene_before_the_overlap_fix.rs"
+
+chat_changes : Vec (i64, Change)
+chat_changes =
+  more = [ (at 66 10, n "agent:stig" Agent "· 1" (&[("state", "waiting"), ("turns", "2"), ("model", "sonnet"), ("session", "v1-4"), ("dir", "/work/dotfiles")]) (at 4 0))
+  , (at 66 11, n "turn:stig/1" (kind_of "Turn") "turn 1" (&[("prompt", "Check the agent VM against the STIG profile and list what fails."), ("reply", "Building the checker first, then reading what it generated.")]) (at 66 11))
+  , (at 66 11, r "turn:stig/1" "part_of" "agent:stig" (at 66 11))
+  , (at 66 12, n "tool:stig/1" (kind_of "ToolCall") "Bash" (&[("tool", "Bash"), ("target", "cargo build --release"), ("note", "41s"), ("output", "   Compiling 1/212\r   Compiling 104/212\r   Compiling 212/212\n    Finished release in 41s")]) (at 66 12))
+  , (at 66 12, r "tool:stig/1" "part_of" "turn:stig/1" (at 66 12))
+  , (at 66 14, n "tool:stig/2" (kind_of "ToolCall") "Read" (&[("tool", "Read")]) (at 66 14))
+  , (at 66 14, r "tool:stig/2" "part_of" "turn:stig/1" (at 66 14))
+  , (at 66 15, n "perm:stig/1" PermissionRequest "Read" (&[("state", "waiting"), ("tool", "Read"), ("command", chat_path ()), ("session", "agent:stig")]) (at 66 15))
+  , (at 66 15, r "agent:stig" "waits_for" "perm:stig/1" (at 66 15))
+  ].to_vec ()
+  ((history_changes ()).into_iter ().chain more).collect ()
+
+pub chat : Vec Delta
+chat = numbered (chat_changes ()) 1
+
+test "the chat scene is the evening with a session that is hard to hold in a card: no title, a redrawn line, a bare Read, a long path asked for"
+  g = apply_all empty (&chat ())
+  s = &g.nodes["agent:stig"]
+  assert_eq! \-> (s.label.as_str (), crate::model::node_prop s "title", crate::model::node_prop s "state") \-> ("· 1", None, Some ("waiting".to_string ()))
+  assert! \-> ((crate::model::node_prop (&g.nodes["tool:stig/1"]) "output").unwrap_or_default ()).contains '\r'
+  assert_eq! \-> crate::model::node_prop (&g.nodes["tool:stig/2"]) "target" \-> None
+  assert_eq! \-> crate::model::node_prop (&g.nodes["perm:stig/1"]) "command" \-> Some ((chat_path ()).to_string ())
+  assert! \-> (chat ()).len () == (history ()).len () + 9
+
 -- A demo scene by name: its history, its start and its "now".
 pub scene_history : &str -> Vec Delta
 scene_history name =
   | name == "target" = target ()
   | name == "fleet"  = crate::fleet::demo_fleet_log ()
+  | name == "crowded" = crowded ()
+  | name == "figures" = figures ()
+  | name == "chat"   = chat ()
   | _                = history ()
 
 pub scene_t0 : &str -> i64
@@ -469,3 +616,38 @@ edge_after_ends : &[Delta] -> &Delta -> bool
 edge_after_ends h d =
   | (&d.change) is EdgeUp e = [e.from.as_str (), e.to.as_str ()].iter ().all (\id -> (first_at h id).is_none_or (\t -> t <= d.at))
   | _ = true
+
+test "a demo scene by name: the target, the fleet's merged log, the crowded board; any other name is the evening"
+  assert! \-> scene_history "target" == target ()
+  assert! \-> scene_history "fleet" == crate::fleet::demo_fleet_log ()
+  assert! \-> scene_history "crowded" == crowded ()
+  assert! \-> scene_history "chat" == chat () && chat () != history ()
+  assert! \-> scene_history "evening" == history ()
+  assert! \-> scene_history "" == history ()
+  -- Four different boards.
+  assert! \-> target () != history ()
+  assert! \-> crowded () != history ()
+  assert! \-> crate::fleet::demo_fleet_log () != history ()
+  assert! \-> crate::fleet::demo_fleet_log () != target ()
+  assert! \-> crowded () != target ()
+  assert! \-> crowded () != crate::fleet::demo_fleet_log ()
+
+test "the figures' scene is the evening with its hosts' figures: two fresh at now, mimir's 45 s old, in time order"
+  h = scene_history "figures"
+  assert! \-> h == figures () && h != history ()
+  assert! \-> (h.windows 2).all (\w -> w[0].at <= w[1].at && w[0].cursor < w[1].cursor)
+  g = apply_all empty (&h)
+  plain = apply_all empty (&history ())
+  -- Nothing but the hosts differs, and they keep what they were.
+  assert_eq! \-> g.edges \-> plain.edges
+  assert! \-> (g.nodes.keys ()).eq (plain.nodes.keys ())
+  age_of = \id -> (crate::sys::figures_of (&g.nodes[id])).map (\f -> (now () - f.at, f.cores, crate::sys::brief (&f)))
+  assert_eq! \-> age_of "host:drakkar" \-> Some ((4000, Some 16, "cpu 12% · mem 66%".to_string ()))
+  assert_eq! \-> age_of "host:muninn" \-> Some ((2000, Some 8, "cpu 16% · mem 88%".to_string ()))
+  assert_eq! \-> age_of "host:mimir" \-> Some ((45000, Some 16, "cpu 5% · mem 19%".to_string ()))
+  assert_eq! \-> crate::model::node_prop (&g.nodes["host:muninn"]) "role" \-> Some ("laptop · intermittent".to_string ())
+  -- Twenty readings of drakkar and muninn, ten of mimir.
+  says = \id -> (h.iter ().filter (\d -> is_node d id && d.at > at 1 0)).count ()
+  assert_eq! \-> (says "host:drakkar", says "host:muninn", says "host:mimir") \-> (20, 20, 10)
+  assert_eq! \-> wave 0 10.0 5.0 \-> 5.0
+  assert_eq! \-> wave 3 10.0 5.0 \-> 15.0

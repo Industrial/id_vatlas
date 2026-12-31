@@ -30,16 +30,27 @@ id_effect = "=0.13.0"
 
 # The shell: Dioxus components rendered by Blitz (Dioxus Native), on the CPU (wgpu with --gpu). No webview,
 # no JavaScript. Pinned exactly: Dioxus Native is young and moves between patches.
-dioxus = { version = "=0.7.10", default-features = false, features = ["macro", "html", "signals", "hooks"] }
+dioxus = { version = "=0.7.10", default-features = false, features = [
+  "macro",
+  "html",
+  "signals",
+  "hooks",
+] }
 # hot-reload: 0.7.10 reads dioxus_cli_config for the window title without it (a build error).
-dioxus-native = { version = "=0.7.10", default-features = false, features = ["system-fonts", "hot-reload"] }
+dioxus-native = { version = "=0.7.10", default-features = false, features = [
+  "system-fonts",
+  "hot-reload",
+] }
 
 # The canvas: our own scene, painted through anyrender, into a wgpu texture (vello) in the
 # window and into an image (vello_cpu) for headless screenshots. Versions follow
 # dioxus-native 0.7.10's own (anyrender 0.6, vello 0.6, wgpu 26, parley 0.6).
 anyrender = "=0.6.2"
 anyrender_vello = "=0.6.2"
-anyrender_vello_cpu = { version = "=0.8.1", features = ["softbuffer_window_renderer", "multithreading"] }
+anyrender_vello_cpu = { version = "=0.8.1", features = [
+  "softbuffer_window_renderer",
+  "multithreading",
+] }
 # The default window renderer: vello_cpu into a softbuffer surface (no GPU device at all;
 # Vello's GPU compute hung amdgpu/radv, #19). `--gpu` keeps the wgpu one.
 softbuffer_window_renderer = "=0.1.0"
@@ -47,10 +58,19 @@ blitz-shell = { version = "=0.2.3", default-features = false }
 winit = { version = "=0.30.13", default-features = false }
 vello = "=0.6.0"
 # autofocus: the jump palette's input takes focus when it opens.
-blitz-dom = { version = "=0.2.4", default-features = false, features = ["system_fonts", "svg", "autofocus"] }
-blitz-paint = { version = "=0.2.1", default-features = false, features = ["svg"] }
+blitz-dom = { version = "=0.2.4", default-features = false, features = [
+  "system_fonts",
+  "svg",
+  "autofocus",
+] }
+blitz-paint = { version = "=0.2.1", default-features = false, features = [
+  "svg",
+] }
 blitz-traits = "=0.2.0"
-parley = { version = "=0.6.0", default-features = false, features = ["std", "system"] }
+parley = { version = "=0.6.0", default-features = false, features = [
+  "std",
+  "system",
+] }
 kurbo = "0.12"
 peniko = "0.5"
 png = "0.17"
@@ -58,35 +78,60 @@ serde_json = "1"
 # The graph source (src/graph.vlt): id_effect_graph's RPC client over WebSocket, on a tokio
 # runtime of its own. A git dependency until id_effect 0.14 is on crates.io; the patch at the
 # end makes every id_effect in the build this revision (types must unify).
-id_effect_graph = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = ["rpc"] }
-id_effect_rpc = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", default-features = false, features = ["ws", "mesh"] }
+id_effect_graph = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = [
+  "rpc",
+] }
+id_effect_rpc = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", default-features = false, features = [
+  "ws",
+  "mesh",
+] }
 id_effect_tokio = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
 # vpilot's blobs (long texts beside the graph): one GET with the bearer, through
 # id_effect_platform's HttpClient (reqwest); its TLS for the mesh's node certificate.
-id_effect_platform = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = ["tls"] }
+id_effect_platform = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = [
+  "tls",
+] }
 # The fleet (src/mesh.vlt): other hosts' vpilot daemons over id_effect's process mesh, as
 # vpilot 0.8 serves them (`Pilot.watch`, `Pilot.query`, `Pilot.act`). Acts go through
 # id_vpilot's own client (`mesh::remote_requested`, signed by ssh-keygen); the watch keeps one
 # node of Atlas's own (QUIC with mutual TLS, pinned peers, the cluster cookie) dialled to each
 # remote. id_vpilot is a git dependency for its mesh (its feature `graph` is not on crates.io).
 id_vpilot = { git = "https://github.com/Industrial/id_vpilot", tag = "v0.11.0" }
-id_effect_node = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = ["quic"] }
+id_effect_node = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = [
+  "quic",
+] }
 id_effect_process = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
 # The clipboard (a code block's Copy).
 arboard = { version = "=3.7.0", default-features = false }
 # The local time zone (History's clock).
-jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+jiff = { version = "0.2", default-features = false, features = [
+  "std",
+  "tz-system",
+  "tzdb-zoneinfo",
+] }
 # Desktop notifications (freedesktop, over D-Bus with zbus on tokio).
-notify-rust = { version = "=4.18.0", default-features = false, features = ["z-with-tokio"] }
+notify-rust = { version = "=4.18.0", default-features = false, features = [
+  "z-with-tokio",
+] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync"] }
-tokio-tungstenite = { version = "=0.29.0", default-features = false, features = ["handshake"] }
+tokio-tungstenite = { version = "=0.29.0", default-features = false, features = [
+  "handshake",
+] }
+# Hot Module Reloading (docs/decisions/0002-hmr.md). subsecond's `call` is the
+# hot-patch entry point for the canvas painter, which Dioxus does not call (a no-op without dx);
+# the devtools connect the CPU window to `dx serve`. Both already come with dioxus-native's
+# `hot-reload`.
+subsecond = "=0.7.10"
+dioxus-devtools = { version = "=0.7.10", default-features = false }
 
 # Voltaic as a library: build.rs compiles src/*.vlt to Rust. Pinned exactly.
 # The graph source test serves a Graph service on loopback.
 [dev-dependencies]
 axum = "0.8.9"
 id_effect_axum = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
-id_effect_authz = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = ["axum"] }
+id_effect_authz = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = [
+  "axum",
+] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
 # The BDD tree (spec/, changes/, tests/spec.rs, tests/vbdd.rs): id_vbdd's model, tree, Driver
 # capability and runner. Its id_effect is the patched one below. 0.2.0 (a factory's patience).
@@ -118,7 +163,24 @@ required-features = ["bdd"]
 [features]
 # Only the BDD scenarios' target (tests/vbdd.rs); no code of the crate changes with it.
 bdd = []
+# Development under `dx serve --hotpatch` (`devenv shell -- dev`): the binary compiles the
+# modules itself (dx patches only its own crate) and the CPU window takes dx's patches.
+# `.vlt` edits are regenerated by dev/rustc (the `rustc` dx runs). Never in a release.
+hmr = []
+# What `dx serve --renderer native` turns on. Empty on purpose: without a feature of this
+# name dx falls back to `dioxus/native`, whose defaults (net: reqwest, OpenSSL) vatlas
+# does not use; dioxus-native is already a dependency with the features it needs.
+native = []
 
+# The profile `dx serve` builds with (`devenv shell -- dev`, docs/decisions/0002-hmr.md).
+# Every hot patch recompiles the whole binary crate, so it carries line tables only
+# (backtraces keep their lines); dependencies, built once, carry none.
+[profile.desktop-dev]
+inherits = "dev"
+debug = "line-tables-only"
+
+[profile.desktop-dev.package."*"]
+debug = false
 [patch.crates-io]
 id_effect = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
 # id_vpilot's own patch of id_effect_cli does not apply in a dependency: the same one here.

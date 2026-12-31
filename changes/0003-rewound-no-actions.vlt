@@ -7,7 +7,7 @@
 -- runs them against the live one). A click there acts now on what the
 -- past shows.
 
-import id_vbdd::change::{Change, adds, proposed}
+import id_vbdd::change::{Change, adds, implemented}
 
 pub change : Change
-change = adds (proposed "0003-rewound-no-actions" "The past offers no actions" "Rewound, an open card still draws Stop, Fork, its composer and Send, and an idle slot Start; a click on them acts on the live session from a picture of the past.") (&["canvas/rewound/no-actions"])
+change = adds (implemented "0003-rewound-no-actions" "The past offers no actions" "Rewound, an open card still draws Stop, Fork, its composer and Send, and an idle slot Start; a click on them acts on the live session from a picture of the past.") (&["canvas/rewound/no-actions"])

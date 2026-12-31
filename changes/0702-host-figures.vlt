@@ -1,0 +1,32 @@
+-- A host said nothing about itself but its name and its sessions. Now it
+-- shows its live figures (src/sys.vlt): CPU, memory, disk, load, IO,
+-- network and uptime.
+--
+-- - vpilot says them on its Host node every two seconds (`sys.*`,
+--   id_vpilot's `sysinfo`); vatlas samples the machine it runs on with the
+--   same code, at once and then every two seconds of the wiring's clock,
+--   onto the Host node of this machine's name. Where both say them, the
+--   reading with the newer `sys.at` shows. Under the test driver only a
+--   scripted meter runs (`--demo figures`): the real /proc is never read.
+-- - The window keeps each host's last 60 readings of CPU and memory, for a
+--   sparkline. A delta that only renews figures is kept out of History, the
+--   status bar and the minimap's pulse, and lays nothing out again.
+-- - The graph: under a host's header, a block (CPU bar and % with its
+--   sparkline, MEM used/total, LOAD with the cores, UP, DISK % and mount,
+--   IO and NET in and out per second), in room the layout leaves for it
+--   (src/layout.vlt, `region_band`). Far out a host's summary keeps the
+--   rows that fit; farther out only the CPU and memory bars. A bar is the
+--   accent, amber from 80%, red from 95%.
+-- - Figures older than 10 s are dimmed and say "stale · Ns ago". A host
+--   that says none shows none: no zeros.
+-- - The Columns view: a host's row says "cpu 23% · mem 66%" over two tiny
+--   bars (`host-sys`), and the picked host's figures are a card at the top
+--   of Sessions, above "+ New session".
+-- - The pane's thread heads a prompt "You", at the right in the accent's
+--   tint, and a reply "Claude", at the left; the status bar's hint is the
+--   keys of the view that shows.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0702-host-figures" "A host's live figures: CPU, memory, disk, load, IO, network and uptime, in the graph and in the columns" "Which machine is busy, full or gone quiet was not to be seen from vatlas; it took a terminal on every host.") (&["host-figures/graph/block", "host-figures/graph/own", "host-figures/graph/stale", "host-figures/graph/far", "host-figures/graph/none", "host-figures/columns/row", "host-figures/columns/card", "host-figures/columns/card-stale", "host-figures/chat/who", "host-figures/chat/hint", "host-figures/run/window", "host-figures/run/shot"])

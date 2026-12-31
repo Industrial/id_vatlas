@@ -74,11 +74,13 @@ at a p back forward = Atlas {
   ...a
 }
 
--- The box a node is drawn in: its own, or its card's (content).
+-- The box a node is drawn in: its own, its card's (content), or the row
+-- of the closed folder it is in. What no live session uses has none.
 pub box_of : &Layout -> &str -> Option String
 box_of l id =
+  folded = (l.tucked.get (id)).cloned ()
   | l.bodies.contains_key (id) = Some (id.to_string ())
-  | _                          = (l.owner.get (id)).cloned ()
+  | _                          = ((l.owner.get (id)).cloned ()).or (folded.filter (\b -> l.bodies.contains_key (b.as_str ())))
 
 -- The selection's breadcrumbs, from its host's region down: (id, label).
 pub crumbs : &Atlas -> Vec (String, String)
@@ -351,7 +353,7 @@ lens_called a name =
 -- A lens's name, saved ones by theirs.
 
 -- The breadcrumb's steps with their icons: a host, "slot 2", a session's
--- title.
+-- name (its title, else what its card says: src/scene.vlt, session_title).
 pub crumb_steps : &Atlas -> Vec (String, String, crate::icons::Icon)
 crumb_steps a = ((crumbs a).iter ().map (\c -> crumb_step a (&c.0) (&c.1))).collect ()
 
@@ -367,6 +369,7 @@ crumb_step a id label =
     | _ = crate::icons::Icon::SlotIcon
   | slot is Some k = (id.clone (), "slot {k}", icon)
   | title is Some t = (id.clone (), t, icon)
+  | node is Some n && n.kind == crate::model::Kind::Agent = (id.clone (), crate::columns::heading a n, icon)
   | _ = (id.clone (), label.clone (), icon)
 
 -- A lens's icon on the rail.
@@ -411,6 +414,90 @@ owner_of g n =
   | n.kind == crate::model::Kind::Agent = n.id.clone ()
   | _ = (crate::lens::session_of g n).unwrap_or (n.id.clone ())
 
+-- The level of detail (the top bar's Fleet / Host / Session). The zoom picks
+-- what a box shows; these are the three places it is asked for by name.
+@derive Debug Clone Copy PartialEq Eq
+pub data Level
+  = Fleet
+  | Host
+  | Session
+
+-- The level the window is at: Session while the selected session is open;
+-- Fleet while the camera shows everything (it follows the layout) or is as
+-- far out as the fleet's detail; else Host.
+pub level_of : &Atlas -> Level
+level_of a =
+  open_sel = (a.selected.as_ref ()).is_some_and (\id -> a.opened.contains (id))
+  | open_sel = Level::Session
+  | a.follow || crate::scene::detail_at a.camera.zoom == crate::scene::Detail::Fleet = Level::Fleet
+  | _ = Level::Host
+
+-- Fleet: every host in view, nothing selected.
+pub to_fleet : Atlas -> Atlas
+to_fleet a = crate::state::fit $ Atlas {
+  selected = None,
+  ...visited a
+}
+
+-- The region a node is in (its own, for a region).
+pub region_of : &Layout -> &str -> Option String
+region_of l id =
+  | box_of l id is Some b = (up_from l (&b) 8).into_iter ().find (\p -> (l.bodies.get (p.as_str ())).is_some_and (\x -> x.role == Role::Region))
+  | _ = None
+
+-- The first region with a session in it (the layout's first: the busiest
+-- reachable host), else the first region.
+first_host : &Layout -> Option String
+first_host l =
+  mut busy = ((l.bodies.iter ().filter (\kv -> kv.1.role == Role::Card)).filter_map (\kv -> region_of l kv.0)).collect () : Vec String
+  busy.sort_by_key (\h -> (placed_at l h, h.clone ()))
+  mut all = ((l.bodies.iter ().filter (\kv -> kv.1.role == Role::Region)).map (\kv -> kv.0.clone ())).collect () : Vec String
+  all.sort_by_key (\h -> (placed_at l h, h.clone ()))
+  (busy.into_iter ().next ()).or (all.into_iter ().next ())
+
+-- Where a box is, to whole units: what the layout's order is read from.
+placed_at : &Layout -> &str -> (i64, i64)
+placed_at l id = ((l.bodies.get (id)).map (\b -> (b.x as i64, b.y as i64))).unwrap_or ((0, 0))
+
+is_card : &Layout -> &str -> bool
+is_card l id = (l.bodies.get (id)).is_some_and (\b -> b.role == Role::Card)
+
+-- The host the Host level goes to: the selected one, else the selection's,
+-- else the first with sessions.
+pub host_for : &Atlas -> Option String
+host_for a = ((a.selected.as_ref ()).and_then (\id -> region_of (&a.layout) id)).or (first_host (&a.layout))
+
+-- Host: the camera on one host (`host_for`), which is selected.
+pub to_host : Atlas -> Atlas
+to_host a =
+  | host_for (&a) is Some h =
+    b = visited a
+    Atlas {
+      camera = crate::view::fitted_to b.camera (&b.layout) (&h),
+      selected = Some h,
+      follow = false,
+      ...b
+    }
+  | _ = a
+
+-- The session the Session level goes to: the selected one (or the one the
+-- selection is part of), else the one that waits longest, else the first.
+pub session_for : &Atlas -> Option String
+session_for a =
+  l = &a.layout
+  sel = ((a.selected.as_ref ()).and_then (\id -> box_of l id)).filter (\id -> is_card l id)
+  mut cards = ((l.bodies.iter ().filter (\kv -> kv.1.role == Role::Card)).map (\kv -> (placed_at l kv.0, kv.0.clone ()))).collect () : Vec ((i64, i64), String)
+  cards.sort ()
+  (sel.or ((oldest_need a).filter (\id -> is_card l id))).or ((cards.into_iter ().next ()).map (\c -> c.1))
+
+-- Session: that session (`session_for`) opened, selected and flown to.
+pub to_session : Atlas -> Atlas
+to_session a =
+  target = session_for (&a)
+  | target is Some id && !a.opened.contains (&id) = flown_to (crate::state::toggled_open a (id.clone ())) id
+  | target is Some id = flown_to a id
+  | _ = a
+
 -- The hosts for the status bar: name, icon, and how it is reached
 -- ("offline", "reconnecting", "connecting"; "" when it is up). Offline
 -- ones last.
@@ -450,7 +537,38 @@ popover_at a =
     p = crate::view::to_screen (&a.camera) b.x (b.y + b.h)
     | p.0 > -200.0 && p.1 > 0.0 && p.0 < a.camera.width && p.1 < a.camera.height - 40.0 = Some ((p.0.max 8.0, p.1 + 8.0, n))
     | _ = None
+  | sel is Some n && n.kind == crate::model::Kind::PermissionRequest = request_popover a n
   | _ = None
+
+-- A request has no box of its own (it is content of its session's card):
+-- its popover sits under its answers where the open thread draws them,
+-- else under its session's card. While its reason field is open there is
+-- none: the field is under the answers, and the person is answering there.
+request_popover : &Atlas -> Node -> Option (f64, f64, Node)
+request_popover a n =
+  answering = (a.chat.reason.as_ref ()).is_some_and (\r -> r.0 == n.id)
+  drawn = (crate::state::hot_box a (&"allow:{n.id}")).map (\b -> (b.0, b.1 + b.3 + 12.0 * a.camera.zoom))
+  card = ((a.layout.owner.get (n.id.as_str ())).and_then (\c -> a.layout.bodies.get (c.as_str ()))).map (\b -> crate::view::to_screen (&a.camera) b.x (b.y + b.h))
+  at = drawn.or card
+  | !answering && at is Some p && p.0 > -200.0 && p.1 > 0.0 && p.0 < a.camera.width && p.1 < a.camera.height - 40.0 = Some ((p.0.max 8.0, p.1 + 8.0, n))
+  | _ = None
+
+test "a selected request's popover sits under its answers in the open thread, under its card when closed, nowhere while its reason is typed"
+  open = select (toggled_open (demo ()) ("agent:s2".to_string ())) ("perm:s2/2".to_string ())
+  answers = (crate::state::hot_box (&open) "allow:perm:s2/2").expect "the open thread draws the answers"
+  at = (popover_at (&open)).expect "a popover"
+  assert_eq! \-> at.2.id \-> "perm:s2/2"
+  assert! \-> at.1 > answers.1 + answers.3 && at.1 < answers.1 + answers.3 + 40.0
+  assert_eq! \-> actions_for (&at.2) \-> [Action::Allow, Action::AllowAlways, Action::Deny].to_vec ()
+  reasoning = crate::state::hotted (open.clone ()) "deny:perm:s2/2" 0.0 0.0
+  assert! \-> (popover_at (&reasoning)).is_none ()
+  closed = select (demo ()) ("perm:s2/2".to_string ())
+  card = closed.layout.bodies["agent:s2"].clone ()
+  under = crate::view::to_screen (&closed.camera) card.x (card.y + card.h)
+  assert_eq! \-> (popover_at (&closed)).map (\p -> (p.0, p.1)) \-> Some ((under.0.max 8.0, under.1 + 8.0))
+  -- A tool call selected in the thread (content too) gets none.
+  assert! \-> (popover_at (&select (open) ("tool:s2/1".to_string ()))).is_none ()
+
 pub lens_title : &Atlas -> Lens -> String
 lens_title a l =
   | l is Lens::Custom i && a.saved.get (i as usize) is Some s = s.name.clone ()
@@ -461,6 +579,66 @@ lens_text a l =
   | l is Lens::Custom i && a.saved.get (i as usize) is Some s = s.query.clone ()
   | _ = (crate::lens::lens_query l).to_string ()
 
+-- The bar's search box: how wide it is in a window of `window` px, and
+-- what it says there. It is 382 wide while the breadcrumbs leave it that,
+-- and gives way with them (to 140) when they are long; its hint is cut to
+-- its room with an ellipsis, and its spaces do not break: one line always.
+pub search_box : &Atlas -> f64 -> bool -> (f64, String)
+search_box a window need =
+  labels = ((crumb_steps a).into_iter ().map (\s -> s.1)).collect () : Vec String
+  w = search_width window (crumbs_width (&lens_title a a.lens) (&labels)) need
+  (w, search_text w)
+
+-- What the bar has beside the breadcrumbs and the search: the view switch,
+-- the logo, back and forward, the level control, the zoom and History (812
+-- px with their gaps), and "N needs you" when something does.
+bar_fixed : bool -> f64
+bar_fixed need = 812.0 + crate::layout::either need 119.0 0.0
+
+-- How wide the breadcrumbs are when nothing cuts them: the lens's icon and
+-- name, then a separator, an icon and a label for each step.
+pub crumbs_width : &str -> &[String] -> f64
+crumbs_width title labels =
+  14.0 + 5.75 + crate::metrics::text_width title 13.0 600 + (labels.iter ().map (\l -> crumb_width l)).fold 0.0 (\acc x -> acc + x)
+
+-- One step of the breadcrumbs: its separator, its icon, its label, 5.75 apart.
+crumb_width : &String -> f64
+crumb_width l = 5.75 + crate::metrics::text_width "/" 13.0 400 + 5.75 + 14.0 + 5.75 + crate::metrics::text_width (l.as_str ()) 13.0 600
+
+-- The search box's width: as the bar's flex row gives it (the breadcrumbs
+-- and the search give way together, each by its share), said here so its
+-- hint can be cut to it.
+pub search_width : f64 -> f64 -> bool -> f64
+search_width window crumbs need =
+  over = (crumbs + 382.0 - (window - bar_fixed need)).max 0.0
+  ((382.0 - over * 382.0 / (crumbs + 382.0)).clamp 140.0 382.0).round ()
+
+-- The hint in a search box `width` wide: whole, or cut with an ellipsis.
+-- Beside it the box has its icon, its key cap, its gaps and its padding (80).
+pub search_text : f64 -> String
+search_text width =
+  nbsp = (char::from (160 as u8)).to_string ()
+  (crate::scene::fitted_at "Search or filter: kind:Session state:waiting" (width - 80.0) 13.0 400).replace " " (&nbsp)
+
+test "the search box is one line: 382 wide while the breadcrumbs are short, narrower as they grow, never under 140; its hint is cut to it with an ellipsis and has no place to wrap"
+  assert_eq! \-> search_width 1440.0 95.0 true \-> 382.0
+  long = search_width 1440.0 460.0 true
+  assert! \-> long < 382.0 && long > 140.0
+  assert_eq! \-> search_width 900.0 460.0 true \-> 140.0
+  assert! \-> search_width 1440.0 460.0 false > long
+  whole = search_text 382.0
+  assert! \-> whole.ends_with "state:waiting" && !whole.contains " "
+  cut = search_text long
+  assert! \-> cut.ends_with "…" && cut.starts_with "Search" && !cut.contains " "
+  words = (cut.split_whitespace ()).collect () : Vec (&str)
+  assert! \-> crate::metrics::text_width (&(words.join " ")) 13.0 400 <= long - 80.0
+  assert! \-> (search_text 140.0).ends_with "…"
+  -- The demo with s2's tool call selected: a long trail, a narrower box.
+  a = demo ()
+  deep = select (toggled_open (a.clone ()) ("agent:s2".to_string ())) ("tool:s2/3".to_string ())
+  assert_eq! \-> (search_box (&a) 1440.0 true).0 \-> 382.0
+  assert! \-> (search_box (&deep) 1440.0 true).0 < 382.0 && (search_box (&deep) 1440.0 true).1.ends_with "…"
+  assert! \-> crumbs_width "Everything" (&["drakkar".to_string ()]) > crumbs_width "Everything" (&[])
 @cfg test
 import crate::state::{atlas, received, select, toggled_open}
 
@@ -486,6 +664,10 @@ test "breadcrumbs run from the host down to the selection"
   assert_eq! \-> cs.first () \-> Some (&"host:drakkar".to_string ())
   assert_eq! \-> cs.last () \-> Some (&"perm:s2/2".to_string ())
   assert_eq! \-> cs.get (cs.len () - 2) \-> Some (&"agent:s2".to_string ())
+  -- A session with no title is named as its card names it, not by its bare number.
+  chat = received (atlas (crate::demo::t0 ()) (crate::demo::now ()) 900.0 600.0) (crate::demo::chat ())
+  steps = crumb_steps (&select chat ("agent:stig".to_string ()))
+  assert_eq! \-> (steps.last ()).map (\s -> s.1.clone ()) \-> Some ("Check the agent VM against the STIG profile and list what fails.".to_string ())
 
 test "the palette finds messages by their words and flies to their session, opened"
   a = demo ()
@@ -570,3 +752,120 @@ test "the needs-you pill opens a request's session when the request names it onl
   b = to_oldest_need a
   assert! \-> b.opened.contains ("s1")
   assert! \-> !b.opened.contains ("p1")
+
+test "a lens's text is its query, a saved one's its own rules; saved lenses wear the star"
+  s = (saved_draft (&with_draft (demo ()) ("Files = show(F) :- kind(F, \"File\").".to_string ()))).expect "a lens"
+  a = added_lens (demo ()) (s.clone ())
+  assert_eq! \-> lens_text (&a) (Lens::Custom 0) \-> s.query
+  assert! \-> s.query.contains "show(F)"
+  assert_eq! \-> lens_text (&a) Lens::WaitingOnMe \-> (crate::lens::lens_query Lens::WaitingOnMe).to_string ()
+  -- A saved lens that is not there reads as the built-in query does.
+  assert_eq! \-> lens_text (&a) (Lens::Custom 7) \-> (crate::lens::lens_query (Lens::Custom 7)).to_string ()
+  assert! \-> lens_icon Lens::Fleet == crate::icons::Icon::Mesh && lens_icon (Lens::Custom 0) == crate::icons::Icon::Star
+  assert_eq! \-> lens_called (&a) "waiting" \-> Some Lens::WaitingOnMe
+  assert_eq! \-> lens_called (&a) "nope" \-> None
+
+test "the palette closes; the needs-you pill flies to what waits, opened once, and does nothing when nothing waits"
+  assert_eq! \-> (closed_palette (opened_palette (demo ()))).palette \-> None
+  once = to_oldest_need (demo ())
+  assert! \-> once.opened.contains ("agent:s2")
+  again = to_oldest_need (once.clone ())
+  assert_eq! \-> again.opened \-> once.opened
+  assert_eq! \-> again.selected \-> once.selected
+  quiet = atlas 0 1 900.0 600.0
+  assert! \-> to_oldest_need (quiet.clone ()) == quiet
+
+test "a selected chip's popover sits under it while it is in view, and is gone when it is not"
+  id = "branch:agent/s2-gw-expiry"
+  a0 = select (demo ()) (id.to_string ())
+  a = Atlas {
+    camera = crate::view::centred_on a0.camera (&a0.layout) id 1.0,
+    ...a0
+  }
+  b = ((a.layout.bodies.get (id)).cloned ()).expect "the chip"
+  under = crate::view::to_screen (&a.camera) b.x (b.y + b.h)
+  p = (popover_at (&a)).expect "a popover"
+  assert_eq! \-> (p.0, p.1, p.2.id.clone ()) \-> (under.0.max 8.0, under.1 + 8.0, id.to_string ())
+  away = Atlas {
+    camera = crate::view::Camera {
+      x = a.camera.x + 100000.0,
+      ...a.camera
+    },
+    ...a
+  }
+  assert! \-> (popover_at (&away)).is_none ()
+
+test "the level is Fleet while everything shows or the zoom is the fleet's, Session on an open selected session, else Host"
+  a = demo ()
+  assert_eq! \-> level_of (&a) \-> Level::Fleet
+  -- Zoomed by hand (a wheel, the zoom buttons): the zoom picks the level.
+  assert_eq! \-> level_of (&crate::state::zoomed (a.clone ()) 1.2) \-> Level::Host
+  assert_eq! \-> level_of (&crate::state::zoomed (a.clone ()) 0.3) \-> Level::Fleet
+  -- A selected session is the Session level once it is open.
+  assert_eq! \-> level_of (&crate::state::zoomed (select (a.clone ()) ("agent:s2".to_string ())) 1.2) \-> Level::Host
+  assert_eq! \-> level_of (&toggled_open a ("agent:s2".to_string ())) \-> Level::Session
+
+test "Host goes to the selection's host, else the first with sessions: framed, selected, the camera its own"
+  a = demo ()
+  drakkar = Some ("host:drakkar".to_string ())
+  l = &a.layout
+  assert_eq! \-> [region_of l "agent:s2", region_of l "perm:s2/2", region_of l "host:mimir", region_of l "nope"].to_vec () \-> [drakkar.clone (), drakkar.clone (), Some ("host:mimir".to_string ()), None].to_vec ()
+  assert_eq! \-> host_for (&a) \-> drakkar
+  h = to_host (a.clone ())
+  assert_eq! \-> (h.selected.clone (), h.follow, level_of (&h)) \-> (drakkar.clone (), false, Level::Host)
+  assert_eq! \-> h.camera \-> crate::view::fitted_to a.camera (&a.layout) "host:drakkar"
+  assert_eq! \-> h.back.len () \-> 1
+  -- Its breadcrumb is the host.
+  trail = ((crumbs (&h)).iter ().map (\c -> c.0.clone ())).collect () : Vec String
+  assert_eq! \-> trail \-> ["host:drakkar".to_string ()].to_vec ()
+  -- A selected host, or anything on a host, picks that host.
+  m = to_host (select (a.clone ()) ("host:mimir".to_string ()))
+  assert_eq! \-> m.selected \-> Some ("host:mimir".to_string ())
+  assert_eq! \-> m.camera \-> crate::view::fitted_to a.camera (&a.layout) "host:mimir"
+  assert_eq! \-> (to_host (select (a.clone ()) ("perm:s2/2".to_string ()))).selected \-> drakkar
+  -- No session anywhere: the first host; no host at all: nothing to go to.
+  bare = received (atlas 0 1 900.0 600.0) ([crate::model::delta 1 1 (crate::model::Change::NodeUp $ crate::model::node "host:lone" crate::model::Kind::Host 1)].to_vec ())
+  assert_eq! \-> host_for (&bare) \-> Some ("host:lone".to_string ())
+  quiet = atlas 0 1 900.0 600.0
+  assert! \-> to_host (quiet.clone ()) == quiet
+
+test "Session opens the selected session, else the one that waits longest, else the first; Fleet shows everything again"
+  a = demo ()
+  s = to_session (a.clone ())
+  assert_eq! \-> (s.selected.clone (), s.opened.contains ("agent:s2"), level_of (&s)) \-> (Some ("agent:s2".to_string ()), true, Level::Session)
+  -- Again: it stays open.
+  assert_eq! \-> (to_session (s.clone ())).opened \-> s.opened
+  -- A selected session, or a part of one, is the one.
+  one = to_session (select (a.clone ()) ("agent:s1".to_string ()))
+  assert_eq! \-> (one.selected.clone (), one.opened.contains ("agent:s1")) \-> (Some ("agent:s1".to_string ()), true)
+  assert_eq! \-> session_for (&select (a.clone ()) ("perm:s2/2".to_string ())) \-> Some ("agent:s2".to_string ())
+  -- Nothing waits, nothing selected: the first session there is.
+  idle = received (atlas 0 1 900.0 600.0) ([crate::model::delta 1 1 (crate::model::Change::NodeUp $ crate::model::node "agent:idle" crate::model::Kind::Agent 1)].to_vec ())
+  assert! \-> (to_session idle).opened.contains ("agent:idle")
+  quiet = atlas 0 1 900.0 600.0
+  assert! \-> to_session (quiet.clone ()) == quiet
+  -- Fleet: everything in view, nothing selected (what is open stays open).
+  f = to_fleet (s.clone ())
+  assert_eq! \-> (f.selected.clone (), f.follow, level_of (&f)) \-> (None, true, Level::Fleet)
+  assert_eq! \-> f.camera \-> crate::view::fitted f.camera (&f.layout)
+  assert_eq! \-> f.opened \-> s.opened
+  assert! \-> (crumbs (&f)).is_empty ()
+
+test "a file in a closed folder is found in its folder's row; what no live session uses is in no box"
+  c = received (atlas (crate::demo::t0 ()) (crate::demo::now ()) 1344.0 818.0) (crate::demo::crowded ())
+  row = crate::layout::folder_id "branch:id_vatlas/agent/v01-work" "src/"
+  file = "file:id_vatlas/src/part1.vlt".to_string ()
+  shut = crate::state::toggled_folder (c.clone ()) (&row)
+  assert_eq! \-> box_of (&c.layout) (&file) \-> Some (file.clone ())
+  assert_eq! \-> box_of (&shut.layout) (&file) \-> Some (row.clone ())
+  assert_eq! \-> region_of (&shut.layout) (&file) \-> Some ("host:drakkar".to_string ())
+  -- Flown to (the palette), it is selected and its folder's row is where the camera goes.
+  there = flown_to (shut.clone ()) (file.clone ())
+  assert_eq! \-> there.selected \-> Some (file.clone ())
+  assert_eq! \-> there.camera \-> centred_on shut.camera (&shut.layout) (&row) (shut.camera.zoom.max 1.0)
+  -- Its breadcrumbs run through the row.
+  through = ((crumbs (&there)).iter ().map (\k -> k.1.clone ())).collect () : Vec String
+  assert_eq! \-> through \-> ["drakkar".to_string (), "src/".to_string (), "src/part1.vlt".to_string ()].to_vec ()
+  -- A repository no session uses is in no box, and has no breadcrumbs.
+  assert_eq! \-> box_of (&c.layout) "repo:id_vpilot" \-> None
+  assert! \-> (crumbs (&flown_to (c.clone ()) ("repo:id_vpilot".to_string ()))).is_empty ()

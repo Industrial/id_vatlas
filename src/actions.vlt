@@ -112,3 +112,21 @@ test "a permission request's commands go to its session"
   p.props.push (("session".to_string (), "agent:7c5d".to_string ()))
   assert_eq! \-> session_of (&p) \-> Some ("agent:7c5d".to_string ())
   assert_eq! \-> session_of (&with_state Kind::Agent "running") \-> Some ("x".to_string ())
+
+test "every action has a label of its own; Allow, Send prompt and Start are the primary ones"
+  all = [Allow, AllowAlways, Deny, SendPrompt, Interrupt, Stop, Start, Fork, Retry, Edit]
+  labels = (all.iter ().map (\a -> action_label (*a))).collect () : Vec (&str)
+  assert_eq! \-> labels \-> ["Allow once", "Always allow", "Deny", "Send prompt", "Interrupt", "Stop", "Start session", "Fork", "Retry", "Edit and resend"].to_vec ()
+  primary = ((all.iter ().filter (\a -> is_primary (**a))).cloned ()).collect () : Vec Action
+  assert_eq! \-> primary \-> [Allow, SendPrompt, Start].to_vec ()
+
+test "a turn that knows its session offers Fork, Retry and Edit, and its commands go to that session; one that does not offers nothing"
+  mut t = node "turn:s2/1" (Kind::Other ("Turn".to_string ())) 1
+  assert! \-> (actions_for (&t)).is_empty ()
+  assert_eq! \-> session_of (&t) \-> None
+  t.props.push (("session".to_string (), "agent:s2".to_string ()))
+  assert_eq! \-> actions_for (&t) \-> [Fork, Retry, Edit].to_vec ()
+  assert_eq! \-> session_of (&t) \-> Some ("agent:s2".to_string ())
+
+test "a request with no state yet is waiting: it offers its answers"
+  assert_eq! \-> actions_for (&node "perm:1" Kind::PermissionRequest 1) \-> [Allow, AllowAlways, Deny].to_vec ()

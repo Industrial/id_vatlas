@@ -1,10 +1,53 @@
 -- Area: session-acts. What a person does to sessions: start, stop (armed,
 -- confirmed), fork, retry, edit, interrupt; the popover's and the marked
 -- set's actions.
+--
+-- On the evening demo the scripted vpilot appends the facts vpilot would (a
+-- fork is `agent:s2~f1` beside s2, a stop a stopped card and an idle slot).
+-- On the vpilot fixtures the act goes to a throwaway daemon, and `vpilot ls`
+-- says what it did with it.
 
-import id_vbdd::tree::{Feature, Scenario, feature, given_fixture, rule, scenario}
+import id_vbdd::tree::{Feature, Scenario, Step, click, contains, count, drag, feature, given_act, given_fixture, inject, lacks, rule, scenario, text, type_text}
 
-import crate::spec::steps::{clicks, lacks_node, sees}
+import crate::spec::steps::{act, clicks, has, lacks_node, sees, settle, shows, vpilot_says}
+
+-- The pointer moved over `sel`, no button held.
+move_to : &str -> Step
+move_to sel = given_act (inject (&"{{\"move\":{{\"sel\":\"{sel}\"}}}}"))
+
+-- A Shift-click on `sel`: it is marked.
+marks : &str -> Step
+marks sel = given_act (inject (&"{{\"click\":{{\"sel\":\"{sel}\",\"mods\":[\"shift\"]}}}}"))
+
+-- The evening demo, its camera settled, with its waiting session (s2) open.
+open_s2 : Vec Step
+open_s2 = [
+  given_fixture "evening",
+  settle 300,
+  given_act (click "#node:agent:s2"),
+  settle 300,
+  given_act (click "#node:agent:s2"),
+  settle 400,
+  sees "#hot:stop:agent:s2",
+].to_vec ()
+
+-- The steps after the evening's s2 is open.
+on_s2 : Vec Step -> Vec Step
+on_s2 rest = [open_s2 (), rest].concat ()
+
+-- A fixture whose daemon has one session ($S) at its input box, its card
+-- opened in place.
+open_idle : &str -> Vec Step
+open_idle fixture = [
+  given_fixture fixture,
+  sees "#node:agent:$S",
+  has ".card.agent.waiting",
+  given_act (click "#node:agent:$S"),
+  has "#crumb-agent:$S",
+  given_act (click "#node:agent:$S"),
+  settle 400,
+  sees "#hot:stop:agent:$S",
+].to_vec ()
 
 -- changes/0001-slot-start.vlt (proposed): "Start a session in slot N" starts
 -- a session there, so the slot is no longer empty and the button goes. Today
@@ -13,15 +56,252 @@ slot_start : Scenario
 slot_start =
   steps = [
     given_fixture "target",
+    -- muninn is right of drakkar's chain, off the board's first screen: frame it.
+    given_act (inject "{{\"key\":{{\"key\":\"f\"}}}}"),
+    settle 400,
+    given_act (click "#node:host:muninn"),
+    given_act (click "#level-host"),
+    settle 400,
     sees "#hot:start:slot:muninn/agent-2",
     clicks (&["slot.start"]) "#hot:start:slot:muninn/agent-2",
     lacks_node "#hot:start:slot:muninn/agent-2",
   ].to_vec ()
   scenario "start" "Start a session in an empty slot starts one there" steps
 
+-- An open card's Fork: a new session beside it, waiting as it does, named
+-- after it.
+card_fork : Scenario
+card_fork =
+  steps = on_s2 ([
+    lacks_node "#node:agent:s2~f1",
+    clicks (&["card.fork@open"]) "#hot:fork:agent:s2",
+    has "#node:agent:s2~f1",
+    shows (contains "s2 · vgateway · fork 1"),
+    has ".card.agent.waiting.open",
+  ].to_vec ())
+  scenario "card" "an open card's Fork makes a new session beside it, with its conversation" steps
+
+-- The same on a throwaway vpilot: the daemon forks the session, so it lists
+-- two (the fixture's own is $S; the other's row starts with its own id) and
+-- a second card shows.
+card_fork_vpilot : Scenario
+card_fork_vpilot =
+  steps = [open_idle "vpilot:idle", [
+    shows (count ".card.agent" 1),
+    vpilot_says (&["ls"]) (lacks "\nbdd/v"),
+    clicks (&["card.fork@open"]) "#hot:fork:agent:$S",
+    shows (count ".card.agent" 2),
+    vpilot_says (&["ls"]) (contains "\tidle\thost\t$WORK\nbdd/v"),
+  ].to_vec ()].concat ()
+  scenario "vpilot-card" "an open card's Fork on vpilot: the daemon lists a second session" steps
+
+-- Stop asks first: the icon arms it (Stop session shows beside it), and
+-- again disarms it. The session is never stopped by the icon alone.
+stop_arm : Scenario
+stop_arm =
+  steps = on_s2 ([
+    lacks_node "#hot:stop!:agent:s2",
+    clicks (&["card.stop.arm@=disarmed"]) "#hot:stop:agent:s2",
+    sees "#hot:stop!:agent:s2",
+    shows (contains "Stop session"),
+    has ".card.agent.waiting.open",
+    clicks (&["card.stop.arm@armed"]) "#hot:stop:agent:s2",
+    lacks_node "#hot:stop!:agent:s2",
+    has ".card.agent.waiting.open",
+    shows (count ".card.agent.stopped" 2),
+    shows (count ".container.slot.busy" 3),
+  ].to_vec ())
+  scenario "arm" "Stop arms and shows Stop session; Stop again disarms; the session goes on" steps
+
+-- Stop session beside an armed Stop: the session is stopped, its slot is
+-- idle again, and Stop is disarmed.
+stop_confirm : Scenario
+stop_confirm =
+  steps = on_s2 ([
+    given_act (click "#hot:stop:agent:s2"),
+    sees "#hot:stop!:agent:s2",
+    clicks (&["card.stop.confirm@armed"]) "#hot:stop!:agent:s2",
+    has ".card.agent.stopped.open",
+    lacks_node "#hot:stop!:agent:s2",
+    shows (count ".card.agent.stopped" 3),
+    lacks_node ".card.agent.waiting",
+  ].to_vec ())
+  scenario "confirm" "Stop session stops the session: its card is stopped, Stop disarmed" steps
+
+-- changes/0500-stopped-no-request.vlt (proposed): a stopped session asks for
+-- nothing any more, so its pending request and its buttons go with it. Today
+-- the scripted vpilot leaves the request, and the stopped card still offers
+-- Allow once, so this runs expected-fail.
+stop_request : Scenario
+stop_request =
+  steps = on_s2 ([
+    sees "#hot:allow:perm:s2/2",
+    given_act (click "#hot:stop:agent:s2"),
+    clicks (&["card.stop.confirm@armed"]) "#hot:stop!:agent:s2",
+    has ".card.agent.stopped.open",
+    lacks_node "#hot:allow:perm:s2/2",
+    shows (lacks "Bash wants to run"),
+  ].to_vec ())
+  scenario "stopped-request" "a stopped session's pending request goes with it: no Allow on a stopped card" steps
+
+-- The same on a throwaway vpilot: the daemon ends the session.
+stop_confirm_vpilot : Scenario
+stop_confirm_vpilot =
+  steps = [open_idle "vpilot:idle", [
+    vpilot_says (&["ls"]) (contains "\tidle\t"),
+    clicks (&["card.stop.arm@=disarmed"]) "#hot:stop:agent:$S",
+    sees "#hot:stop!:agent:$S",
+    vpilot_says (&["ls"]) (contains "\tidle\t"),
+    clicks (&["card.stop.confirm@armed"]) "#hot:stop!:agent:$S",
+    lacks_node ".card.agent.waiting",
+    vpilot_says (&["ls"]) (lacks "\tidle\t"),
+  ].to_vec ()].concat ()
+  scenario "vpilot-confirm" "Stop session on vpilot: armed nothing happens, confirmed the daemon ends the session" steps
+
+-- A turn's actions show under the pointer. Fork from a turn: a new session
+-- with the conversation up to it, waiting for a prompt.
+turn_fork : Scenario
+turn_fork =
+  steps = on_s2 ([
+    move_to "#hot:hover:turn:s2/1",
+    sees "#hot:fork:turn:s2/1",
+    clicks (&["turn.fork@hovered"]) "#hot:fork:turn:s2/1",
+    has "#node:agent:s2~f1",
+    shows (count ".card.agent.waiting" 2),
+    shows (contains "s2 · vgateway · fork 1"),
+  ].to_vec ())
+  scenario "fork" "Fork from a turn makes a new session up to it, waiting for a prompt" steps
+
+-- Retry: a new session from before the turn, running its prompt again.
+turn_retry : Scenario
+turn_retry =
+  steps = on_s2 ([
+    move_to "#hot:hover:turn:s2/1",
+    sees "#hot:retry:turn:s2/1",
+    clicks (&["turn.retry@hovered"]) "#hot:retry:turn:s2/1",
+    has "#node:agent:s2~f1",
+    shows (count ".card.agent.running" 3),
+    shows (contains "retries"),
+  ].to_vec ())
+  scenario "retry" "Retry makes a new session from before the turn, its prompt running again" steps
+
+-- Edit and resend: the composer's text is the new prompt of a new session
+-- from before the turn; the composer is empty again.
+turn_edit : Scenario
+turn_edit =
+  steps = on_s2 ([
+    given_act (click "#composer-agent:s2"),
+    given_act (type_text "Refuse with a 401"),
+    shows (text "#composer-agent:s2" "Refuse with a 401"),
+    move_to "#hot:hover:turn:s2/1",
+    sees "#hot:edit:turn:s2/1",
+    clicks (&["turn.edit@hovered"]) "#hot:edit:turn:s2/1",
+    has "#node:agent:s2~f1",
+    shows (count ".card.agent.running" 3),
+    shows (contains "edits"),
+    shows (contains "Refuse with a 401"),
+    shows (text "#composer-agent:s2" ""),
+  ].to_vec ())
+  scenario "edit" "Edit and resend sends the composer's text as the turn's prompt in a new session" steps
+
+-- Edit with nothing typed is refused before it reaches vpilot, and says why.
+turn_edit_empty : Scenario
+turn_edit_empty =
+  steps = on_s2 ([
+    move_to "#hot:hover:turn:s2/1",
+    sees "#hot:edit:turn:s2/1",
+    clicks (&["turn.edit@hovered"]) "#hot:edit:turn:s2/1",
+    shows (contains "Edit and resend on turn 1 refused: type the new prompt, then Edit and resend"),
+    lacks_node "#node:agent:s2~f1",
+  ].to_vec ())
+  scenario "edit-empty" "Edit and resend with an empty composer is refused, and the status bar says why" steps
+
+-- The marked set's bar: a batch command goes to every marked node that
+-- offers it; Clear unmarks everything.
+marked_stop : Scenario
+marked_stop =
+  steps = [
+    given_fixture "evening",
+    settle 300,
+    marks "#node:agent:s1",
+    marks "#node:agent:s2",
+    shows (contains "Marked · 2"),
+    shows (count ".card.agent.running" 2),
+    shows (count ".card.agent.stopped" 2),
+    sees "#marked-stop",
+    clicks (&["marked.act@marked"]) "#marked-stop",
+    shows (count ".card.agent.stopped" 4),
+    shows (count ".card.agent.running" 1),
+    lacks_node ".card.agent.waiting",
+    lacks_node "#marked-stop",
+  ].to_vec ()
+  scenario "stop" "Stop on the marked set stops every marked session, and no other" steps
+
+marked_clear : Scenario
+marked_clear =
+  steps = [
+    given_fixture "evening",
+    settle 300,
+    marks "#node:agent:s1",
+    marks "#node:agent:s2",
+    sees "#marked-clear",
+    clicks (&["marked.clear@marked"]) "#marked-clear",
+    lacks_node "#marked",
+    shows (count ".card.agent.running" 2),
+    shows (count ".card.agent.waiting" 1),
+  ].to_vec ()
+  scenario "clear" "Clear unmarks everything and does nothing to the sessions" steps
+
+-- The same batch stop on a throwaway vpilot: the daemon ends the session.
+marked_stop_vpilot : Scenario
+marked_stop_vpilot =
+  steps = [
+    given_fixture "vpilot:idle",
+    sees "#node:agent:$S",
+    vpilot_says (&["ls"]) (contains "\tidle\t"),
+    marks "#node:agent:$S",
+    sees "#marked-stop",
+    clicks (&["marked.act@marked"]) "#marked-stop",
+    lacks_node ".card.agent.waiting",
+    vpilot_says (&["ls"]) (lacks "\tidle\t"),
+  ].to_vec ()
+  scenario "vpilot-stop" "Stop on the marked set on vpilot: the daemon ends the marked session" steps
+
+-- A chip let go on the graph, no card open: it is mentioned nowhere.
+drop_chip : Scenario
+drop_chip =
+  steps = [
+    given_fixture "evening",
+    settle 300,
+    sees "#node:branch:agent/s2-gw-expiry",
+    act (&["canvas.drop@chip"]) (drag "#node:branch:agent/s2-gw-expiry" "#node:agent:s1"),
+    shows (lacks "mentioned"),
+    lacks_node ".composer-box",
+    sees "#node:agent:s1",
+  ].to_vec ()
+  scenario "chip" "a chip let go on the graph is mentioned nowhere" steps
+
+-- With a card open, a chip let go on the canvas beside its composer (on its
+-- send button) is not mentioned: only the composer takes it.
+drop_open : Scenario
+drop_open =
+  steps = on_s2 ([
+    sees "#hot:send:agent:s2",
+    act (&["canvas.drop@open"]) (drag "#node:file:src/proxy.vlt" "#hot:send:agent:s2"),
+    shows (text "#composer-agent:s2" ""),
+    shows (lacks "@src/proxy.vlt"),
+    has ".card.agent.waiting.open",
+  ].to_vec ())
+  scenario "beside" "a chip let go beside an open card's composer is not mentioned in its draft" steps
+
 pub area : Feature
 area =
   rules = [
     rule "slot" "An empty slot's button starts a session in it" ([slot_start ()].to_vec ()),
+    rule "fork" "An open card's Fork makes a new session with its conversation" ([card_fork (), card_fork_vpilot ()].to_vec ()),
+    rule "stop" "Stop asks first: armed by the icon, done by Stop session" ([stop_arm (), stop_confirm (), stop_request (), stop_confirm_vpilot ()].to_vec ()),
+    rule "turn" "A hovered turn's fork, retry and edit branch a new session from it" ([turn_fork (), turn_retry (), turn_edit (), turn_edit_empty ()].to_vec ()),
+    rule "marked" "The marked set's bar sends a command to every marked node that offers it" ([marked_stop (), marked_clear (), marked_stop_vpilot ()].to_vec ()),
+    rule "drop" "A chip let go on the canvas is mentioned only in a composer" ([drop_chip (), drop_open ()].to_vec ()),
   ].to_vec ()
   feature "session-acts" "What a person does to sessions" rules

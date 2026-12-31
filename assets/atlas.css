@@ -32,7 +32,11 @@ b { font-weight: 600; }
 .crumbs .sep { color: var(--faint); }
 .crumb { display: flex; align-items: center; gap: 5.75px; flex: none; white-space: nowrap; }
 .crumbs > * { flex: none; white-space: nowrap; }
-.search { display: flex; align-items: center; gap: 8px; width: 382px; flex: none; height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); padding: 0 10px; color: var(--faint); white-space: nowrap; overflow: hidden; }
+/* The search gives way (to 140px) before the bar's controls are pushed out of a narrow window: its width is
+   said by the shell (src/nav.vlt, search_box: 382 down to 140 as the breadcrumbs grow), so its hint is cut to
+   it there, with an ellipsis, and stays one line (its spaces are no-break). */
+.search { display: flex; align-items: center; gap: 8px; width: 382px; flex: none; min-width: 140px; height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); padding: 0 10px; color: var(--faint); white-space: nowrap; overflow: hidden; }
+.search .hint { height: 18px; line-height: 18px; }
 .kbd { font-family: "Atlas Mono"; font-size: 11px; border: 1px solid var(--line2); border-radius: 4px; padding: 1px 5px; color: var(--mute); }
 .pill { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 14px; font-size: 12px; font-weight: 600; flex: none; }
 .pill.attn { background: var(--amberbg); color: var(--amber); }
@@ -40,6 +44,106 @@ b { font-weight: 600; }
 .zoom .zb { width: 30px; height: 28px; background: var(--raised); display: flex; align-items: center; justify-content: center; }
 /* Blitz has no tabular-nums: the width Inter's tabular digits add, as padding. */
 .zoom .pct { padding: 0 10px 0 8px; font-size: 12px; color: var(--fg); }
+/* The view switch (Graph | Columns, first in the bar) and the level of detail (Fleet | Host | Session). */
+.seg.pick { flex: none; height: 30px; }
+.vb { height: 28px; line-height: 28px; padding: 0 10px; background: var(--raised); color: var(--mute); font-size: 12px; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.vb.on { background: var(--accentbg); color: var(--accent); font-weight: 600; }
+.vb + .vb { border-left: 1px solid var(--line); }
+
+/* The Columns view: in the canvas's box, in place of the canvas. Five lists
+   (Hosts, Sessions, Repositories, Branches, Files changed) and, at the
+   right, the pane: the picked session's chat, a picked file, or the New
+   session form (src/columns.vlt). */
+.columns { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
+.cols-head { flex: none; height: 46px; display: flex; align-items: center; gap: 14px; padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.columns-title { margin: 0; font-size: 15px; font-weight: 700; color: var(--fg); }
+.columns .spacer { flex: 1; }
+.columns .hint { color: var(--faint); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+.cols-body { flex: 1; min-height: 0; display: flex; flex-direction: row; }
+.cols-list { flex: 3; min-width: 0; display: flex; flex-direction: row; }
+.col { flex: 1; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
+.col-head { flex: none; height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line); color: var(--mute); font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; }
+.col.focus .col-head { color: var(--fg); }
+.col-count { color: var(--faint); font-weight: 400; }
+.col-rows { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; padding: 4px; gap: 2px; }
+.crow { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 5px 8px; border-radius: 7px; border: 1px solid transparent; overflow: hidden; }
+.crow.on { background: var(--accentbg); border-color: var(--accentline); }
+.col.focus .crow.at { border-color: var(--line2); }
+.col.focus .crow.on.at { border-color: var(--accent); }
+.crow.new { color: var(--accent); font-weight: 600; }
+.col-none { flex: none; padding: 8px; color: var(--faint); font-size: 12px; }
+.row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; overflow: hidden; }
+.row-title { font-size: 12.5px; white-space: nowrap; overflow: hidden; }
+.row-sub { font-size: 11.5px; color: var(--mute); white-space: nowrap; overflow: hidden; }
+.row-sub.waiting { color: var(--amber); }
+.row-note { flex: none; font-size: 11px; color: var(--faint); font-family: "Atlas Mono"; white-space: nowrap; }
+/* A host's figures (src/sys.vlt). In its row, under what it says: "cpu 23% · mem 66%" and two tiny bars (nothing, and no room taken, without figures). A bar is the accent, amber from 80%, red from 95%; stale figures are dimmed. */
+.host-sys { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; margin-top: 2px; font-size: 10.5px; color: var(--mute); font-family: "Atlas Mono"; white-space: nowrap; overflow: hidden; }
+.host-sys.none { margin-top: -1px; height: 0; }
+.host-sys.stale { color: var(--faint); }
+.sys-text { white-space: nowrap; }
+.sys-bars { display: flex; flex-direction: row; gap: 4px; }
+.sys-bar { flex: none; display: flex; width: 44px; height: 4px; border-radius: 2px; background: var(--line2); overflow: hidden; }
+.sys-fill { height: 4px; border-radius: 2px; background: var(--accent); }
+.sys-bar.high .sys-fill { background: var(--amber); }
+.sys-bar.full .sys-fill { background: var(--red); }
+.stale .sys-fill, .stale .sys-bar.high .sys-fill, .stale .sys-bar.full .sys-fill { background: var(--faint); }
+/* The picked host's figures, whole, over its sessions: a figure a cell, its label and what it says, then its bar, CPU's and memory's with their last readings beside it. */
+.host-card { flex: none; display: flex; flex-direction: column; gap: 6px; margin: 6px 6px 2px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
+.card-head { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.card-title { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; color: var(--fg); white-space: nowrap; overflow: hidden; }
+.card-note { flex: none; font-size: 10.5px; color: var(--mute); white-space: nowrap; }
+.sys-cell { display: flex; flex-direction: column; gap: 3px; font-size: 11px; }
+.sys-line { display: flex; flex-direction: row; align-items: center; gap: 6px; min-width: 0; }
+.sys-label { flex: none; width: 32px; font-size: 10px; font-weight: 600; color: var(--faint); }
+.sys-value { flex: 1; min-width: 0; color: var(--mute); }
+.host-card.stale .sys-value { color: var(--faint); }
+.host-card .sys-bar { flex: 1; min-width: 0; width: auto; }
+.sys-spark { flex: none; display: flex; flex-direction: row; align-items: flex-end; height: 14px; gap: 0; }
+.sys-tick { flex: none; width: 1px; background: var(--accent); }
+.stale .sys-tick { background: var(--faint); }
+.columns .dot { flex: none; width: 8px; height: 8px; border-radius: 4px; background: var(--line2); }
+.columns .dot.waiting { background: var(--amber); }
+.columns .dot.running, .columns .dot.online { background: var(--green); }
+.columns .dot.idle { background: var(--mute); }
+.columns .dot.offline { background: var(--red); }
+.cols-pane { flex: 2; min-width: 0; display: flex; flex-direction: column; background: var(--panel); }
+/* The chat pane is a canvas: the graph's open card, painted in the pane (src/columns.vlt, pane_marks). */
+.cols-pane.chat { background: var(--bg); padding: 0; }
+.cols-pane.chat canvas { flex: 1; width: 100%; height: 100%; display: block; }
+.pane-head { flex: none; min-height: 52px; display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+.pane-title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; }
+.pane-state { flex: none; font-size: 12px; color: var(--mute); }
+.pane-state.waiting { color: var(--amber); font-weight: 600; }
+.pane-state.running { color: var(--green); }
+.pane-thread { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; }
+.pane-empty { margin: 0; padding: 14px; color: var(--mute); font-size: 12.5px; }
+.turn { flex: none; display: flex; flex-direction: column; gap: 3px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); font-size: 12.5px; line-height: 1.45; }
+/* Your prompts at the right, in the accent's bubble; Claude's replies at the left. */
+.turn.you { align-self: flex-end; max-width: 86%; background: var(--accentbg); border-color: var(--accentline); border-radius: 12px 12px 4px 12px; }
+.turn.claude { align-self: flex-start; max-width: 94%; }
+.turn-who { font-size: 11px; font-weight: 600; color: var(--faint); }
+.turn.you .turn-who { color: var(--accent); align-self: flex-end; }
+.turn.tool { font-family: "Atlas Mono"; font-size: 11.5px; color: var(--mute); }
+.turn.thought, .turn.note, .turn.queued { color: var(--faint); border-style: dashed; }
+.turn-note { font-size: 11px; color: var(--faint); }
+.turn-text { white-space: pre-wrap; }
+.diff { display: flex; flex-direction: column; }
+.dl { white-space: pre-wrap; color: var(--mute); }
+.dl.add { color: var(--green); }
+.dl.del { color: var(--red); }
+.pane-perm { flex: none; display: flex; flex-direction: column; gap: 8px; margin: 0 14px 10px; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--amber); background: var(--amberbg); }
+.perm-title { color: var(--amber); font-weight: 700; font-size: 12.5px; }
+.perm-cmd { font-size: 12px; color: var(--fg); }
+.columns .mono { font-family: "Atlas Mono"; }
+.btns { flex: none; display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; padding: 0 14px 12px; }
+.pane-perm .btns, .pane-form .btns { padding: 0; }
+.cols-input { flex: none; height: 34px; margin: 0 14px 10px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--bg); color: var(--fg); font-size: 12.5px; }
+.pane-perm .cols-input, .field .cols-input { margin: 0; }
+.pane-form { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 14px; }
+.field { flex: none; display: flex; flex-direction: column; gap: 4px; }
+.field-label { font-size: 11.5px; font-weight: 600; color: var(--mute); }
+.columns .btn.off { color: var(--faint); background: var(--panel); }
 
 /* Rail, canvas */
 .main { flex: 1; display: flex; flex-direction: row; min-height: 0; position: relative; }

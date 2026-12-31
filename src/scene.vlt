@@ -13,6 +13,12 @@
 -- (double-click) is its whole chat (open), and close up its tool calls show
 -- their output (deep). Only what is on screen is marked (culling); text
 -- under 9 px is left out, icons are drawn down to 8 px.
+--
+-- The chain (what live sessions use: layout.vlt) is drawn from the host
+-- level in: its repositories, branches and files as chips, and an arrow
+-- for each of `Layout.chain`, a session's in the accent while that session
+-- (or an end of the arrow) is selected, the others quiet. Far out there is
+-- no arrow, and a host's summary counts what is used there instead.
 
 import std::collections::{BTreeMap, BTreeSet}
 
@@ -146,9 +152,15 @@ state_colour st =
   | st == "running" || st == "done" = green ()
   | _               = mute ()
 
--- The marks for the shown part of a graph.
+-- The marks for the shown part of a graph (its hosts' figures, if any,
+-- with no trail and judged against `now`).
 pub marks : &Graph -> &View -> &Layout -> &Camera -> Option String -> &BTreeSet String -> i64 -> &Chat -> Vec Mark
-marks g v l c selected opened now chat =
+marks g v l c selected opened now chat = marks_with g v l c selected opened now chat (&crate::sys::Sys::default ()) now
+
+-- The marks, with what the window keeps of the hosts' figures (their
+-- trails, src/sys.vlt) and the time they are judged stale against.
+pub marks_with : &Graph -> &View -> &Layout -> &Camera -> Option String -> &BTreeSet String -> i64 -> &Chat -> &crate::sys::Sys -> i64 -> Vec Mark
+marks_with g v l c selected opened now chat sys at =
   d = detail_at c.zoom
   seen = visible l c
   bodies = ((l.bodies.iter ().filter (\kv -> seen.contains (kv.0)))).collect () : Vec (&String, &Body)
@@ -165,10 +177,18 @@ marks g v l c selected opened now chat =
   | d != Fleet =
     edge_marks (&mut out) (&mut over) g v l c (&seen) opened now (&rows)
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Region)).for_each (\kv -> region_marks (&mut out) g l kv.0 kv.1 c d)
-  (bodies.iter ().filter (\kv -> kv.1.role == Role::Container)).for_each (\kv -> container_marks (&mut out) g l kv.0 kv.1 c d)
+  (bodies.iter ().filter (\kv -> kv.1.role == Role::Region)).for_each (\kv -> region_figures (&mut out) g kv.0 kv.1 c d sys at)
+  (bodies.iter ().filter (\kv -> kv.1.role == Role::Container)).for_each (\kv -> container_marks (&mut out) g l kv.0 kv.1 c d (!chat.past))
   out.extend (over)
-  (bodies.iter ().filter (\kv -> kv.1.role == Role::Chip)).for_each (\kv -> chip_marks (&mut out) g kv.0 kv.1 c d)
-  cards.into_iter ().for_each (\cm -> out.extend (cm.1))
+  -- A host that is its summary (far out) says what is in it there: its
+  -- sessions and chips draw nothing of their own, and the chain no arrow.
+  told = ((bodies.iter ().filter (\kv -> kv.1.role == Role::Region && summed kv.0 kv.1 c d)).map (\kv -> (*kv.0).clone ())).collect () : BTreeSet String
+  -- The chain's arrows over the regions, under the chips and cards they join.
+  | d != Fleet =
+    chain_marks (&mut out) l c (&selected) (&seen)
+  (bodies.iter ().filter (\kv -> kv.1.role == Role::Chip && !in_told l (&told) kv.0)).for_each (\kv -> chip_marks (&mut out) g kv.0 kv.1 c d)
+  (bodies.iter ().filter (\kv -> kv.1.role == Role::Folder && !in_told l (&told) kv.0)).for_each (\kv -> folder_marks (&mut out) l kv.0 kv.1 c d)
+  (cards.into_iter ().filter (\cm -> !in_told l (&told) (&cm.0))).for_each (\cm -> out.extend (cm.1))
   shown = (selected.as_ref ().filter (\id -> !opened.contains (id.as_str ()))).and_then (\id -> l.bodies.get (id.as_str ()))
   | shown is Some b =
     p = to_screen c b.x b.y
@@ -326,15 +346,20 @@ region_marks out g l id b c d =
   sub =
     | outside = region_owner g l id
     | _       = (n.and_then (\n -> node_prop n "role")).unwrap_or_default ()
+  -- Where only its figures' mini bars show, they take the header's right
+  -- (far out, in a region too narrow for that, they are along its bottom).
+  room = crate::layout::either (d == Fleet && s.2 < 110.0) 0.0 (mini_room (figure_spot g id b c d))
+  | summed id b c d =
+    host_summary out g l id b c
   | d == Fleet && s.2 >= 60.0 && s.3 >= 30.0 =
     -- Far out the name goes in the region's top-left corner, above the
     -- dots: never across another region's border.
     icon_at out icon (s.0 + 6.0) (s.1 + 5.0) 12.0 icol
-    text_at out (s.0 + 22.0) (s.1 + 11.0) 11.0 name_col (&label) 600 (s.2 - 28.0)
+    text_at out (s.0 + 22.0) (s.1 + 11.0) 11.0 name_col (&label) 600 (s.2 - 28.0 - room)
     counts = state_counts g l id
     cx = s.0 + 28.0 + tw (&label) 11.0 600
     -- The counts only whole: cut, they would say the wrong number.
-    | !counts.is_empty () && cx + tw (&counts) 10.5 400 <= s.0 + s.2 - 6.0 =
+    | !counts.is_empty () && cx + tw (&counts) 10.5 400 <= s.0 + s.2 - 6.0 - room =
       out.push (Text cx (s.1 + 11.0) 10.5 (faint ()) counts 400 Align::Start)
   | d == Fleet =
     -- Too small to hold it: the name goes above the region.
@@ -351,11 +376,198 @@ region_marks out g l id b c d =
     right =
       | !word.is_empty () = tw (&word) (size * 0.885) 600 + 26.0 * z
       | _ = 0.0
-    sub_w = s.0 + s.2 - sx - right - 10.0
+    sub_w = s.0 + s.2 - sx - right - 10.0 - room
     region_sub out (&sub) sx hy (size * 0.96) sub_w
     region_online out (&word) (s.0 + s.2 - 14.0 * z) hy (size * 0.885) z
     region_why out (off && d >= Glance) n s z
   ()
+
+-- The width of a host's mini bars: CPU and memory, and the space between.
+mini_w : f64
+mini_w = 52.0
+
+-- Where a host's figures go on its region, in canvas pixels.
+@derive Debug Clone Copy PartialEq
+pub data Spot
+  -- Only the CPU and memory bars: far out, or where no row fits.
+  pub mini  bool
+  -- The bars' left and centre; a block's left and its first row's centre.
+  pub x     f64
+  pub y     f64
+  -- A block: its width, its scale (1 is 11 px text), its rows' height and
+  -- how many of them fit.
+  pub width f64
+  pub scale f64
+  pub row   f64
+  pub rows  usize
+
+mini_spot : f64 -> f64 -> Spot
+mini_spot x y = Spot {
+  mini = true,
+  x,
+  y,
+  width = mini_w,
+  scale = 1.0,
+  row = 0.0,
+  rows = 0,
+}
+
+-- The room mini bars take at a header's right (none for a block, or no figures).
+mini_room : Option Spot -> f64
+mini_room spot =
+  | spot.is_some_and (\sp -> sp.mini) = mini_w + 8.0
+  | _                                 = 0.0
+
+-- Where a host's figures go (src/sys.vlt), by what its region is at this
+-- zoom. As a summary (the fleet level): rows under what it says, as many as
+-- its height holds; with none, the mini bars at its name's right. Farther
+-- out: only the mini bars, in its top-right corner, or after its name when
+-- that is above it. At the host level and closer: the block under its
+-- header, in the room the layout left (`region_band`), its text never
+-- under 9.5 px, so fewer rows fit far out; with none, the mini bars in the
+-- header. Nothing for a host without figures.
+pub figure_spot : &Graph -> &String -> &Body -> &Camera -> Detail -> Option Spot
+figure_spot g id b c d =
+  s = screen_box b c
+  figured = (g.nodes.get (id.as_str ())).is_some_and (\n -> crate::sys::has_figures n)
+  rows = ((((s.3 - 87.0) / 14.0).floor ()).max 0.0) as usize
+  | !figured = None
+  | summed id b c d && rows > 0 = Some (Spot {
+    mini = false,
+    x = s.0 + 12.0,
+    y = s.1 + 90.0,
+    width = s.2 - 24.0,
+    scale = 10.0 / 11.0,
+    row = 14.0,
+    rows,
+  })
+  | summed id b c d = Some (mini_spot (s.0 + s.2 - 10.0 - mini_w) (s.1 + 15.0))
+  | d == Fleet && s.2 >= 110.0 && s.3 >= 30.0 = Some (mini_spot (s.0 + s.2 - 6.0 - mini_w) (s.1 + 11.0))
+  -- Too narrow for them beside its name: along its bottom.
+  | d == Fleet && s.2 >= 60.0 && s.3 >= 30.0 = Some (mini_spot (s.0 + 7.0) (s.1 + s.3 - 6.0))
+  | d == Fleet = Some (mini_spot (s.0 + 27.0 + tw (&b.label) 11.0 600) (s.1 - 13.0))
+  | s.2 > 40.0 = header_spot g id b c
+  | _ = None
+
+header_spot : &Graph -> &String -> &Body -> &Camera -> Option Spot
+header_spot g id b c =
+  s = screen_box b c
+  z = c.zoom
+  n = g.nodes.get (id.as_str ())
+  k = z.max (9.5 / 11.0)
+  rh = (crate::sys::row_h () * z).max 13.0
+  hy = s.1 + 19.0 * z.max 0.6
+  top = crate::layout::region_top g (id.as_str ()) b.w
+  band = crate::layout::region_band g (id.as_str ()) b.w
+  by = (s.1 + (top - band - 8.0) * z).max (hy + 9.0)
+  rows = (((((s.1 + (top - 2.0) * z) - by) / rh).floor ()).max 0.0) as usize
+  size = (13.0 * z).max 11.0
+  word = host_word n (n.is_some_and (\n -> crate::layout::offline n))
+  right =
+    | !word.is_empty () = tw (&word) (size * 0.885) 600 + 26.0 * z
+    | _ = 0.0
+  mx = s.0 + s.2 - 14.0 * z - right - 8.0 - mini_w
+  | rows > 0 = Some (Spot {
+    mini = false,
+    x = s.0 + 14.0 * z,
+    y = by + rh / 2.0,
+    width = s.2 - 28.0 * z,
+    scale = k,
+    row = rh,
+    rows,
+  })
+  | mx >= s.0 + 70.0 = Some (mini_spot mx hy)
+  | _ = None
+
+-- A host's figures on its region: the mini bars, or the block (the cells
+-- that fit its rows, in their order; stale figures dimmed, and saying so
+-- first).
+region_figures : &mut Vec Mark -> &Graph -> &String -> &Body -> &Camera -> Detail -> &crate::sys::Sys -> i64 -> ()
+region_figures out g id b c d sys at =
+  f = (g.nodes.get (id.as_str ())).and_then (\n -> crate::sys::figures_of n)
+  spot = figure_spot g id b c d
+  trail = ((sys.trails.get (id.as_str ())).map (\t -> t.cpu.clone ())).unwrap_or_default ()
+  | (f.zip spot) is Some (fig, sp) =
+    stale = crate::sys::stale_for (&fig) at
+    | sp.mini =
+      mini_marks out (&fig) (&sp) (stale.is_some ())
+    | _ =
+      block_marks out (&fig) (&sp) stale (&trail)
+  ()
+
+mini_marks : &mut Vec Mark -> &crate::sys::Figures -> &Spot -> bool -> ()
+mini_marks out f sp stale =
+  m = crate::sys::mini_of f
+  bar_mark out sp.x sp.y 24.0 4.0 m.0 stale
+  bar_mark out (sp.x + 28.0) sp.y 24.0 4.0 m.1 stale
+  ()
+
+-- A bar: its track and, up to its per cent, its fill in its level's colour
+-- (faint when stale). Nothing for a figure that was not read.
+bar_mark : &mut Vec Mark -> f64 -> f64 -> f64 -> f64 -> Option f64 -> bool -> ()
+bar_mark out x y w h pct stale =
+  | pct is Some p =
+    colour =
+      | stale = faint ()
+      | _     = crate::sys::level_colour (crate::sys::level_of p)
+    out.push (Rect x (y - h / 2.0) w h (h / 2.0) (line2 ()) 0x00000000 0.0 false)
+    | p > 0.0 =
+      out.push (Rect x (y - h / 2.0) ((w * p / 100.0).max h) h (h / 2.0) colour 0x00000000 0.0 false)
+  ()
+
+block_marks : &mut Vec Mark -> &crate::sys::Figures -> &Spot -> Option i64 -> &[f64] -> ()
+block_marks out f sp stale trail =
+  k = sp.scale
+  size = 11.0 * k
+  note = stale.map (\ms -> crate::sys::stale_text ms)
+  cells = crate::sys::cells_of f
+  note_w = (note.as_ref ()).map (\t -> tw t size 600)
+  widths = ((note_w.into_iter ()).chain (cells.iter ().map (\cl -> crate::sys::cell_w cl.key * k))).collect () : Vec f64
+  places = crate::sys::flowed (&widths) sp.width (crate::sys::cell_gap () * k)
+  first = usize::from (note.is_some ())
+  | (&note) is Some t =
+    out.push (Text sp.x sp.y size (mute ()) (t.clone ()) 600 Align::Start)
+  ((cells.iter ()).zip ((places.iter ()).skip first)).for_each (\p -> cell_marks out p.0 (sp.x + p.1.1) (sp.y + sp.row * (p.1.0 as f64)) k (p.1.0 < sp.rows) (stale.is_some ()) trail)
+  ()
+
+-- One figure: its label, its bar if it has one, what it says, and behind
+-- the CPU's its trail as a sparkline. Left out when its row does not fit.
+cell_marks : &mut Vec Mark -> &crate::sys::Cell -> f64 -> f64 -> f64 -> bool -> bool -> &[f64] -> ()
+cell_marks out cell x y k fits stale trail =
+  size = 11.0 * k
+  w = crate::sys::cell_w cell.key * k
+  told =
+    | stale = faint ()
+    | _     = mute ()
+  lw = tw cell.label size 600 + 6.0 * k
+  bw =
+    | cell.bar.is_some () = 46.0 * k
+    | _                   = 0.0
+  sw =
+    | cell.key == "cpu" && trail.len () >= 2 = 36.0 * k
+    | _                                      = 0.0
+  | fits =
+    out.push (Text x y size (faint ()) (cell.label.to_string ()) 600 Align::Start)
+    bar_mark out (x + lw) y (40.0 * k) ((5.0 * k).max 3.0) cell.bar stale
+    text_at out (x + lw + bw) y size told (&cell.text) 400 (w - lw - bw - sw)
+    | sw > 0.0 =
+      spark_marks out (x + w - sw) y sw (10.0 * k) trail stale
+  ()
+
+-- A trail as a line: oldest at the left, 0% at the bottom, 100% at the top.
+spark_marks : &mut Vec Mark -> f64 -> f64 -> f64 -> f64 -> &[f64] -> bool -> ()
+spark_marks out x y w h trail stale =
+  colour =
+    | stale = faint ()
+    | _     = accent ()
+  (1..trail.len ()).for_each (\i -> out.push (spark_line (spark_pt trail x y w h (i - 1)) (spark_pt trail x y w h i) colour))
+  ()
+
+spark_pt : &[f64] -> f64 -> f64 -> f64 -> f64 -> usize -> (f64, f64)
+spark_pt trail x y w h i = (x + w * (i as f64) / (((trail.len ()).max 2 - 1) as f64), y + h / 2.0 - h * (trail[i].clamp 0.0 100.0) / 100.0)
+
+spark_line : (f64, f64) -> (f64, f64) -> Rgba -> Mark
+spark_line a b colour = Line a.0 a.1 b.0 b.1 1.0 colour
 
 region_sub : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> ()
 region_sub out sub x y size width =
@@ -423,18 +635,123 @@ counted acc st =
   *(m.entry (st)).or_insert 0 += 1
   m
 
+-- Whether a host's region is its summary: far out, and large enough on
+-- screen to hold one (its name, a square per session, what they do).
+summed : &String -> &Body -> &Camera -> Detail -> bool
+summed id b c d =
+  s = screen_box b c
+  d == Fleet && *id != crate::layout::elsewhere () && s.2 >= 120.0 && s.3 >= 66.0
+
+-- Whether a box is inside a region that is its summary.
+in_told : &Layout -> &BTreeSet String -> &String -> bool
+in_told l told id = !told.is_empty () && (crate::layout::ancestors l (id.as_str ())).iter ().any (\p -> told.contains (p))
+
+-- The sessions in a region as their drawn states, in id order.
+states_in : &Graph -> &Layout -> &String -> Vec (&'static str)
+states_in g l id = (((l.bodies.iter ().filter (\kv -> kv.1.role == Role::Card && (crate::layout::ancestors l (kv.0.as_str ())).contains (id))).filter_map (\kv -> g.nodes.get (kv.0.as_str ()))).map (\n -> session_state n)).collect ()
+
+-- A session's square: waiting amber, running green, the rest quiet.
+square_colour : &str -> Rgba
+square_colour st =
+  | st == "waiting" = amber ()
+  | st == "running" = green ()
+  | st == "idle"    = mute ()
+  | _               = line2 ()
+
+-- "3 sessions · 2 running", "1 session · idle"; "idle" with none;
+-- "offline" when the host is not reached.
+pub summary_line : &[&'static str] -> bool -> String
+summary_line states off =
+  running = (states.iter ().filter (\st -> **st == "running")).count ()
+  n = plural (states.len ()) "session" "sessions"
+  | off                = "offline".to_string ()
+  | states.is_empty () = "idle".to_string ()
+  | running == 0       = "{n} · idle"
+  | _                  = "{n} · {running} running"
+
+-- "1 branch", "3 branches".
+pub plural : usize -> &str -> &str -> String
+plural n one many =
+  | n == 1 = "{n} {one}"
+  | _      = "{n} {many}"
+
+-- "3 repositories · 4 branches · 13 files": what a region's live sessions
+-- use of each, laid out or (in a closed folder) not.
+used_line : &Layout -> &String -> String
+used_line l id =
+  t = ((l.tally.get (id.as_str ())).copied ()).unwrap_or ((0, 0, 0))
+  parts = ((([(t.0, "repository", "repositories"), (t.1, "branch", "branches"), (t.2, "file", "files")].iter ()).filter (\p -> p.0 > 0)).map (\p -> plural p.0 p.1 p.2)).collect () : Vec String
+  parts.join " · "
+
+-- A host far out (the fleet level): its name with a dot for whether it is
+-- reached, a badge when sessions wait, a square per session by its state,
+-- what they do in a line, and what they use there. A count that does not
+-- fit whole is left out: cut, it would say the wrong number.
+host_summary : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> ()
+host_summary out g l id b c =
+  s = screen_box b c
+  off = (g.nodes.get (id.as_str ())).is_some_and (\n -> crate::layout::not_reached n)
+  states = states_in g l id
+  waiting = (states.iter ().filter (\st -> **st == "waiting")).count ()
+  right = s.0 + s.2 - 10.0
+  -- Its figures' mini bars, when no row of them fits, are at the name's right.
+  top_right = right - mini_room (figure_spot g id b c Fleet)
+  dot =
+    | off = faint ()
+    | _   = green ()
+  out.push (Figure Shape::Disc (s.0 + 15.0) (s.1 + 15.0) 3.5 dot dot 0.0)
+  badge = "{waiting} waiting"
+  bw = tw (&badge) 10.0 600 + 12.0
+  -- The badge only beside the whole name: it never cuts the name short.
+  nx = s.0 + 25.0 + tw (&b.label) 12.0 600 + 8.0
+  text_at out (s.0 + 25.0) (s.1 + 15.0) 12.0 (fg ()) (&b.label) 600 (top_right - (s.0 + 25.0))
+  | waiting > 0 && nx + bw <= top_right =
+    out.push (Rect nx (s.1 + 7.0) bw 16.0 8.0 (amberbg ()) 0x00000000 0.0 false)
+    out.push (Text (nx + 6.0) (s.1 + 15.0) 10.0 (amber ()) badge 600 Align::Start)
+  -- As many squares as fit whole; the line under them has the count.
+  fit = ((((s.2 - 20.0) / 14.0).floor ()).max 0.0) as usize
+  ((states.iter ().take fit).enumerate ()).for_each (\p -> out.push (Rect (s.0 + 12.0 + 14.0 * (p.0 as f64)) (s.1 + 30.0) 10.0 10.0 2.5 (square_colour p.1) 0x00000000 0.0 false))
+  said = summary_line (&states) off
+  | s.0 + 12.0 + tw (&said) 10.5 400 <= right =
+    out.push (Text (s.0 + 12.0) (s.1 + 54.0) 10.5 (mute ()) said 400 Align::Start)
+  folded = used_line l id
+  | !folded.is_empty () && s.3 >= 84.0 && s.0 + 12.0 + tw (&folded) 10.5 400 <= right =
+    out.push (Text (s.0 + 12.0) (s.1 + 72.0) 10.5 (faint ()) folded 400 Align::Start)
+  ()
+
+-- A folder's row among a host's files (its chain's last column): a chevron (down when its
+-- files show under it), its path, how many files. A click opens or closes it.
+folder_marks : &mut Vec Mark -> &Layout -> &String -> &Body -> &Camera -> Detail -> ()
+folder_marks out l id b c d =
+  s = screen_box b c
+  z = c.zoom
+  count = (l.tucked.values ().filter (\f -> f.as_str () == id.as_str ())).count ()
+  open = l.tucked.iter ().any (\kv -> kv.1.as_str () == id.as_str () && l.bodies.contains_key (kv.0.as_str ()))
+  chevron =
+    | open = Icon::Down
+    | _    = Icon::Forward
+  row = id.trim_start_matches "dir:"
+  cy = s.1 + s.3 / 2.0
+  | d != Fleet =
+    out.push (Rect s.0 s.1 s.2 s.3 (8.0 * z) 0x00000000 (line ()) 1.0 false)
+    icon_at out chevron (s.0 + 9.0 * z) (cy - 6.0 * z) (12.0 * z) (faint ())
+    text_at out (s.0 + 28.0 * z) cy (legible (12.0 * z) s.3) (mute ()) (&b.label) mono (s.2 - 64.0 * z)
+    text_end out (s.0 + s.2 - 10.0 * z) cy (11.0 * z) (faint ()) (&"{count}") 400
+    out.push (Hot s.0 s.1 s.2 s.3 "dir:{row}")
+  ()
 -- A slot: a dashed outline with its label sitting on the top border; an
 -- empty one is the button that starts a session there. A host's own
 -- sessions have no outline, nor has a plain slot (its label is empty).
-container_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> ()
-container_marks out g l id b c d =
+container_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> bool -> ()
+container_marks out g l id b c d acts =
   bare = !(l.bodies.values ().any (\x -> x.parent.as_deref () == Some (id.as_str ())))
   z = c.zoom
   | d >= Hosts && !id.starts_with "group:" && !b.label.is_empty () =
     s = screen_box b c
     out.push (Rect s.0 s.1 (s.2 + 2.0) (s.3 + 2.0) (11.0 * z) 0x00000000 (line2 ()) 1.0 true)
-    | bare && d >= Glance =
-      num = ((g.nodes.get (id.as_str ())).and_then (\n -> node_prop n "slot")).unwrap_or ((id.trim_start_matches "slot:").to_string ())
+    -- Not in the past (`acts` false): an empty slot there is only empty.
+    | bare && d >= Glance && acts =
+      num =((g.nodes.get (id.as_str ())).and_then (\n -> node_prop n "slot")).unwrap_or ((id.trim_start_matches "slot:").to_string ())
       text = "Start a session in slot {num}"
       size = 12.0 * z
       w = tw (&text) size 400 + 20.0 * z
@@ -614,12 +931,12 @@ card_marks out g l id b c d now chat =
         | _               = line2 ()
       out.push (Rect s.0 s.1 s.2 s.3 ((s.3 / 2.0).min 16.0) (raised ()) border 1.0 sub)
       icon_at out (state_icon st).0 (s.0 + 8.0) (s.1 + s.3 / 2.0 - 6.0) 12.0 col
-      title = (node_prop n "title").unwrap_or (n.label.clone ())
+      title = session_title n (&(content_of g l id))
       text_at out (s.0 + 24.0) (s.1 + s.3 / 2.0) 11.0 (fg ()) (&title) 500 (s.2 - 30.0)
     | _ =
       content = content_of g l id
       | d >= Open = open_marks out g n (&(thread_content g l id)) s c st now (d == Deep) chat
-      | _         = glance_marks out n (&content) s c st now
+      | _         = glance_marks out n (&content) s c st now (!chat.past)
   ()
 
 -- An opened card's thread: what a fork inherited, then its own content.
@@ -720,8 +1037,8 @@ latest_of n content =
 -- A card at a glance: state icon and words, the model at the right; the
 -- title; the latest line (two lines at most); the todo bar. A subagent's is
 -- dashed; one waiting on you has an amber border and its two answers.
-glance_marks : &mut Vec Mark -> &Node -> &[Node] -> (f64, f64, f64, f64) -> &Camera -> &str -> i64 -> ()
-glance_marks out n content s c st now =
+glance_marks : &mut Vec Mark -> &Node -> &[Node] -> (f64, f64, f64, f64) -> &Camera -> &str -> i64 -> bool -> ()
+glance_marks out n content s c st now acts =
   z = c.zoom
   sub = (node_prop n "subagent").is_some ()
   border =
@@ -746,15 +1063,17 @@ glance_marks out n content s c st now =
     | _                      = ((node_prop n "model").map (\m -> (((m.split " · ").next ()).unwrap_or "").to_string ())).unwrap_or_default ()
   | !right.is_empty () =
     text_end out (s.0 + s.2 - 14.0 * z) y0 small (faint ()) (&right) 500
-  title = (node_prop n "title").unwrap_or (n.label.clone ())
+  title = session_title n content
   text_at out x (s.1 + 42.0 * z) (14.0 * z) (fg ()) (&title) 600 w
   latest = latest_of n content
   lines = (((spans_wrapped (&latest) w (12.0 * z)).into_iter ()).take 2).collect () : Vec (Vec (String, bool))
   (lines.iter ().enumerate ()).for_each (\p -> spans_at out x (s.1 + (63.0 + 17.5 * (p.0 as f64)) * z) (12.0 * z) (mute ()) p.1 false)
+  -- The bottom row: Allow once while the session waits on a request (the
+  -- layout makes such a card as tall as one with a todo bar), else the todo bar.
+  | acts && (pending_of content) is Some p && s.3 > 130.0 * z =
+    _x = hot_button out x (s.1 + s.3 - 38.0 * z) z "Allow once" true (&"allow:{p.id}")
   | (node_prop n "todo") is Some t =
     todo_marks out (&t) x (s.1 + s.3 - 41.0 * z) w z
-  | (pending_of content) is Some p && s.3 > 130.0 * z =
-    _x = hot_button out x (s.1 + s.3 - 38.0 * z) z "Allow once" true (&"allow:{p.id}")
   ()
 
 -- "todo 3 / 5" and its bar.
@@ -780,17 +1099,22 @@ hot_button out x y z text primary action =
   out.push (Hot x y w (28.0 * z) action.to_string ())
   x + w + 6.0 * z
 
+-- How wide a button of the permission block is. An outlined one has its
+-- 1 px border besides its 12 px padding; bold is about 4.5 % wider than the
+-- semibold advances `metrics` knows.
+button_width : &str -> f64 -> bool -> f64
+button_width text z primary =
+  weight =
+    | primary = 700
+    | _       = 400
+  tw text (12.0 * z) weight * crate::layout::either primary 1.045 1.0 + 24.0 * z + crate::layout::either primary 0.0 2.0
+
 -- A button in the permission block: Allow filled amber, the rest outlined;
 -- returns its width.
 button : &mut Vec Mark -> f64 -> f64 -> f64 -> &str -> bool -> f64
 button out x y z text primary =
   size = 12.0 * z
-  weight =
-    | primary = 700
-    | _       = 400
-  -- An outlined one has its 1 px border besides its 12 px padding.
-  -- Bold is about 4.5 % wider than the semibold advances `metrics` knows.
-  w = tw text size weight * crate::layout::either primary 1.045 1.0 + 24.0 * z + crate::layout::either primary 0.0 2.0
+  w = button_width text z primary
   h = 28.0 * z
   | primary =
     out.push (Rect x y w h (7.0 * z) (amber ()) 0x00000000 0.0 false)
@@ -829,23 +1153,41 @@ open_marks out g n content s c st now deep chat =
   px = pill_marks out x y1 z (&pill) st
   stop_x = right - 30.0 * z
   fork_x = stop_x - 6.0 * z - 30.0 * z
-  title = (node_prop n "title").unwrap_or (n.label.clone ())
-  text_at out (px + 8.0 * z) y1 (14.5 * z) (fg ()) (&title) 600 (fork_x - px - 16.0 * z)
-  icon_button out fork_x (y1 - 15.0 * z) z Icon::Fork (mute ()) (&"fork:{n.id}")
-  icon_button out stop_x (y1 - 15.0 * z) z Icon::Stop (red ()) (&"stop:{n.id}")
-  stop_confirm out (fork_x - 6.0 * z) (y1 - 15.0 * z) z (&n.id) (chat.stopping == Some (n.id.clone ()))
+  title = session_title n content
   -- Row 2: model and effort, branch, repository; tokens and cost.
   y2 = s.1 + 63.0 * z
   used = ((content.iter ().rev ()).find (\m -> kind_name (&m.kind) == "Usage")).and_then (\u -> node_prop u "model")
   model = (node_prop n "model").or used
   tags = [((model_chip model (node_prop n "effort")), Icon::AgentIcon, false), (node_prop n "branch", Icon::Branch, true), (node_prop n "repo", Icon::Repo, false), (mode_chip (node_prop n "permission_mode"), Icon::Perm, false)].to_vec ()
-  _next = tags.iter ().fold x (\acc t -> tag_marks out acc y2 z t)
-  meter_marks out n content right y2 z
+  mut row2 = Vec::new ()
+  next = tags.iter ().fold x (\acc t -> tag_marks (&mut row2) acc y2 z t)
+  mw = meter_marks (&mut row2) n content right y2 z
+  out.extend row2
+  -- The directory's chip is after the tags; where they leave it no room
+  -- (a narrow card, the Columns view's pane) it is its icon beside Fork,
+  -- unless Stop is armed there or the title has no room to give.
+  room2 = right - mw - 12.0 * z - next
+  title_w = fork_x - px - 16.0 * z
+  above = room2 < 32.0 * z && chat.stopping != Some (n.id.clone ()) && title_w >= 160.0 * z
+  -- 10 px short of Fork: a long title's glyphs are drawn a little wider than they are measured.
+  text_at out (px + 8.0 * z) y1 (14.5 * z) (fg ()) (&title) 600 (title_w - 10.0 * z - crate::layout::either above (38.0 * z) 0.0)
+  -- The past (History rewound) offers no actions: no Fork, no Stop, and
+  -- below no composer (the thread has its room).
+  | !chat.past =
+    icon_button out fork_x (y1 - 15.0 * z) z Icon::Fork (mute ()) (&"fork:{n.id}")
+    icon_button out stop_x (y1 - 15.0 * z) z Icon::Stop (red ()) (&"stop:{n.id}")
+    stop_confirm out (fork_x - 6.0 * z) (y1 - 15.0 * z) z (&n.id) (chat.stopping == Some (n.id.clone ()))
+  dir_chip out n chat (crate::layout::either above (fork_x - 38.0 * z) next) (crate::layout::either above y1 y2) z (crate::layout::either above (32.0 * z) room2)
   out.push (Line o.0 (s.1 + 87.0 * z) (o.0 + o.2) (s.1 + 87.0 * z) 1.0 (line ()))
   -- Thread: laid out from 0, then placed from the top while it fits, else
   -- with its latest line at the bottom; cut to its room.
-  top0 = s.1 + 100.0 * z
-  bottom = o.1 + o.3 - 97.0 * z
+  -- The directory field, while it is open, is between the header and the
+  -- thread; over a short card it is cut at the composer's line.
+  mut field = Vec::new ()
+  fh = dir_field (&mut field) g n chat x (s.1 + 87.0 * z) w z
+  top0 = s.1 + 100.0 * z + fh
+  out.extend ((field.iter ()).filter_map (\m -> moved m 0.0 (s.1 + 87.0 * z) (o.1 + o.3 - 97.0 * z)))
+  bottom = o.1 + o.3 - (crate::layout::either chat.past 12.0 97.0) * z
   results = results_in g content
   mut items = Vec::new ()
   dir = (node_prop n "dir").unwrap_or_default ()
@@ -861,7 +1203,8 @@ open_marks out g n content s c st now deep chat =
   out.extend placed
   arrow_when out (h > room && up < h - room - 1.0) (o.0 + o.2 / 2.0 - 40.0 * z) (top - 30.0 * z) z "▲ earlier" (&"up:{n.id}")
   arrow_when out (up > 0.0) (o.0 + o.2 / 2.0 - 40.0 * z) (bottom - 30.0 * z) z "▼ latest" (&"down:{n.id}")
-  composer_marks out n o z st (&(((chat.drafts.get (&n.id)).cloned ()).unwrap_or_default ()))
+  | !chat.past =
+    composer_marks out n o z st (&(((chat.drafts.get (&n.id)).cloned ()).unwrap_or_default ()))
   ()
 
 
@@ -1024,8 +1367,8 @@ pub mode_chip : Option String -> Option String
 mode_chip mode = mode.filter (\m -> !m.is_empty () && m != "default")
 
 -- The header's tokens and cost: "41k · $0.38" in mono, from the latest
--- usage (or the session's own `context` and `cost`).
-meter_marks : &mut Vec Mark -> &Node -> &[Node] -> f64 -> f64 -> f64 -> ()
+-- usage (or the session's own `context` and `cost`). Returns how wide it is.
+meter_marks : &mut Vec Mark -> &Node -> &[Node] -> f64 -> f64 -> f64 -> f64
 meter_marks out n content right y z =
   m = meter content
   cost = (node_prop n "cost").unwrap_or_default ()
@@ -1033,19 +1376,177 @@ meter_marks out n content right y z =
   text =
     | m.0 > 0 = Some (meter_text m)
     | _       = own
-  | text is Some t =
-    text_end out right y (11.5 * z) (faint ()) (&t) mono
+  shown = text.unwrap_or_default ()
+  | !shown.is_empty () =
+    text_end out right y (11.5 * z) (faint ()) (&shown) mono
+  tw (&shown) (11.5 * z) mono
+
+-- A session's name: its title; else its label, when that names something
+-- (a session with no directory known is labelled by its number alone,
+-- "· 1"); else the start of its first prompt; else "untitled", with that
+-- number.
+pub session_title : &Node -> &[Node] -> String
+session_title n content =
+  title = (node_prop n "title").filter (\t -> !t.trim ().is_empty ())
+  label = n.label.trim ()
+  named = !label.is_empty () && !label.starts_with "·"
+  first = content.iter ().find_map (\m -> first_words m)
+  | title is Some t   = t
+  | named             = label.to_string ()
+  | first is Some p   = p
+  | label.is_empty () = "untitled".to_string ()
+  | _                 = "untitled {label}"
+
+-- The first line of a prompt: a person's message's, or a turn's own; a
+-- long one by its first 64 characters.
+first_words : &Node -> Option String
+first_words m =
+  user = kind_name (&m.kind) == "Message" && node_prop m "role" == Some ("user".to_string ())
+  text =
+    | user = node_prop m "text"
+    | _    = (node_prop m "prompt").filter (\_p -> kind_name (&m.kind) == "Turn")
+  text.and_then (\t -> (t.lines ().find (\l -> !l.trim ().is_empty ())).map (\l -> brief_line (l.trim ())))
+
+brief_line : &str -> String
+brief_line l =
+  | l.chars ().count () <= 64 = l.to_string ()
+  | _ = "{(l.chars ().take 63).collect () : String}…"
+
+-- A tool call that names nothing yet (its input is not read: the call
+-- waits on the person) is given what its session's pending request says it
+-- wants, so its row is not a bare "Read".
+with_asked : Vec Node -> &BTreeMap String Node -> Vec Node
+with_asked items results =
+  asked = ((items.iter ().rev ()).find (\m -> m.kind == Kind::PermissionRequest)).map (\p -> ((node_prop p "tool").unwrap_or_default (), ((node_prop p "command").or (node_prop p "what")).unwrap_or (p.label.clone ())))
+  (items.into_iter ().map (\m -> asked_row m (&asked) results)).collect ()
+
+asked_row : Node -> &Option (String, String) -> &BTreeMap String Node -> Node
+asked_row m asked results =
+  named = ["target", "what", "input", "input_ref"].iter ().any (\k -> (node_prop (&m) k).is_some_and (\v -> !v.trim ().is_empty ()))
+  bare = kind_name (&m.kind) == "ToolCall" && !named && !results.contains_key (&m.id)
+  tool = (node_prop (&m) "tool").unwrap_or (m.label.clone ())
+  | bare && asked is Some (t, what) && *t == tool = crate::commands::with_prop (&m) "what" what
+  | _ = m
+
+-- Whether a session runs in a microVM (a slot): its paths are the guest's.
+pub in_vm : &Graph -> &str -> bool
+in_vm g id = g.edges.values ().any (\e -> e.from == id && e.pred == "runs_in" && (g.nodes.get (e.to.as_str ())).is_some_and (\s -> s.kind == Kind::Slot))
+
+-- A session's directory as its chip says it: from `~` under the person's
+-- home; "directory" when none is known.
+pub dir_shown : &Node -> &Chat -> String
+dir_shown n chat =
+  dir = dir_text n chat
+  | dir.is_empty () = "directory".to_string ()
+  | _               = dir
+
+-- A session's directory as its field starts with it: from `~` under the
+-- person's home; empty when none is known.
+pub dir_text : &Node -> &Chat -> String
+dir_text n chat = crate::chat::tilde (((node_prop n "dir").unwrap_or_default ()).trim ()) (&chat.dirs.home)
+
+-- The session's directory as a tag after the others, in mono, cut in its
+-- middle to the room the header's row has left; "+N" for the directories
+-- added since (`/add-dir`). A click opens the directory field (`cwd:ID`);
+-- not in the past. With no room for it, it is left out.
+dir_chip : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> ()
+dir_chip out n chat x y z room =
+  size = 11.5 * z
+  extra = ((chat.dirs.added.get (&n.id)).map (\d -> d.len ())).unwrap_or 0
+  more =
+    | extra > 0 = " +{extra}"
+    | _         = String::new ()
+  pad = 8.0 * z + 14.0 * z + 5.0 * z + 8.0 * z + 2.0
+  whole = room >= pad + 48.0 * z
+  text = "{middle_fitted (&dir_shown n chat) (room - pad - tw (&more) size mono) size mono}{more}"
+  -- Where the tags leave too little for a path, the chip is its icon.
+  w = crate::layout::either whole (pad + tw (&text) size mono) (32.0 * z)
+  | room >= 32.0 * z =
+    out.push (Rect x (y - 12.0 * z) w (24.0 * z) (6.0 * z) (raised ()) (line ()) 1.0 false)
+    icon_at out Icon::Folder (x + 9.0 * z) (y - 7.0 * z) (14.0 * z) (mute ())
+    text_at out (x + 28.0 * z) y size (mute ()) (&text) mono (crate::layout::either whole (room + size) 0.0)
+    | !chat.past =
+      out.push (Hot x (y - 12.0 * z) w (24.0 * z) "cwd:{n.id}")
   ()
 
+-- The directory field under an open card's header, while it is open
+-- (`Chat.dirs.cwd`): the path's box (the shell lays its text box on it:
+-- `cwdfield:ID`), what Enter does and where the path is, the directories
+-- added so far, and "Start a new session here" (`newhere:ID`). Returns its
+-- height: the thread starts under it.
+dir_field : &mut Vec Mark -> &Graph -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
+dir_field out g n chat x y w z =
+  open = ((chat.dirs.cwd.as_ref ()).filter (\c -> c.0 == n.id)).map (\c -> c.1.clone ())
+  | open is Some text = dir_panel out g n chat (&text) x y w z
+  | _                 = 0.0
+
+dir_panel : &mut Vec Mark -> &Graph -> &Node -> &Chat -> &str -> f64 -> f64 -> f64 -> f64 -> f64
+dir_panel out g n chat text x y w z =
+  added = ((chat.dirs.added.get (&n.id)).cloned ()).unwrap_or_default ()
+  lines = dir_lines (in_vm g (&n.id)) (&added)
+  fh = 30.0 * z
+  lh = 16.0 * z
+  top = y + 9.0 * z
+  inner = w - 20.0 * z
+  bh = 10.0 * z + fh + 6.0 * z + (lines.len () as f64) * lh + 6.0 * z + 28.0 * z + 10.0 * z
+  out.push (Rect x top w bh (9.0 * z) (raised ()) (line ()) 1.0 false)
+  fy = top + 10.0 * z
+  out.push (Rect (x + 10.0 * z) fy inner fh (7.0 * z) (bg ()) (line2 ()) 1.0 false)
+  -- What the field opened with is painted (its end, when it is long); the
+  -- text box is after it, for what is typed on: at least a third of the box.
+  kept = tail_fitted (&chat.dirs.kept) (inner * 0.66 - 20.0 * z) (12.0 * z) mono
+  kw = tw (&kept) (12.0 * z) mono
+  | text.is_empty () =
+    text_at out (x + 20.0 * z) (fy + fh / 2.0) (12.0 * z) (faint ()) "A directory · Enter adds it · Esc closes" mono (inner - 20.0 * z)
+  | _ =
+    text_at out (x + 20.0 * z) (fy + fh / 2.0) (12.0 * z) (fg ()) (&kept) mono (inner - 20.0 * z)
+  out.push (Hot (x + 10.0 * z + kw) fy (inner - kw) fh "cwdfield:{n.id}")
+  ly = fy + fh + 6.0 * z
+  (lines.iter ().enumerate ()).for_each (\p -> text_at out (x + 10.0 * z) (ly + lh * ((p.0 as f64) + 0.5)) (11.0 * z) (faint ()) p.1 400 inner)
+  by = ly + (lines.len () as f64) * lh + 6.0 * z
+  label = "Start a new session here"
+  bw = tw label (12.0 * z) 400 + 24.0 * z
+  out.push (Rect (x + 10.0 * z) by bw (28.0 * z) (7.0 * z) (panel ()) (line2 ()) 1.0 false)
+  out.push (Text (x + 22.0 * z) (by + 14.0 * z) (12.0 * z) (fg ()) label.to_string () 400 Align::Start)
+  out.push (Hot (x + 10.0 * z) by bw (28.0 * z) "newhere:{n.id}")
+  bh + 9.0 * z
+
+-- What the directory field says under its box: what Enter does to a
+-- running session, whose paths a VM session's are, and what was added.
+pub dir_lines : bool -> &[String] -> Vec String
+dir_lines guest added =
+  first = "Claude Code keeps the directory it started in: Enter sends it /add-dir PATH.".to_string ()
+  vm = (["It runs in a VM: a path here is the guest's (/work/…), not this machine's.".to_string ()].into_iter ()).filter (\_l -> guest)
+  more = (added.iter ().take 4).map (\d -> "added  {d}")
+  ((([first].into_iter ()).chain vm).chain more).collect ()
+
+-- A session's chat as a pane of its own (the Columns view's): the open
+-- card's marks, filling the box `r` (x, y, w, h) at 100 %, whatever the
+-- camera is. The same painter as the graph's open card, so both look and
+-- act alike.
+pub pane_card : &Graph -> &Layout -> &Node -> (f64, f64, f64, f64) -> i64 -> &Chat -> Vec Mark
+pane_card g l n r now chat =
+  c = Camera {
+    x = 0.0,
+    y = 0.0,
+    zoom = 1.0,
+    width = r.2,
+    height = r.3,
+  }
+  s = (r.0 + 12.0, r.1 + 12.0, r.2 - 26.0, r.3 - 26.0)
+  mut out = Vec::new ()
+  open_marks (&mut out) g n (&(thread_content g l (&n.id))) s (&c) (session_state n) now false chat
+  out
+
 -- Each tool call's result (`result_of`), found once per open card.
-results_in : &Graph -> &[Node] -> BTreeMap String Node
+pub results_in : &Graph -> &[Node] -> BTreeMap String Node
 results_in g content =
   calls = ((content.iter ()).filter (\m -> kind_name (&m.kind) == "ToolCall")).map (\m -> m.id.clone ())
   ids = calls.collect () : BTreeSet String
   (((g.edges.values ()).filter (\e -> e.pred == "result_of" && ids.contains (&e.to))).filter_map (\e -> ((g.nodes.get (e.from.as_str ())).cloned ()).map (\r -> (e.to.clone (), r)))).collect ()
 
 -- What a tool call does to what it touches (an open card's violet edges).
-touch : &str -> bool
+pub touch : &str -> bool
 touch p = ["read", "edited", "wrote", "ran", "fetched", "touched"].contains (&p)
 
 -- A thread mark moved down by `dy`, kept while it is inside [top, bottom]
@@ -1083,9 +1584,7 @@ thread out content results chat card dir x w z deep =
   texts = ((((content.iter ()).filter (\m -> kind_name (&m.kind) == "Message")).filter_map (\m -> crate::chat::text_of m "text" chat)).map (\t -> t.trim ().to_string ())).collect () : BTreeSet String
   turns = (((content.iter ()).filter (\m -> kind_name (&m.kind) == "Message" && node_prop m "role" == Some ("user".to_string ()))).filter_map (\m -> (node_prop m "turn").map (\t -> turn_key (&t)))).collect () : BTreeSet String
   said = ((texts.into_iter ()).chain turns).collect () : BTreeSet String
-  mut sorted = content.to_vec ()
-  sorted.sort_by_key (\m -> ((node_prop m "inherited").is_none (), rank_of m, at_of m results, m.id.clone ()))
-  items = with_cuts (&sorted) chat
+  items = with_asked (ordered content results chat) results
   -- A fork's inherited turns first, under "Inherited from …", then a rule
   -- where it forked, then its own.
   from = (items.first ()).and_then (\m -> node_prop m "inherited")
@@ -1095,6 +1594,16 @@ thread out content results chat card dir x w z deep =
   end = ((items.iter ()).filter (\m -> (node_prop m "inherited").is_none ())).fold y2 (\y m -> item out m results chat dir x y w z deep messages (&said))
   | chat.partials.get (card) is Some p = streaming out p x end w z
   | _                                  = end
+
+-- A thread's items in the order they are read (the canvas's thread, and the
+-- Columns view's): a fork's inherited ones first, then by when they
+-- happened, a request after what led to it, a queued prompt last; an
+-- interrupted turn's cut after its own items (`with_cuts`).
+pub ordered : &[Node] -> &BTreeMap String Node -> &Chat -> Vec Node
+ordered content results chat =
+  mut sorted = content.to_vec ()
+  sorted.sort_by_key (\m -> ((node_prop m "inherited").is_none (), rank_of m, at_of m results, m.id.clone ()))
+  with_cuts (&sorted) chat
 
 -- An interrupted turn's mark and what it was writing when Esc came (the
 -- partial the stream had, kept as the turn's reply), as an item of its own
@@ -1165,7 +1674,7 @@ item out m results chat dir x y w z deep messages said =
   | kind == "Message"             = message out m chat x y w z
   | kind == "Thinking"            = thought out m chat x y w z
   | kind == "ToolCall"            = tool_row out m results chat dir x y w z deep
-  | kind == "PermissionRequest"   = permission out m chat x y w z
+  | kind == "PermissionRequest"   = permission out m chat dir x y w z
   | kind == "Pending"             = queued out m chat x y w z
   | kind == "Subagent"            = subagent out m chat x y w z
   | kind == "Interrupted"         = interrupted out m said x y w z
@@ -1229,7 +1738,7 @@ code : &mut Vec Mark -> &str -> &str -> f64 -> f64 -> f64 -> f64 -> f64
 code out lang body x y w z =
   size = 11.5 * z
   lh = size * 1.5
-  lines = (((body.lines ()).take 40).map (\l -> l.to_string ())).collect () : Vec String
+  lines = ((settled body).into_iter ().take 40).collect () : Vec String
   h = ((lines.len ().max 1) as f64) * lh + 30.0 * z
   name =
     | lang.is_empty () = "code"
@@ -1531,7 +2040,10 @@ tool_row out m results chat dir x y w z deep =
   text_at out (x + 33.0 * z) cy size (fg ()) (&tool) 600 (name_w + 2.0)
   ax = x + 33.0 * z + name_w + 9.0 * z
   note_w = tw (&note) (11.5 * z) mono
-  text_at out ax cy size (fg ()) (&target) mono (x + w - ax - note_w - 20.0 * z)
+  -- A call that names nothing (its input not read yet) is its tool alone:
+  -- no room is kept for an argument.
+  arg_w = crate::layout::either (target.trim ().is_empty ()) 0.0 (x + w - ax - note_w - 20.0 * z)
+  text_at out ax cy size (fg ()) (&settled_line (&target)) mono arg_w
   | !note.is_empty () =
     diff_mono out (&note) (x + w - 10.0 * z) cy (11.5 * z)
   output = (((node_prop m "output").filter (\o -> !o.is_empty ())).or (crate::chat::text_of m "output" chat)).or (result.and_then (\r -> crate::chat::text_of r "text" chat))
@@ -1549,13 +2061,13 @@ diff_mono out note x y size =
   ()
 
 -- A path under the session's directory, relative to it.
-within_dir : &str -> &str -> String
+pub within_dir : &str -> &str -> String
 within_dir path dir =
   rel = ((path.strip_prefix dir).filter (\r -> !dir.is_empty () && r.starts_with '/')).map (\r -> r.trim_start_matches '/')
   (rel.unwrap_or path).to_string ()
 
 -- A tool call's note: its own, else a failure or an exit status.
-tool_note : &Node -> Option (&Node) -> String
+pub tool_note : &Node -> Option (&Node) -> String
 tool_note m result =
   status = ((node_prop m "status").or (result.and_then (\r -> node_prop r "status"))).unwrap_or_default ()
   exit = (node_prop m "exit").unwrap_or_default ()
@@ -1565,10 +2077,13 @@ tool_note m result =
   | !exit.is_empty () && exit != "0"     = "exit {exit}"
   | _                                    = String::new ()
 
+-- A tool call's output: its first twelve lines as a terminal leaves them
+-- (`settled`: a progress line is its last redraw, not all of them on top
+-- of each other), each cut to the box.
 output_marks : &mut Vec Mark -> &str -> f64 -> f64 -> f64 -> f64 -> f64
 output_marks out text x y w z =
   osize = 11.5 * z
-  lines = (((text.lines ()).take 12).map (\l -> l.to_string ())).collect () : Vec String
+  lines = ((settled text).into_iter ().take 12).collect () : Vec String
   oh = (lines.len () as f64) * osize * 1.55 + 14.0 * z
   out.push (Rect x (y + 4.0 * z) w oh (7.0 * z) (bg ()) (line ()) 1.0 false)
   (lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 10.0 * z) (y + 11.0 * z + osize * 0.7 + (p.0 as f64) * osize * 1.55) osize (diff_colour (p.1)) (fitted_mono (p.1) (w - 20.0 * z) osize) mono Align::Start))
@@ -1581,12 +2096,17 @@ diff_colour l =
   | _                 = mute ()
 
 -- A pending permission request in the thread: what wants to run, the
--- command, and its three answers (§3.5.3).
-permission : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
-permission out m chat x y w z =
+-- command, and its three answers (§3.5.3). Nothing of it leaves its block:
+-- a path under the session's directory is said from there, a long word (a
+-- path) is broken at the block's width, Always names a long rule by its
+-- start and its end, and the answers that do not fit one row go on the next.
+permission : &mut Vec Mark -> &Node -> &Chat -> &str -> f64 -> f64 -> f64 -> f64 -> f64
+permission out m chat dir x y w z =
   tool = (node_prop m "tool").unwrap_or ("A tool".to_string ())
-  what = ((node_prop m "command").or (node_prop m "what")).unwrap_or (m.label.clone ())
-  cmd_lines = ((wrapped_mono (&what) (w - 24.0 * z) (12.0 * z)).into_iter ().take 4).collect () : Vec String
+  whole = ((node_prop m "command").or (node_prop m "what")).unwrap_or (m.label.clone ())
+  what = within_dir (&whole) dir
+  room = w - 24.0 * z
+  cmd_lines = capped (wrapped_mono (&what) room (12.0 * z)) 4
   -- The question row is 17 high, a command line 16 (JetBrains Mono 12's
   -- normal line height), 8 apart (the target's `.perm` flex gap).
   ch = (cmd_lines.len ().max 1) as f64 * 16.0 * z
@@ -1595,22 +2115,67 @@ permission out m chat x y w z =
   rh =
     | reason.is_some () = 8.0 * z + 30.0 * z
     | _                 = 0.0
-  h = 10.0 * z + 17.0 * z + 8.0 * z + ch + 8.0 * z + 28.0 * z + rh + 11.0 * z
+  -- vpilot 0.8.1 says the rule the prompt's always option offers; else our guess.
+  rule = ((node_prop m "always_rule").filter (\r -> !r.trim ().is_empty ())).unwrap_or (always_rule (&whole))
+  hot_answers = [("Allow once".to_string (), true, "allow:{m.id}"), (always_label (&within_dir (&rule) dir) room z, false, "always:{m.id}"), ("Deny with a reason".to_string (), false, "deny:{m.id}")].to_vec ()
+  rows = flowed (&hot_answers) room z
+  ah = (rows.len () as f64) * 28.0 * z + ((rows.len ().saturating_sub 1) as f64) * 6.0 * z
+  -- In the past (History rewound) the request shows what was asked, without
+  -- its answers: there is nothing to answer there.
+  answers = crate::layout::either chat.past 0.0 (8.0 * z + ah)
+  h = 10.0 * z + 17.0 * z + 8.0 * z + ch + answers + rh + 11.0 * z
   out.push (Rect x y w h (10.0 * z) (amberbg ()) (amberline ()) 1.0 false)
   qy = y + 10.0 * z + 9.0 * z
   icon_at out Icon::Perm (x + 12.0 * z) (qy - 7.0 * z) (14.0 * z) (amber ())
-  out.push (Text (x + 33.0 * z) qy (13.0 * z) (amber ()) "{tool} wants to run" 600 Align::Start)
+  out.push (Text (x + 33.0 * z) qy (13.0 * z) (amber ()) (fitted_at (&"{tool} wants to run") (w - 45.0 * z) (13.0 * z) 600) 600 Align::Start)
   cy = qy + 8.0 * z + 8.0 * z
   (cmd_lines.iter ().enumerate ()).for_each (\p -> out.push (Text (x + 12.0 * z) (cy + (8.5 + 16.0 * (p.0 as f64)) * z) (12.0 * z) (fg ()) p.1.clone () mono Align::Start))
   by = cy + ch + 8.0 * z
-  -- vpilot 0.8.1 says the rule the prompt's always option offers; else our guess.
-  rule = ((node_prop m "always_rule").filter (\r -> !r.trim ().is_empty ())).unwrap_or (always_rule (&what))
-  x1 = hot_button out (x + 12.0 * z) by z "Allow once" true (&"allow:{m.id}")
-  x2 = hot_button out x1 by z (&"Always for {rule}") false (&"always:{m.id}")
-  _x3 = hot_button out x2 by z "Deny with a reason" false (&"deny:{m.id}")
-  | reason is Some text =
-    reason_field out (&m.id) (&text) (x + 12.0 * z) (by + 28.0 * z + 8.0 * z) (w - 24.0 * z) z
+  | !chat.past =
+    (rows.iter ().enumerate ()).for_each (\r -> answer_row out r.1 (x + 12.0 * z) (by + (r.0 as f64) * 34.0 * z) z)
+    -- The reason field is under the answers, so it is theirs: a guard row of
+    -- its own beside `!chat.past` would be that row's `else`, never drawn.
+    | reason is Some text =
+      reason_field out (&m.id) (&text) (x + 12.0 * z) (by + ah + 8.0 * z) room z
   y + h + step z
+
+-- An answer of a request: its words, whether it is the filled one, its hotspot.
+type Answer = (String, bool, String)
+
+-- "Always for RULE", the rule cut in its middle so the button is no wider
+-- than `room`.
+always_label : &str -> f64 -> f64 -> String
+always_label rule room z =
+  lead = "Always for "
+  -- 10 px to spare: a long rule's glyphs are drawn a little wider than they are measured.
+  spare = room - (button_width lead z false) - 10.0 * z
+  "{lead}{middle_fitted rule spare (12.0 * z) 400}"
+
+-- Answers flowed onto rows of `room` px: one that does not fit after those
+-- before it starts the next row.
+flowed : &[Answer] -> f64 -> f64 -> Vec (Vec Answer)
+flowed all room z = all.iter ().fold (Vec::new ()) (\acc b -> flowed_in acc b room z)
+
+flowed_in : Vec (Vec Answer) -> &Answer -> f64 -> f64 -> Vec (Vec Answer)
+flowed_in acc b room z =
+  mut out = acc
+  fits = out.last ().is_some_and (\row -> row_width row z + 6.0 * z + button_width (&b.0) z b.1 <= room)
+  | fits =
+    last = out.len () - 1
+    out[last].push (b.clone ())
+  | _ =
+    out.push ([b.clone ()].to_vec ())
+  out
+
+-- How wide a row of answers is: its buttons, 6 apart.
+row_width : &Vec Answer -> f64 -> f64
+row_width row z = (row.iter ().map (\b -> button_width (&b.0) z b.1)).fold 0.0 (\a bw -> a + bw) + 6.0 * z * ((row.len ().saturating_sub 1) as f64)
+
+-- One row of answers from x, each with its hotspot.
+answer_row : &mut Vec Mark -> &Vec Answer -> f64 -> f64 -> f64 -> ()
+answer_row out row x y z =
+  _end = row.iter ().fold x (\bx b -> hot_button out bx y z (&b.0) b.1 (&b.2))
+  ()
 
 -- The reason field: what was typed (the DOM input over it covers it once
 -- there is text), else what Enter and Esc do.
@@ -1658,11 +2223,73 @@ test "Always names the program and its subcommand, not its arguments"
   assert_eq! \-> always_rule "flake.nix" \-> "flake.nix"
   assert_eq! \-> always_rule "" \-> ""
 
--- Mono text broken into lines at spaces (0.6 em a glyph).
+-- Mono text broken into lines at spaces (0.6 em a glyph); a word longer
+-- than a line (a long path) is broken where the line ends.
 wrapped_mono : &str -> f64 -> f64 -> Vec String
 wrapped_mono text width size =
   room = ((width / (size * 0.6)).floor () as usize).max 8
-  text.split_whitespace ().fold (Vec::new ()) (\acc word -> with_mono acc word room)
+  ((text.split_whitespace ()).flat_map (\word -> pieces word room)).fold (Vec::new ()) (\acc word -> with_mono acc (&word) room)
+
+-- A word in pieces of at most `room` glyphs.
+pieces : &str -> usize -> Vec String
+pieces word room =
+  cs = word.chars ().collect () : Vec char
+  ((cs.chunks room).map (\c -> String::from_iter (c.iter ()))).collect ()
+
+-- The first `n` lines; when there are more, the last one kept ends in an
+-- ellipsis.
+capped : Vec String -> usize -> Vec String
+capped lines n =
+  cut = lines.len () > n
+  mut out = (lines.into_iter ().take n).collect () : Vec String
+  | cut && n > 0 =
+    out[n - 1] := ellipsed (&out[n - 1])
+  out
+
+ellipsed : &str -> String
+ellipsed s =
+  kept = (s.chars ().take ((s.chars ().count ()).saturating_sub 1)).collect () : String
+  "{kept}…"
+
+-- Text cut in its middle to a width: its start and its end are kept (a
+-- path's root and its file), an ellipsis between.
+pub middle_fitted : &str -> f64 -> f64 -> u16 -> String
+middle_fitted text width size weight =
+  cs = text.chars ().collect () : Vec char
+  | tw text size weight <= width = text.to_string ()
+  | _ = ((((1..cs.len ()).rev ()).map (\keep -> middled (&cs) keep)).find (\s -> tw s size weight <= width)).unwrap_or ("…".to_string ())
+
+-- `keep` glyphs of a text: half from its start, the rest from its end.
+middled : &[char] -> usize -> String
+middled cs keep =
+  head = keep / 2
+  a = String::from_iter (cs.iter ().take head)
+  b = String::from_iter (cs.iter ().skip (cs.len () - (keep - head)))
+  "{a}…{b}"
+
+-- The end of a text that fits `room` px, after an ellipsis when it is cut
+-- (a path's end says more than its start).
+pub tail_fitted : &str -> f64 -> f64 -> u16 -> String
+tail_fitted text room size weight =
+  cs = text.chars ().collect () : Vec char
+  keep = ((0..cs.len ()).rev ()).find (\k -> tw (&tail_of (&cs) (*k)) size weight <= room)
+  | tw text size weight <= room = text.to_string ()
+  | _ = tail_of (&cs) (keep.unwrap_or 0)
+
+tail_of : &[char] -> usize -> String
+tail_of cs keep = "…{String::from_iter (cs.iter ().skip (cs.len () - keep))}"
+
+-- A terminal's line as it ends: what follows its last carriage return (a
+-- progress line is redrawn in place, "10%\r20%\r…"), without control
+-- characters. Drawn as it came, each redraw would be painted over the last.
+pub settled_line : &str -> String
+settled_line l =
+  last = ((l.split '\r').rfind (\s -> !s.trim ().is_empty ())).unwrap_or ""
+  (last.chars ().filter (\c -> !c.is_control ())).collect ()
+
+-- A terminal's text, each line settled.
+pub settled : &str -> Vec String
+settled text = ((text.lines ()).map (\l -> settled_line l)).collect ()
 
 with_mono : Vec String -> &str -> usize -> Vec String
 with_mono acc word room =
@@ -1691,10 +2318,12 @@ arrow_when out on x y z text action =
 -- edges (runs_in, on, part_of …) are not drawn: the nesting says them. They
 -- are drawn under the regions, whose fill dims them (as the target's).
 --
--- An open card's edges leave its right side one under another, 30 apart in
--- the order of what they reach (what its tool calls touched among them, in
--- violet), its subagents' where they were spawned, and what it reached
--- outside its region (a PR it opened) leaves from its branch's chip.
+-- What ends at a thing of the chain (a repository, a branch, a file) is
+-- not drawn here: the chain's arrows say it (`chain_marks`). An open
+-- card's other edges leave its right side one under another, 30 apart in
+-- the order of what they reach, its subagents' where they were spawned,
+-- and what it reached outside its region (a PR it opened) leaves from its
+-- branch's chip.
 --
 -- A branch (a fork, a retry, an edit) leaves the left side of its card,
 -- its label just above that card (the gap between the columns is too narrow
@@ -1703,17 +2332,100 @@ arrow_when out on x y z text action =
 -- side, the branches' ends spread apart, one per branch.
 edge_marks : &mut Vec Mark -> &mut Vec Mark -> &Graph -> &View -> &Layout -> &Camera -> &BTreeSet String -> &BTreeSet String -> i64 -> &BTreeMap (String, String) f64 -> ()
 edge_marks out over g v l c seen opened now rows =
-  -- Culled: an edge is drawn when one of its boxes is on screen.
-  drawn = (((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && !nesting (&e.pred))).filter_map (\e -> ends_of l (&e.from) (&e.to) (&e.pred) e.since)).filter (\d -> seen.contains (&d.0) || seen.contains (&d.1))).collect () : BTreeSet (String, String, String, i64)
+  -- Culled (`on_screen`): an edge is drawn when its boxes are on screen.
+  drawn = (((g.edges.values ().filter (\e -> v.edges.contains (&e.id) && !nesting (&e.pred))).filter_map (\e -> ends_of l (&e.from) (&e.to) (&e.pred) e.since)).filter (\d -> on_screen seen opened d)).collect () : BTreeSet (String, String, String, i64)
   -- A retry or an edit says more than the fork under it: one curve per pair.
   redone = ((drawn.iter ().filter (\d -> d.2 == "retries" || d.2 == "edits")).map (\d -> (d.0.clone (), d.1.clone ()))).collect () : BTreeSet (String, String)
   -- One curve per pair and predicate (two tool calls that edited one file).
   firsts = ((drawn.iter ().filter (\d -> !(d.2 == "forked_from" && redone.contains (&(d.0.clone (), d.1.clone ()))))).fold (BTreeMap::new ()) (\acc d -> first_since acc d)) : BTreeMap (String, String, String) i64
-  kept = ((firsts.iter ()).map (\kv -> (kv.0.0.clone (), kv.0.1.clone (), kv.0.2.clone (), *kv.1))).collect () : Vec (String, String, String, i64)
+  all = ((firsts.iter ()).map (\kv -> (kv.0.0.clone (), kv.0.1.clone (), kv.0.2.clone (), *kv.1))).collect () : Vec (String, String, String, i64)
+  -- What ends at a thing of the chain (a repository, a branch, a file, a
+  -- folder's row) is said by the chain's arrows (`chain_marks`), not here.
+  ends = (l.chain.iter ().map (\k -> k.to.clone ())).collect () : BTreeSet String
+  kept = ((all.iter ().filter (\d -> !ends.contains (&d.1))).cloned ()).collect () : Vec (String, String, String, i64)
   -- What each branch edge points at (the turn, not its card).
   aims = ((g.edges.values ().filter (\e -> branchy (&e.pred) && v.edges.contains (&e.id))).filter_map (\e -> aim_of l e)).collect () : BTreeMap (String, String, String) String
-  (kept.iter ().filter (\d -> !branchy (&d.2))).for_each (\d -> curve_marks out l c d (&kept) opened now rows (&aims))
-  (kept.iter ().filter (\d -> branchy (&d.2))).for_each (\d -> curve_marks over l c d (&kept) opened now rows (&aims))
+  (kept.iter ().filter (\d -> !branchy (&d.2))).for_each (\d -> curve_marks out l c d (&kept) (&all) opened now rows (&aims))
+  (kept.iter ().filter (\d -> branchy (&d.2))).for_each (\d -> curve_marks over l c d (&kept) (&all) opened now rows (&aims))
+  ()
+
+-- Whether an edge is drawn: when both its boxes are on screen. With one on
+-- screen only, a branch's curve still is (it ends at a card one scrolls to),
+-- and so is any edge while a card is open (an open card's edges are its
+-- content, wherever they lead). Else it is not: a closed card's edge to a
+-- thing off screen (the pull request it opened, in another region) was a
+-- long curve to nowhere.
+on_screen : &BTreeSet String -> &BTreeSet String -> &(String, String, String, i64) -> bool
+on_screen seen opened d =
+  from = seen.contains (&d.0)
+  to = seen.contains (&d.1)
+  (from && to) || ((from || to) && (!opened.is_empty () || branchy (&d.2)))
+
+-- The chain's arrows: for each link of `Layout.chain` with an end on
+-- screen, a curve from the right side of what uses to the left side of
+-- what is used, with an arrow head there. A session's card is left at the
+-- height of its first row, so the arrow to what sits level with it is
+-- straight. While a session, or a thing of the chain, is selected, its
+-- arrows are in the accent and drawn last; the others are quiet.
+chain_marks : &mut Vec Mark -> &Layout -> &Camera -> &Option String -> &BTreeSet String -> ()
+chain_marks out l c selected seen =
+  picked = chain_pick l selected
+  on = (l.chain.iter ().filter (\k -> seen.contains (&k.from) || seen.contains (&k.to))).collect () : Vec (&crate::layout::Link)
+  some = on.iter ().any (\k -> lit (&picked) k)
+  rest =
+    | some = alpha (crate::theme::edge ()) 0x70
+    | _    = crate::theme::edge ()
+  (on.iter ().filter (\k -> !lit (&picked) k)).for_each (\k -> link_marks out l c k rest 1.3)
+  (on.iter ().filter (\k -> lit (&picked) k)).for_each (\k -> link_marks out l c k (accent ()) 1.8)
+  ()
+
+-- What the selection is to the chain: the selected box, or the card
+-- whose content (a turn, a tool call) is selected.
+pub chain_pick : &Layout -> &Option String -> Option String
+chain_pick l selected = (selected.as_ref ()).map (\s -> ((l.owner.get (s.as_str ())).cloned ()).unwrap_or (s.clone ()))
+
+-- Whether an arrow is the selection's: one of its session's, or one that
+-- starts or ends at it.
+pub lit : &Option String -> &crate::layout::Link -> bool
+lit picked k = picked.as_ref ().is_some_and (\p -> k.users.contains (p) || k.from == *p || k.to == *p)
+
+-- One arrow. Its way is free: level from the box's right side to the gap
+-- before what it reaches, and there a bend to that thing's middle. Its
+-- way is taken (`Link.lane`: a card stands between): up out of the box's
+-- top, 24 in from its right corner, along the lane over what stands
+-- there, and down in the same gap. So no arrow runs behind a card and
+-- comes out of it as if it were that card's.
+link_marks : &mut Vec Mark -> &Layout -> &Camera -> &crate::layout::Link -> Rgba -> f64 -> ()
+link_marks out l c k col width =
+  | (l.bodies.get (k.from.as_str ()), l.bodies.get (k.to.as_str ())) is (Some a, Some b) =
+    z = c.zoom
+    p = screen_box a c
+    q = screen_box b c
+    x0 = p.0 + p.2
+    y0 = p.1 + (p.3.min (crate::layout::chip_h () * z)) / 2.0
+    x1 = q.0
+    y1 = q.1 + q.3 / 2.0
+    -- Where the gap before the thing starts: the bend is there.
+    gx = (x1 - crate::layout::chain_gap () * z).max x0
+    over = k.lane.map (\y -> (to_screen c 0.0 y).1)
+    gy = over.unwrap_or y0
+    | over is Some ly =
+      sx = x0 - 24.0 * z
+      r = 12.0 * z
+      out.push (Curve sx p.1 sx ly sx ly (sx + r) ly width col false)
+      level out (sx + r) ly gx width col
+    | gx > x0 + 1.0 =
+      level out x0 y0 gx width col
+    bend = ((x1 - gx) / 2.0).max 6.0
+    out.push (Curve gx gy (gx + bend) gy (x1 - bend) y1 (x1 - 4.0) y1 width col false)
+    out.push (Arrow x1 y1 1.0 0.0 col)
+  ()
+
+-- A level stroke from x0 to x1 at y.
+level : &mut Vec Mark -> f64 -> f64 -> f64 -> f64 -> Rgba -> ()
+level out x0 y x1 width col =
+  third = (x1 - x0) / 3.0
+  out.push (Curve x0 y (x0 + third) y (x1 - third) y x1 y width col false)
   ()
 
 -- A branch edge's boxes and predicate, and the turn it points at.
@@ -1743,17 +2455,17 @@ ends_of l from to pred since =
   | a is Some x && b is Some y && x != y = Some (x, y, pred.clone (), since)
   | _ = None
 
+-- A file in a closed folder stands for its folder's row.
 box_id : &Layout -> &String -> Option String
 box_id l id =
   | l.bodies.contains_key (id.as_str ()) = Some id.clone ()
-  | _ = ((l.owner.get (id.as_str ())).filter (\o -> l.bodies.contains_key (o.as_str ()))).cloned ()
+  | _ = (((l.owner.get (id.as_str ())).or (l.tucked.get (id.as_str ()))).filter (\o -> l.bodies.contains_key (o.as_str ()))).cloned ()
 
--- An edge's colour: what an open session's tool calls touched violet, a
--- request's amber, the rest the edge token.
-edge_colour : &str -> bool -> Rgba
-edge_colour p hot =
+-- An edge's colour: a request's amber, the rest the edge token. (What a
+-- session's tool calls touched is in the chain: `chain_marks`.)
+edge_colour : &str -> Rgba
+edge_colour p =
   | p == "waits_for" = amber ()
-  | hot              = violet ()
   | _                = crate::theme::edge ()
 
 -- Where an open card's edges leave it: the first 220 under its top.
@@ -1767,8 +2479,8 @@ edge_step = 30.0
 region_of : &Layout -> &String -> Option String
 region_of l id = ((crate::layout::ancestors l (id.as_str ())).last ()).cloned ()
 
-curve_marks : &mut Vec Mark -> &Layout -> &Camera -> &(String, String, String, i64) -> &[(String, String, String, i64)] -> &BTreeSet String -> i64 -> &BTreeMap (String, String) f64 -> &BTreeMap (String, String, String) String -> ()
-curve_marks out l c d kept opened now rows aims =
+curve_marks : &mut Vec Mark -> &Layout -> &Camera -> &(String, String, String, i64) -> &[(String, String, String, i64)] -> &[(String, String, String, i64)] -> &BTreeSet String -> i64 -> &BTreeMap (String, String) f64 -> &BTreeMap (String, String, String) String -> ()
+curve_marks out l c d kept all opened now rows aims =
   from = &d.0
   to = &d.1
   pred = &d.2
@@ -1778,7 +2490,7 @@ curve_marks out l c d kept opened now rows aims =
     q = screen_box b c
     open = opened.contains (from) && p.3 > 300.0 * z
     away = region_of l to != region_of l from
-    chip = ((kept.iter ().find (\k -> k.0 == *from && k.2 == "on_branch")).and_then (\k -> l.bodies.get (k.1.as_str ()))).map (\cb -> screen_box cb c)
+    chip = ((all.iter ().find (\k -> k.0 == *from && k.2 == "on_branch")).and_then (\k -> l.bodies.get (k.1.as_str ()))).map (\cb -> screen_box cb c)
     -- The edges under this one at the open card's side, ranked by what they reach.
     rank = (kept.iter ().filter (\k -> k.0 == *from && k.2 != "spawned" && !(away_of l k) && (l.bodies.get (k.1.as_str ())).is_some_and (\o -> (o.y, &k.1) < (b.y, to)))).count () as f64
     rightward = q.0 >= p.0 + p.2 - 1.0
@@ -1808,8 +2520,7 @@ curve_marks out l c d kept opened now rows aims =
       | horizontal && x1 >= x0 = (x0 + bend, y0, x1 - bend, y1)
       | horizontal             = (x0 - bend, y0, x1 + bend, y1)
       | _                      = (x0, (y0 + y1) / 2.0, x1, (y0 + y1) / 2.0)
-    hot = open && touch (pred)
-    col = edge_colour (pred) hot
+    col = edge_colour (pred)
     out.push (Curve x0 y0 ctrl.0 ctrl.1 ctrl.2 ctrl.3 x1 y1 1.3 col (*pred == "spawned" || branchy (pred)))
     | branch && at_row.is_some () =
       out.push (Arrow x1 y1 (-1.0) 0.0 col)
@@ -1958,6 +2669,183 @@ test "zooming changes the detail, never which boxes are there"
   assert! \-> near.len () > far.len ()
   assert! \-> !l.bodies.is_empty ()
 
+test "far out a host is its summary: its name, who waits, a square per session, what they do, what is folded"
+  f = fleet_regions 0.25
+  r = (f.3.iter ().find (\r -> r.0 == "host:drakkar")).unwrap ()
+  big = Body {
+    w = 1000.0,
+    h = 400.0,
+    ...r.1.clone ()
+  }
+  mut out = Vec::new ()
+  region_marks (&mut out) (&f.0) (&f.1) (&r.0) (&big) (&f.2) Fleet
+  ts = texts (&out)
+  states = states_in (&f.0) (&f.1) (&r.0)
+  waiting = (states.iter ().filter (\st -> **st == "waiting")).count ()
+  assert! \-> waiting >= 1 && states.len () >= 2
+  assert! \-> ts.contains (&"drakkar".to_string ())
+  assert! \-> ts.contains (&"{waiting} waiting")
+  assert! \-> ts.contains (&summary_line (&states) false)
+  folded = used_line (&f.1) (&r.0)
+  assert! \-> folded.contains "file" && ts.contains (&folded)
+  assert_eq! \-> squares (&out) \-> states.len ()
+  -- Reached: a green dot. Not reached: a faint one, and "offline".
+  assert! \-> out.iter ().any (\m -> matches!(m, Figure(Shape::Disc, _, _, _, col, _, _) if *col == green ()))
+  mut g = f.0.clone ()
+  g.nodes.insert ("host:drakkar".to_string ()) (crate::commands::with_prop (&g.nodes["host:drakkar"]) "state" "offline")
+  mut off = Vec::new ()
+  region_marks (&mut off) (&g) (&f.1) (&r.0) (&big) (&f.2) Fleet
+  assert! \-> (texts (&off)).contains (&"offline".to_string ())
+  assert! \-> off.iter ().any (\m -> matches!(m, Figure(Shape::Disc, _, _, _, col, _, _) if *col == faint ()))
+  -- Too narrow for the badge and the lines: they are left out whole; too low for what is folded: no such line.
+  slim = Body {
+    w = 124.0 / f.2.zoom,
+    h = 70.0 / f.2.zoom,
+    ...r.1.clone ()
+  }
+  mut few = Vec::new ()
+  region_marks (&mut few) (&f.0) (&f.1) (&r.0) (&slim) (&f.2) Fleet
+  assert! \-> !(texts (&few)).contains (&"{waiting} waiting") && !(texts (&few)).contains (&folded)
+  most = states.len ().min 7
+  assert_eq! \-> squares (&few) \-> most
+
+-- The 10 px squares (one per session in a host's summary).
+@cfg test
+squares : &[Mark] -> usize
+squares ms = (ms.iter ().filter (\m -> matches!(m, Rect(_, _, w, h, ..) if *w == 10.0 && *h == 10.0))).count ()
+
+test "a summary's line and its squares: by what the sessions do"
+  assert_eq! \-> summary_line (&[]) false \-> "idle"
+  assert_eq! \-> summary_line (&["idle"]) false \-> "1 session · idle"
+  assert_eq! \-> summary_line (&["running", "waiting", "running"]) false \-> "3 sessions · 2 running"
+  assert_eq! \-> summary_line (&["running"]) true \-> "offline"
+  assert_eq! \-> [plural 1 "branch" "branches", plural 0 "branch" "branches", plural 36 "file" "files"].to_vec () \-> ["1 branch", "0 branches", "36 files"].to_vec ()
+  assert_eq! \-> [square_colour "waiting", square_colour "running", square_colour "idle", square_colour "stopped"].to_vec () \-> [amber (), green (), mute (), line2 ()].to_vec ()
+  assert_eq! \-> used_line (&Layout::default ()) (&"host:none".to_string ()) \-> ""
+
+@cfg test
+crowded_atlas : crate::state::Atlas
+crowded_atlas = crate::state::received (crate::state::atlas (crate::demo::t0 ()) (crate::demo::now ()) 1344.0 818.0) (crate::demo::crowded ())
+
+-- The arrow heads of one colour that point right (the chain's).
+@cfg test
+heads : &[Mark] -> Rgba -> usize
+heads ms col = (ms.iter ().filter (\m -> matches!(m, Arrow(_, _, ux, _, c) if *ux == 1.0 && *c == col))).count ()
+
+test "a summarised host draws nothing of its sessions, its chips and the chain's arrows, and counts what is used; they are back closer in"
+  a = crowded_atlas ()
+  far = crate::state::marks_of (&crate::state::zoomed (a.clone ()) 0.25)
+  assert_eq! \-> detail_at 0.25 \-> Fleet
+  assert! \-> squares (&far) >= 1
+  assert! \-> (texts (&far)).contains (&"3 repositories · 4 branches · 13 files".to_string ())
+  assert! \-> !far.iter ().any (\m -> matches!(m, Arrow(..))) && !(texts (&far)).contains (&"id_vatlas".to_string ())
+  -- Farther still the regions are too small for a summary: a chip is an icon there, and there is still no arrow.
+  tiny = crate::state::marks_of (&crate::state::zoomed (a.clone ()) 0.1)
+  assert_eq! \-> squares (&tiny) \-> 0
+  assert! \-> tiny.iter ().any (\m -> matches!(m, Glyph(Icon::Branch, ..))) && !tiny.iter ().any (\m -> matches!(m, Arrow(..)))
+  -- At the host level: the things by name, and arrows.
+  mid = crate::state::zoomed (a.clone ()) 0.8
+  near = crate::state::marks_of (&mid)
+  assert_eq! \-> detail_at (crate::state::camera_now (&mid)).zoom \-> Hosts
+  assert! \-> heads (&near) (crate::theme::edge ()) >= 1
+  assert! \-> (texts (&near)).contains (&"id_vatlas".to_string ())
+  assert! \-> !(texts (&near)).iter ().any (\t -> t.contains "without a session")
+
+test "the chain's arrows: one per link, its head at the left of what is used; the selection's in the accent, the others quiet"
+  a = crowded_atlas ()
+  l = &a.layout
+  all = (l.bodies.keys ().cloned ()).collect () : BTreeSet String
+  cam = crate::state::camera_now (&a)
+  mut plain = Vec::new ()
+  chain_marks (&mut plain) l (&cam) (&None) (&all)
+  assert_eq! \-> (l.chain.len (), heads (&plain) (crate::theme::edge ())) \-> (21, 21)
+  -- Each a bend; the four that leave a card first run level to the gap, as
+  -- do the thirteen to a file's row (set in under its folder's).
+  assert_eq! \-> (plain.iter ().filter (\m -> matches!(m, Curve(..)))).count () \-> 21 + 4 + 13
+  assert! \-> l.chain.iter ().all (\k -> k.lane.is_none ())
+  -- A head's tip is on the left side of the chip, at its middle; its curve leaves the card's right side.
+  repo = screen_box (&l.bodies["repo:id_vatlas"]) (&cam)
+  card = screen_box (&l.bodies["agent:c1"]) (&cam)
+  assert! \-> plain.iter ().any (\m -> matches!(m, Arrow(x, y, _, _, _) if (*x - repo.0).abs() < 0.01 && (*y - repo.1 - repo.3 / 2.0).abs() < 0.01))
+  assert! \-> plain.iter ().any (\m -> matches!(m, Curve(x, y, ..) if (*x - card.0 - card.2).abs() < 0.01 && *y > card.1 && *y < card.1 + card.3))
+  -- c1 selected: its arrow to id_vatlas, on to its branch, and to its six files.
+  mut one = Vec::new ()
+  chain_marks (&mut one) l (&cam) (&Some ("agent:c1".to_string ())) (&all)
+  assert_eq! \-> (heads (&one) (accent ()), heads (&one) (alpha (crate::theme::edge ()) 0x70), heads (&one) (crate::theme::edge ())) \-> (8, 13, 0)
+  -- The accent's are drawn last, over the others.
+  assert! \-> matches!(one.last (), Some(Arrow(_, _, _, _, c)) if *c == accent ())
+  -- A repository selected: what ends at it and what leaves it.
+  mut of_repo = Vec::new ()
+  chain_marks (&mut of_repo) l (&cam) (&Some ("repo:id_vatlas".to_string ())) (&all)
+  assert_eq! \-> heads (&of_repo) (accent ()) \-> 4
+  -- A session that uses nothing selected: nothing is lit, nothing is dimmed.
+  mut none = Vec::new ()
+  chain_marks (&mut none) l (&cam) (&Some ("agent:c2".to_string ())) (&all)
+  assert_eq! \-> heads (&none) (crate::theme::edge ()) \-> 21
+  -- Culled: with nothing on screen, no arrow; a link whose box is gone draws nothing.
+  mut off = Vec::new ()
+  chain_marks (&mut off) l (&cam) (&None) (&BTreeSet::new ())
+  link_marks (&mut off) l (&cam) (&crate::layout::Link { from = "agent:c1".to_string (), to = "nope".to_string (), users = BTreeSet::new (), lane = None }) (accent ()) 1.0
+  assert! \-> off.is_empty ()
+  assert_eq! \-> used_line (&Layout::default ()) (&"host:none".to_string ()) \-> ""
+
+test "an arrow whose way a card stands in goes over it: out of its card's top, level along its lane, down before what it reaches"
+  a = crate::state::received (crate::state::atlas (crate::demo::t0 ()) (crate::demo::now ()) 1440.0 900.0) (crate::demo::history ())
+  l = &a.layout
+  cam = crate::state::camera_now (&a)
+  k = (l.chain.iter ().find (\k -> k.from == "agent:s2")).expect "s2's arrow to its branch"
+  ly = (to_screen (&cam) 0.0 (k.lane.expect "sessions stand beside s2")).1
+  card = screen_box (&l.bodies["agent:s2"]) (&cam)
+  mut out = Vec::new ()
+  link_marks (&mut out) l (&cam) k (accent ()) 1.0
+  -- Three strokes and a head.
+  assert_eq! \-> out.len () \-> 4
+  assert! \-> ly < card.1
+  assert! \-> matches!(&out[0], Curve(x, y, ..) if *y == card.1 && *x > card.0 && *x < card.0 + card.2)
+  assert! \-> matches!(&out[1], Curve(_, y0, _, _, _, _, x1, y1, ..) if *y0 == ly && *y1 == ly && *x1 > card.0 + card.2)
+  assert! \-> matches!(&out[2], Curve(_, y0, ..) if *y0 == ly) && matches!(&out[3], Arrow(..))
+  -- The branch's arrow to a file has a free way and starts at the gap: a bend and a head.
+  f = (l.chain.iter ().find (\k -> k.to == "file:src/proxy.vlt")).expect "the branch's arrow to the file"
+  mut free = Vec::new ()
+  link_marks (&mut free) l (&cam) f (accent ()) 1.0
+  assert_eq! \-> (f.lane, free.len ()) \-> (None, 2)
+test "an edge to a thing of the chain is the chain's arrow, not a labelled curve"
+  a = crate::state::toggled_open (crate::state::received (crate::state::atlas (crate::demo::t0 ()) (crate::demo::now ()) 1440.0 900.0) (crate::demo::history ())) ("agent:s2".to_string ())
+  ms = crate::state::marks_of (&a)
+  ts = texts (&ms)
+  assert! \-> !ts.contains (&"on branch".to_string ()) && !ts.contains (&"edited".to_string ())
+  -- s2 is selected (it was opened): its three arrows are the accent's.
+  assert_eq! \-> a.layout.chain.len () \-> 3
+  assert! \-> heads (&ms) (accent ()) + heads (&ms) (crate::theme::edge ()) + heads (&ms) (alpha (crate::theme::edge ()) 0x70) >= 1
+
+test "a folder's row: a chevron down while its files show, forward when shut, and how many files"
+  a = crowded_atlas ()
+  row = crate::layout::folder_id "branch:id_vatlas/agent/v01-work" "src/"
+  l = &a.layout
+  cam = crate::view::Camera {
+    zoom = 1.0,
+    ...crate::state::camera_now (&a)
+  }
+  mut open = Vec::new ()
+  folder_marks (&mut open) l (&row) (&l.bodies[row.as_str ()]) (&cam) Glance
+  assert! \-> (texts (&open)).contains (&"6".to_string ())
+  assert_eq! \-> chevrons (&open) \-> (1, 0)
+  closed = crate::state::toggled_folder (a.clone ()) (&row)
+  mut shut = Vec::new ()
+  folder_marks (&mut shut) (&closed.layout) (&row) (&closed.layout.bodies[row.as_str ()]) (&cam) Glance
+  assert_eq! \-> chevrons (&shut) \-> (0, 1)
+  assert! \-> (texts (&shut)).contains (&"6".to_string ()) && shut.iter ().any (\m -> matches!(m, Hot(_, _, _, _, h) if *h == row))
+  -- Far out it draws nothing.
+  mut far = Vec::new ()
+  folder_marks (&mut far) l (&row) (&l.bodies[row.as_str ()]) (&cam) Fleet
+  assert! \-> far.is_empty ()
+  -- Its files' edges end at the row while they are in it.
+  assert_eq! \-> box_id (&closed.layout) (&"file:id_vatlas/src/part1.vlt".to_string ()) \-> Some (row.clone ())
+
+-- How many chevrons point down, and how many forward.
+@cfg test
+chevrons : &[Mark] -> (usize, usize)
+chevrons ms = ((ms.iter ().filter (\m -> matches!(m, Glyph(Icon::Down, ..)))).count (), (ms.iter ().filter (\m -> matches!(m, Glyph(Icon::Forward, ..)))).count ())
 test "close up a card shows its state, title and what it waits for"
   ms = at_zoom 1.0
   ts = texts (&ms)
@@ -2070,18 +2958,18 @@ target_open_with chat =
   }
   marks (&g) (&v) (&l) (&c) None (&opened) (crate::demo::target_now ()) chat
 
-test "an open card's edges: only what its tool calls edited is violet, each label said once, under the regions"
+test "an open card's edges: what ends at the chain is the chain's arrows; the others are labelled curves under the regions"
   ms = target_open ()
-  curves = ((ms.iter ()).filter_map (\m -> curve_colour m)).collect () : Vec Rgba
-  assert_eq! \-> (curves.iter ().filter (\c -> **c == violet ())).count () \-> 2
-  assert_eq! \-> curves.len () \-> 5
   ts = texts (&ms)
-  assert_eq! \-> (ts.iter ().filter (\t -> *t == "edited")).count () \-> 1
-  assert! \-> ts.contains (&"on branch".to_string ()) && ts.contains (&"opened".to_string ()) && ts.contains (&"spawned".to_string ())
-  -- Every curve comes before the first region's box.
-  last_curve = ((ms.iter ().enumerate ()).filter (\p -> (curve_colour p.1).is_some ())).map (\p -> p.0)
-  first_rect = ((ms.iter ().enumerate ()).find (\p -> rect_mark p.1)).map (\p -> p.0)
-  assert! \-> last_curve.fold 0 (\a b -> a.max b) < first_rect.unwrap_or 0
+  assert! \-> !ts.contains (&"edited".to_string ()) && !ts.contains (&"on branch".to_string ())
+  assert! \-> ts.contains (&"opened".to_string ()) && ts.contains (&"spawned".to_string ())
+  -- The labelled curves come before the first region's box: two of them,
+  -- none violet. The chain's (the session to its branch, the branch to two
+  -- files) come after, each with a head.
+  first_rect = (((ms.iter ().enumerate ()).find (\p -> rect_mark p.1)).map (\p -> p.0)).unwrap_or 0
+  under = (((ms.iter ().enumerate ()).filter (\p -> p.0 < first_rect)).filter_map (\p -> curve_colour p.1)).collect () : Vec Rgba
+  assert_eq! \-> (under.len (), (under.iter ().filter (\c -> **c == violet ())).count ()) \-> (2, 0)
+  assert_eq! \-> heads (&ms) (crate::theme::edge ()) \-> 3
 
 -- The target board as `--demo target` opens it: s2 open at 100 %.
 @cfg test
@@ -2092,17 +2980,24 @@ target_board =
   (w, a)
 
 -- Target.dc.html's edge text (canvas px: x where it starts, its baseline
--- less 4.5 for the middle of 10.5 px Inter).
-test "an open card's edge labels sit in their curves' bends as in the target"
+-- less 4.5 for the middle of 10.5 px Inter). Of its four labels the chain
+-- (changes/0704-graph-chain) left one where the target has it: "on branch"
+-- and "edited" are arrows without words now, and "opened" leaves from the
+-- branch's chip, which is in the chain's column and no longer beside the card.
+test "an open card's edge label sits in its curve's bend as in the target"
   ms = crate::state::marks_of (&target_board ().1)
-  want = [("on branch", 584.0, 312.5), ("edited", 586.0, 387.5), ("opened", 886.0, 555.5), ("spawned", 580.0, 672.0)]
+  want = [("spawned", 580.0, 672.0)]
   want.iter ().for_each (\w -> label_near (&ms) w.0 w.1 w.2)
+  ts = texts (&ms)
+  assert! \-> !ts.contains (&"on branch".to_string ()) && !ts.contains (&"edited".to_string ())
 
 @cfg test
 label_near : &[Mark] -> &str -> f64 -> f64 -> ()
 label_near ms text x y =
   at = (ms.iter ().find_map (\m -> label_at m text)).expect text
-  assert! \-> (at.0 - x).abs () <= 6.0 && (at.1 - y).abs () <= 8.0
+  near = (at.0 - x).abs () <= 6.0 && (at.1 - y).abs () <= 8.0
+  -- (Where it is, said when it is not near.)
+  assert_eq! \-> (text, at, near) \-> (text, at, true)
   ()
 
 @cfg test
@@ -2274,6 +3169,207 @@ within t s = t.0 >= s.0 && t.1 >= s.1 && t.0 + t.2 <= s.0 + s.2 && t.1 + t.3 <= 
 crosses : (f64, f64, f64, f64) -> (f64, f64, f64, f64) -> bool
 crosses t s = t.0 < s.0 + s.2 && s.0 < t.0 + t.2 && t.1 < s.1 + s.3 && s.1 < t.1 + t.3
 
+-- A mark's box: a rectangle's and a hotspot's own, a text's around its
+-- middle line (as wide as it is drawn, a size high).
+@cfg test
+mark_box : &Mark -> Option (f64, f64, f64, f64)
+mark_box m =
+  | m is Rect x y w h _ _ _ _ _ = Some (*x, *y, *w, *h)
+  | m is Hot x y w h _ = Some (*x, *y, *w, *h)
+  | _ = line_box m
+
+@cfg test
+line_box : &Mark -> Option (f64, f64, f64, f64)
+line_box m =
+  | m is Text x y size _ t weight a = Some (*x - crate::layout::either (*a == Align::End) (tw (t.as_str ()) (*size) (*weight)) 0.0, *y - *size / 2.0, tw (t.as_str ()) (*size) (*weight), *size)
+  | _ = None
+
+@cfg test
+hot_box : &Mark -> Option (f64, f64, f64, f64)
+hot_box m =
+  | m is Hot x y w h _ = Some (*x, *y, *w, *h)
+  | _ = None
+
+-- Whether no two of these boxes lie on each other.
+@cfg test
+apart : &[(f64, f64, f64, f64)] -> bool
+apart bs = (0..bs.len ()).all (\i -> (0..i).all (\j -> !crosses bs[i] bs[j]))
+
+-- A request to read a file with a long path, under /home/tom/.dotfiles.
+@cfg test
+long_request : Node
+long_request =
+  p = crate::commands::with_prop (&crate::model::node "perm:s9/1" Kind::PermissionRequest 0) "tool" "Read"
+  crate::commands::with_prop (&p) "what" "/home/tom/.dotfiles/.tmp/vatlas-dev/docs/design/a-very-long-directory-name/and-another-one-after-it/target-ui-with-a-long-name.md"
+
+@cfg test
+tool_call : &str -> Node
+tool_call tool = crate::commands::with_prop (&crate::model::node "tool:s9/1" (crate::model::kind_of "ToolCall") 0) "tool" tool
+
+test "a progress line redrawn in place is its last redraw: a tool's output rows never lie on each other"
+  assert_eq! \-> settled_line " 10%\r 55%\r100% done\r" \-> "100% done"
+  assert_eq! \-> settled_line "plain" \-> "plain"
+  assert_eq! \-> settled_line "\r" \-> ""
+  mut out = Vec::new ()
+  end = output_marks (&mut out) "Downloading\r 10%\r 80%\rdone 3 crates\nsecond\r\nthird" 0.0 0.0 300.0 1.0
+  assert_eq! \-> texts (&out) \-> ["done 3 crates".to_string (), "second".to_string (), "third".to_string ()].to_vec ()
+  lines = (out.iter ().filter_map (\m -> line_box m)).collect () : Vec (f64, f64, f64, f64)
+  assert! \-> apart (&lines)
+  frame = (out.iter ().find_map (\m -> mark_box m)).expect "its box"
+  assert! \-> lines.iter ().all (\b -> within (*b) frame)
+  assert! \-> end > frame.3
+  mut fenced = Vec::new ()
+  _end = code (&mut fenced) "" "a\rb\nc" 0.0 0.0 300.0 1.0
+  assert! \-> (texts (&fenced)).contains (&"b".to_string ()) && !(texts (&fenced)).iter ().any (\t -> t.contains '\r')
+
+test "a request with a long path stays inside its block: the path from the session's directory and broken, Always cut in its middle, the answers on rows"
+  mut out = Vec::new ()
+  end = permission (&mut out) (&long_request ()) (&Chat::default ()) "/home/tom/.dotfiles" 20.0 0.0 380.0 1.0
+  block = (out.iter ().find_map (\m -> mark_box m)).expect "its block"
+  assert_eq! \-> (block.0, block.2) \-> (20.0, 380.0)
+  assert! \-> end > block.3
+  boxes = (out.iter ().filter_map (\m -> mark_box m)).collect () : Vec (f64, f64, f64, f64)
+  assert! \-> boxes.iter ().all (\b -> within (*b) block)
+  answers = (out.iter ().filter_map (\m -> hot_box m)).collect () : Vec (f64, f64, f64, f64)
+  assert_eq! \-> answers.len () \-> 3
+  assert! \-> apart (&answers)
+  assert! \-> answers[2].1 > answers[0].1
+  lines = (out.iter ().filter_map (\m -> line_box m)).collect () : Vec (f64, f64, f64, f64)
+  assert! \-> apart (&lines)
+  ts = texts (&out)
+  assert! \-> ts.iter ().any (\t -> t.starts_with ".tmp/vatlas-dev/docs")
+  assert! \-> ts.iter ().any (\t -> t.starts_with "Always for .tmp" && t.contains '…' && t.ends_with ".md")
+  -- With its reason field open, that too is inside, under the last row.
+  mut asked = Vec::new ()
+  chat = crate::chat::opened_reason (Chat::default ()) ("perm:s9/1".to_string ())
+  _end = permission (&mut asked) (&long_request ()) (&chat) "/home/tom/.dotfiles" 20.0 0.0 380.0 1.0
+  held = (asked.iter ().find_map (\m -> mark_box m)).expect "its block"
+  all = (asked.iter ().filter_map (\m -> mark_box m)).collect () : Vec (f64, f64, f64, f64)
+  assert! \-> all.iter ().all (\b -> within (*b) held)
+  assert! \-> apart (&((asked.iter ().filter_map (\m -> hot_box m)).collect () : Vec (f64, f64, f64, f64)))
+
+test "a short request's answers stay on one row, as the target has them"
+  ms = opened_s2 ()
+  ys = (((ms.iter ().filter (\m -> (hot_name m).is_some_and (\a -> a.starts_with "allow:" || a.starts_with "always:" || a.starts_with "deny:"))).filter_map (\m -> hot_box m)).map (\b -> b.1.to_bits ())).collect () : BTreeSet u64
+  assert_eq! \-> ys.len () \-> 1
+
+test "long mono text: a word longer than a line is broken, more lines than the cap end in an ellipsis, a middle cut keeps both ends"
+  lines = wrapped_mono "cat /a/very/long/path/that/does/not/fit/on/one/line.txt now" 144.0 12.0
+  assert! \-> lines.len () >= 3 && lines.iter ().all (\l -> l.chars ().count () <= 20)
+  assert_eq! \-> capped (["one".to_string (), "two".to_string (), "three".to_string ()].to_vec ()) 2 \-> ["one".to_string (), "tw…".to_string ()].to_vec ()
+  assert_eq! \-> capped (["one".to_string ()].to_vec ()) 2 \-> ["one".to_string ()].to_vec ()
+  assert_eq! \-> middle_fitted "short" 200.0 12.0 400 \-> "short"
+  cut = middle_fitted "/home/tom/a/long/path/to/file.md" 120.0 12.0 mono
+  assert! \-> cut.starts_with "/home" && cut.ends_with ".md" && cut.contains '…' && tw (&cut) 12.0 mono <= 120.0
+  assert_eq! \-> middle_fitted "anything" 1.0 12.0 400 \-> "…"
+
+test "a tool call that names nothing is its tool alone; with a pending request for that tool it says what is asked"
+  call = tool_call "Read"
+  mut out = Vec::new ()
+  _end = tool_row (&mut out) (&call) (&BTreeMap::new ()) (&Chat::default ()) "" 0.0 0.0 300.0 1.0 false
+  assert! \-> !(texts (&out)).is_empty () && (texts (&out)).iter ().all (\t -> !t.trim ().is_empty ())
+  rows = with_asked ([call.clone (), long_request ()].to_vec ()) (&BTreeMap::new ())
+  assert_eq! \-> node_prop (&rows[0]) "what" \-> node_prop (&long_request ()) "what"
+  other = with_asked ([tool_call "Bash", long_request ()].to_vec ()) (&BTreeMap::new ())
+  assert_eq! \-> node_prop (&other[0]) "what" \-> None
+  alone = with_asked ([call.clone ()].to_vec ()) (&BTreeMap::new ())
+  assert_eq! \-> node_prop (&alone[0]) "what" \-> None
+  named = with_asked ([crate::commands::with_prop (&call) "target" "a.rs", long_request ()].to_vec ()) (&BTreeMap::new ())
+  assert_eq! \-> node_prop (&named[0]) "what" \-> None
+
+test "a session's name: its title, its label, its first prompt, else untitled with its number"
+  bare = Node { label = "· 1".to_string (), ...crate::model::node "agent:s1" Kind::Agent 0 }
+  assert_eq! \-> session_title (&bare) (&[]) \-> "untitled · 1"
+  assert_eq! \-> session_title (&Node { label = String::new (), ...bare.clone () }) (&[]) \-> "untitled"
+  assert_eq! \-> session_title (&Node { label = "vatlas · 1".to_string (), ...bare.clone () }) (&[]) \-> "vatlas · 1"
+  assert_eq! \-> session_title (&crate::commands::with_prop (&bare) "title" "Fix the gateway") (&[]) \-> "Fix the gateway"
+  said = crate::commands::with_prop (&crate::commands::with_prop (&crate::model::node "msg:1" (crate::model::kind_of "Message") 0) "role" "user") "text" "\nMake the tests pass\nplease"
+  assert_eq! \-> session_title (&bare) (&[said]) \-> "Make the tests pass"
+  turn = crate::commands::with_prop (&crate::model::node "turn:1" (crate::model::kind_of "Turn") 0) "prompt" "Ship it"
+  assert_eq! \-> session_title (&bare) (&[tool_call "Read", turn]) \-> "Ship it"
+  -- A long first prompt names it by its start.
+  wordy = crate::commands::with_prop (&crate::model::node "turn:2" (crate::model::kind_of "Turn") 0) "prompt" (&"word ".repeat 30)
+  name = session_title (&bare) (&[wordy])
+  assert! \-> name.chars ().count () == 64 && name.ends_with "…"
+
+test "an edge with one end off screen is not drawn, but a branch's is, and any while a card is open"
+  seen = (["a".to_string ()].into_iter ()).collect () : BTreeSet String
+  none = BTreeSet::new () : BTreeSet String
+  open = (["a".to_string ()].into_iter ()).collect () : BTreeSet String
+  assert! \-> !on_screen (&seen) (&none) (&(from_a "b" "opened"))
+  assert! \-> on_screen (&seen) (&none) (&(from_a "a" "opened"))
+  assert! \-> on_screen (&seen) (&open) (&(from_a "b" "opened"))
+  assert_eq! \-> on_screen (&seen) (&none) (&(from_a "b" "forked_from")) \-> branchy "forked_from"
+  assert! \-> !on_screen (&none) (&open) (&(from_a "b" "opened"))
+
+@cfg test
+from_a : &str -> &str -> (String, String, String, i64)
+from_a to pred = ("a".to_string (), to.to_string (), pred.to_string (), 0)
+
+-- The design morning's s2 as a pane of its own, with this chat state.
+@cfg test
+pane_s2 : &Chat -> (f64, f64, f64, f64) -> Vec Mark
+pane_s2 chat r =
+  g = apply_all empty (&crate::demo::design ())
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  pane_card (&g) (&l) (&crate::commands::with_prop (&g.nodes["agent:s2"]) "dir" "/work/gateway") r (crate::demo::now ()) chat
+
+test "a chat as a pane fills its box whatever the camera: the same thread, answers and composer, nothing outside"
+  r = (700.0, 46.0, 520.0, 700.0)
+  ms = pane_s2 (&Chat::default ()) r
+  hs = hots (&ms)
+  assert! \-> hs.contains (&"allow:perm:s2/2".to_string ()) && hs.contains (&"compose:agent:s2".to_string ()) && hs.contains (&"stop:agent:s2".to_string ())
+  assert! \-> (texts (&ms)).iter ().any (\t -> t.starts_with "Tests pass")
+  boxes = ((ms.iter ().filter_map (\m -> hot_box m)).chain (ms.iter ().filter_map (\m -> line_box m))).collect () : Vec (f64, f64, f64, f64)
+  assert! \-> boxes.iter ().all (\b -> within (*b) r)
+
+test "an open card's directory: a chip after its tags, said from ~, with +N for what was added; a click's field under the header, inside the card"
+  r = (0.0, 0.0, 900.0, 700.0)
+  home = crate::chat::with_home (Chat::default ()) ("/work".to_string ())
+  closed = pane_s2 (&home) r
+  assert! \-> (hots (&closed)).contains (&"cwd:agent:s2".to_string ())
+  assert! \-> !(hots (&closed)).iter ().any (\h -> h.starts_with "cwdfield:" || h.starts_with "newhere:")
+  assert! \-> (texts (&closed)).iter ().any (\t -> t.starts_with "~")
+  added = crate::chat::with_added (home.clone ()) ("agent:s2".to_string ()) ("/work/docs".to_string ())
+  assert! \-> (texts (&pane_s2 (&added) r)).iter ().any (\t -> t.ends_with " +1")
+  open = crate::chat::toggled_cwd added ("agent:s2".to_string ()) ("/work/docs".to_string ())
+  ms = pane_s2 (&open) r
+  hs = hots (&ms)
+  assert! \-> hs.contains (&"cwdfield:agent:s2".to_string ()) && hs.contains (&"newhere:agent:s2".to_string ())
+  -- What it opened with is painted in the field; its text box (for what is typed on) is after it.
+  kept = (ms.iter ().find_map (\m -> (line_box m).filter (\_b -> matches!(m, Text(_, _, _, _, t, _, _) if t == "/work/docs")))).expect "the path it opened with"
+  field = (ms.iter ().find_map (\m -> (hot_box m).filter (\_b -> matches!(m, Hot(_, _, _, _, a) if a == "cwdfield:agent:s2")))).expect "the text box"
+  assert! \-> field.0 >= kept.0 + kept.2 - 12.0 && field.2 > 200.0
+  -- A long path is painted by its end.
+  assert_eq! \-> tail_fitted "/a/b" 500.0 12.0 mono \-> "/a/b"
+  cut = tail_fitted "/a/very/long/path/that/does/not/fit/in/the/box" 120.0 12.0 mono
+  assert! \-> cut.starts_with "…" && cut.ends_with "/the/box" && tw (&cut) 12.0 mono <= 120.0
+  assert_eq! \-> tail_fitted "/a/very/long/path" 1.0 12.0 mono \-> "…"
+  ts = texts (&ms)
+  assert! \-> ts.iter ().any (\t -> t.contains "/add-dir PATH")
+  assert! \-> ts.contains (&"added  /work/docs".to_string ()) && ts.contains (&"Start a new session here".to_string ())
+  boxes = ((ms.iter ().filter_map (\m -> hot_box m)).chain (ms.iter ().filter_map (\m -> line_box m))).collect () : Vec (f64, f64, f64, f64)
+  assert! \-> boxes.iter ().all (\b -> within (*b) r)
+  -- The thread starts under the field: no line of it lies on the field's.
+  assert! \-> apart (&((ms.iter ().filter_map (\m -> line_box m)).collect () : Vec (f64, f64, f64, f64)))
+  -- The past has no field to open, and a narrow card no chip.
+  past = pane_s2 (&(crate::chat::in_past (home.clone ()) true)) r
+  assert! \-> !(hots (&past)).iter ().any (\h -> h.starts_with "cwd:")
+  assert! \-> !(hots (&pane_s2 (&home) (0.0, 0.0, 200.0, 700.0))).iter ().any (\h -> h.starts_with "cwd:")
+  -- Where the tags leave no room for a path the chip is its icon, still a click.
+  small = pane_s2 (&home) (0.0, 0.0, 560.0, 700.0)
+  assert! \-> (hots (&small)).contains (&"cwd:agent:s2".to_string ()) && small.iter ().any (\m -> matches!(m, Glyph(Icon::Folder, ..)))
+
+test "what the directory field says: Enter sends /add-dir; a VM's paths are the guest's; what was added"
+  assert_eq! \-> (dir_lines false (&[])).len () \-> 1
+  vm = dir_lines true (&["/work/a".to_string ()])
+  assert! \-> vm[1].contains "guest" && vm[2] == "added  /work/a"
+  g = apply_all empty (&crate::demo::design ())
+  assert! \-> !in_vm (&g) "agent:nope"
+  n = crate::model::node "agent:x" Kind::Agent 0
+  assert_eq! \-> dir_shown (&n) (&Chat::default ()) \-> "directory"
+
 test "far out a region's name and counts sit inside its own box, across no other region (FL05)"
   f = fleet_regions 0.25
   assert! \-> f.3.len () >= 3
@@ -2308,12 +3404,17 @@ test "far out a region's counts are drawn whole or not at all"
   f = fleet_regions 0.25
   r = (((f.3.iter ()).filter (\r -> !(state_counts (&f.0) (&f.1) (&r.0)).is_empty ())).max_by (\a b -> a.1.w.total_cmp (&b.1.w))).unwrap ()
   counts = state_counts (&f.0) (&f.1) (&r.0)
-  wide = fleet_texts (&f.0) (&f.1) (&f.2) (&r.0) (&r.1)
+  -- Too low for a summary: the name and the counts, on one line.
+  low = Body {
+    h = 50.0 / f.2.zoom,
+    ...r.1.clone ()
+  }
+  wide = fleet_texts (&f.0) (&f.1) (&f.2) (&r.0) (&low)
   assert_eq! \-> wide.len () \-> 2
   mut out = Vec::new ()
   narrow = Body {
     w = 60.0 / f.2.zoom + 40.0 / f.2.zoom,
-    ...r.1.clone ()
+    ...low.clone ()
   }
   region_marks (&mut out) (&f.0) (&f.1) (&r.0) (&narrow) (&f.2) Fleet
   assert! \-> !((texts (&out)).contains (&counts))
@@ -2424,11 +3525,11 @@ label_clear l z =
 test "Always is labelled with the rule vpilot 0.8.1 says the prompt offers, else Atlas's own guess"
   offered = thread_node "perm:1" "PermissionRequest" 1 (&[("tool", "Bash"), ("what", "cargo test --release -q"), ("always_rule", "cargo test *")])
   mut out = Vec::new ()
-  _y = permission (&mut out) (&offered) (&Chat::default ()) 0.0 0.0 600.0 1.0
+  _y = permission (&mut out) (&offered) (&Chat::default ()) "" 0.0 0.0 600.0 1.0
   assert! \-> (texts (&out)).contains (&"Always for cargo test *".to_string ())
   guessed = thread_node "perm:2" "PermissionRequest" 1 (&[("tool", "Bash"), ("what", "cargo test --release -q"), ("always_rule", "")])
   mut out2 = Vec::new ()
-  _y2 = permission (&mut out2) (&guessed) (&Chat::default ()) 0.0 0.0 600.0 1.0
+  _y2 = permission (&mut out2) (&guessed) (&Chat::default ()) "" 0.0 0.0 600.0 1.0
   assert! \-> (texts (&out2)).contains (&"Always for cargo test".to_string ())
 
 test "what is being written is drawn as markdown, not raw"
@@ -2635,3 +3736,268 @@ test "a chip keeps its name below 75 %, as long as it is tall enough to hold 9 p
   [0.7, 0.72, 0.74, 0.75, 1.0].iter ().for_each (\z -> assert! \-> (texts (&small_at (*z))).iter ().any (\t -> t.starts_with ("atlas-remote")))
   -- Far out (fleet), a chip is its icon.
   assert! \-> !((texts (&small_at 0.2)).iter ().any (\t -> t.starts_with ("atlas-remote")))
+
+-- A text mark's text, colour and weight.
+@cfg test
+text_row : &Mark -> Option (String, Rgba, u16)
+text_row m =
+  | m is Text _ _ _ c t w _ = Some ((t.clone (), *c, *w))
+  | _                       = None
+
+-- How many dashed violet rings (marked boxes) are among the marks.
+@cfg test
+violet_rings : &[Mark] -> usize
+violet_rings ms = (ms.iter ().filter (\m -> matches!(m, Rect(_, _, _, _, _, _, s, _, true) if *s == violet()))).count ()
+
+test "the levels of detail have names; the shell's old colour names are the theme's"
+  assert_eq! \-> [detail_name Fleet, detail_name Hosts, detail_name Glance, detail_name Open, detail_name Deep].to_vec () \-> ["fleet", "hosts", "glance", "open", "deep"].to_vec ()
+  assert_eq! \-> ink () \-> fg ()
+  assert_eq! \-> muted () \-> mute ()
+  assert_eq! \-> colour_of (&Kind::Agent) \-> kind_colour (&Kind::Agent)
+
+test "a tool call's output unfolded: at most twelve lines in mono, additions green, removals red"
+  mut out = Vec::new ()
+  end = output_marks (&mut out) "+ added\n- removed\nkept" 10.0 100.0 300.0 1.0
+  rows = (out.iter ().filter_map (\m -> text_row m)).collect () : Vec (String, Rgba, u16)
+  assert_eq! \-> rows \-> vec![("+ added".to_string (), green (), mono ()), ("- removed".to_string (), red (), mono ()), ("kept".to_string (), mute (), mono ())]
+  -- Three lines of 11.5 px at 1.55, 14 of padding, 4 above, the step below.
+  assert! \-> (end - 180.475).abs () < 0.001
+  long = ((0..20).map (\i -> "line {i}")).collect () : Vec String
+  mut more = Vec::new ()
+  _ = output_marks (&mut more) (&long.join "\n") 0.0 0.0 300.0 1.0
+  assert_eq! \-> (texts (&more)).len () \-> 12
+  assert_eq! \-> fitted_mono "ab" 300.0 11.5 \-> "ab"
+  assert_eq! \-> [diff_colour "+x", diff_colour "-x", diff_colour " x"].to_vec () \-> [green (), red (), mute ()].to_vec ()
+
+test "a tool row shows its output only unfolded or deep; its note is its own, else its failure or exit"
+  chat = Chat::default ()
+  none = BTreeMap::new ()
+  call = thread_node "tool:9" "ToolCall" 0 (&[("tool", "Bash"), ("target", "ls"), ("output", "+ a\n- b")])
+  mut folded = Vec::new ()
+  y0 = tool_row (&mut folded) (&call) (&none) (&chat) "" 0.0 0.0 400.0 1.0 false
+  assert_eq! \-> y0 \-> 39.0
+  assert! \-> !(texts (&folded)).contains (&"+ a".to_string ())
+  mut deep = Vec::new ()
+  y1 = tool_row (&mut deep) (&call) (&none) (&chat) "" 0.0 0.0 400.0 1.0 true
+  assert! \-> y1 > y0
+  assert! \-> (texts (&deep)).contains (&"+ a".to_string ()) && (texts (&deep)).contains (&"- b".to_string ())
+  assert_eq! \-> tool_note (&thread_node "t" "ToolCall" 0 (&[("note", "33 passed"), ("status", "error")])) None \-> "33 passed"
+  assert_eq! \-> tool_note (&thread_node "t" "ToolCall" 0 (&[("status", "error")])) None \-> "error"
+  result = thread_node "r" "ToolResult" 0 (&[("status", "interrupted")])
+  assert_eq! \-> tool_note (&thread_node "t" "ToolCall" 0 (&[])) (Some (&result)) \-> "interrupted"
+  assert_eq! \-> tool_note (&thread_node "t" "ToolCall" 0 (&[("exit", "2")])) None \-> "exit 2"
+  assert_eq! \-> tool_note (&thread_node "t" "ToolCall" 0 (&[("exit", "0")])) None \-> ""
+
+test "a queued prompt is a dashed bubble under its note; a subagent is a row with its type and what it does"
+  chat = Chat::default ()
+  none = BTreeMap::new ()
+  said = BTreeSet::new ()
+  q = thread_node "pending:1" "Pending" 0 (&[("text", "then rebase")])
+  assert_eq! \-> rank_of (&q) \-> 2
+  mut out = Vec::new ()
+  y1 = item (&mut out) (&q) (&none) (&chat) "" 0.0 0.0 400.0 1.0 false true (&said)
+  assert! \-> (texts (&out)).contains (&"queued · sent when the turn ends".to_string ())
+  assert! \-> out.iter ().any (\m -> matches!(m, Rect(_, _, _, _, _, _, _, _, true)))
+  assert! \-> y1 > 14.0
+  s = thread_node "sub:1" "Subagent" 0 (&[("agent_type", "Explore"), ("description", "find the callers")])
+  mut sub = Vec::new ()
+  y2 = item (&mut sub) (&s) (&none) (&chat) "" 0.0 0.0 400.0 1.0 false true (&said)
+  assert_eq! \-> y2 \-> 39.0
+  assert! \-> (texts (&sub)).contains (&"Explore".to_string ()) && (texts (&sub)).iter ().any (\t -> t.starts_with "find the callers")
+  -- Without a type it is an "agent", and says its text.
+  plain = thread_node "sub:2" "Subagent" 0 (&[("text", "review it")])
+  mut bare_row = Vec::new ()
+  _ = item (&mut bare_row) (&plain) (&none) (&chat) "" 0.0 0.0 400.0 1.0 false true (&said)
+  assert! \-> (texts (&bare_row)).contains (&"agent".to_string ()) && (texts (&bare_row)).iter ().any (\t -> t.starts_with "review it")
+  -- A kind the thread does not draw takes no room.
+  mut nothing = Vec::new ()
+  y3 = item (&mut nothing) (&thread_node "file:x" "File" 0 (&[])) (&none) (&chat) "" 0.0 7.0 400.0 1.0 false true (&said)
+  assert! \-> y3 == 7.0 && nothing.is_empty ()
+
+test "a thought with its text kept folds and unfolds; one without is only its line"
+  t = thread_node "think:1" "Thinking" 0 (&[("duration_ms", "4200"), ("text", "Both paths covered.")])
+  mut folded = Vec::new ()
+  y0 = thought (&mut folded) (&t) (&Chat::default ()) 0.0 0.0 400.0 1.0
+  assert! \-> (texts (&folded)).contains (&"Thought for 4s · show".to_string ())
+  assert_eq! \-> hots (&folded) \-> vec!["think:think:1".to_string ()]
+  open = crate::chat::toggled_thought (Chat::default ()) ("think:1".to_string ())
+  mut unfolded = Vec::new ()
+  y1 = thought (&mut unfolded) (&t) (&open) 0.0 0.0 400.0 1.0
+  assert! \-> (texts (&unfolded)).contains (&"Thought for 4s · hide".to_string ())
+  assert! \-> y1 > y0 && unfolded.len () > folded.len ()
+  bare_thought = thread_node "think:2" "Thinking" 0 (&[("duration_ms", "900")])
+  mut plain = Vec::new ()
+  _ = thought (&mut plain) (&bare_thought) (&open) 0.0 0.0 400.0 1.0
+  assert_eq! \-> texts (&plain) \-> vec!["Thought for 1s".to_string ()]
+  assert! \-> (hots (&plain)).is_empty ()
+
+test "a marked box wears a dashed violet ring; a figure moves with its thread, a glow is not a thread mark"
+  gvl = design ()
+  c = fitted (camera 1200.0 800.0) (&gvl.2)
+  mut chat = Chat::default ()
+  chat.marked.insert ("agent:s1".to_string ())
+  plain = marks (&gvl.0) (&gvl.1) (&gvl.2) (&c) None (&BTreeSet::new ()) (crate::demo::now ()) (&Chat::default ())
+  ringed = marks (&gvl.0) (&gvl.1) (&gvl.2) (&c) None (&BTreeSet::new ()) (crate::demo::now ()) (&chat)
+  assert_eq! \-> violet_rings (&ringed) \-> violet_rings (&plain) + 1
+  assert_eq! \-> moved (&Figure Shape::Disc 5.0 10.0 3.0 0 0 1.0) 100.0 0.0 200.0 \-> Some (Figure Shape::Disc 5.0 110.0 3.0 0 0 1.0)
+  assert_eq! \-> moved (&Glow 0.0 0.0 1.0 0) 1.0 0.0 10.0 \-> None
+
+-- The figures demo (src/demo.vlt): its graph, its view, its layout and the
+-- trails its history leaves.
+@cfg test
+figures_demo : (Graph, View, Layout, crate::sys::Sys)
+figures_demo =
+  ds = crate::demo::figures ()
+  g = apply_all empty (&ds)
+  v = view_of (&g) Lens::Everything (&BTreeSet::new ())
+  l = laid_out (&g) (&v) (&BTreeSet::new ())
+  (g, v, l, crate::sys::trailed_batch (crate::sys::Sys::default ()) (&ds))
+
+-- A demo host's figures as drawn on its region, `w` by `h` on screen at zoom `z`.
+@cfg test
+figures_on : &str -> f64 -> f64 -> f64 -> Detail -> Vec Mark
+figures_on host z w h d =
+  f = figures_demo ()
+  id = "host:{host}"
+  c = crate::view::Camera {
+    zoom = z,
+    ...camera 1440.0 900.0
+  }
+  b = Body {
+    w = w / z,
+    h = h / z,
+    ...f.2.bodies[id.as_str ()].clone ()
+  }
+  mut out = Vec::new ()
+  region_figures (&mut out) (&f.0) (&id) (&b) (&c) d (&f.3) (crate::demo::now ())
+  out
+
+-- The rectangles filled with a colour: a bar's track is `line2`, its fill its level's.
+@cfg test
+filled : &[Mark] -> Rgba -> usize
+filled ms colour = (ms.iter ().filter (\m -> matches!(m, Rect(_, _, _, _, _, fill, ..) if *fill == colour))).count ()
+
+@cfg test
+lines_in : &[Mark] -> usize
+lines_in ms = (ms.iter ().filter (\m -> matches!(m, Line(..)))).count ()
+
+@cfg test
+says : &[Mark] -> &str -> bool
+says ms t = (texts ms).iter ().any (\x -> x == t)
+
+-- How many rows the texts are on.
+@cfg test
+text_rows : &[Mark] -> usize
+text_rows ms =
+  ys = ((ms.iter ().filter_map (\m -> text_box m)).map (\t -> ((t.1 + t.3) * 10.0).round () as i64)).collect () : BTreeSet i64
+  ys.len ()
+
+-- The top of the highest rectangle, in tenths of a pixel.
+@cfg test
+top_of : &[Mark] -> i64
+top_of ms = (((ms.iter ().filter_map (\m -> rect_top m)).fold f64::MAX (\acc y -> acc.min y)) * 10.0).round () as i64
+
+test "at the host level a host's figures are a block under its header: every figure read, its bars, the CPU's trail as a sparkline"
+  ms = figures_on "drakkar" 1.0 1280.0 400.0 Glance
+  assert_eq! \-> texts (&ms) \-> ["CPU", "12%", "MEM", "42/64 GB", "LOAD", "1.89 · 1.51 · 1.23 · 16 cores", "UP", "28d 19h", "DISK", "71% /home", "IO", "↓ 461 KB/s ↑ 115 KB/s", "NET", "↓ 922 KB/s ↑ 154 KB/s"].to_vec ()
+  -- CPU, memory and disk have a bar, each under 80%: the accent.
+  assert_eq! \-> (filled (&ms) (line2 ()), filled (&ms) (accent ())) \-> (3, 3)
+  -- Twenty readings: nineteen strokes.
+  assert_eq! \-> lines_in (&ms) \-> 19
+  -- One row here; a narrow region flows them into more, and a bar is amber from 80%, red from 95%.
+  assert_eq! \-> text_rows (&ms) \-> 1
+  slim = figures_on "muninn" 1.0 340.0 400.0 Glance
+  assert_eq! \-> text_rows (&slim) \-> 5
+  assert! \-> says (&slim) "16%" && says (&slim) "14/16 GB" && says (&slim) "NET"
+  assert_eq! \-> (filled (&slim) (accent ()), filled (&slim) (amber ()), filled (&slim) (red ())) \-> (1, 1, 1)
+
+test "stale figures say so first and are dimmed: no bar and no trail keeps its colour"
+  ms = figures_on "mimir" 1.0 340.0 400.0 Glance
+  assert_eq! \-> (texts (&ms))[0] \-> "stale · 45s ago"
+  assert! \-> says (&ms) "CPU" && says (&ms) "5%" && says (&ms) "12/64 GB"
+  assert_eq! \-> (filled (&ms) (accent ()), filled (&ms) (amber ()), filled (&ms) (red ())) \-> (0, 0, 0)
+  assert! \-> filled (&ms) (faint ()) >= 2
+  assert! \-> lines_in (&ms) == 9 && ms.iter ().all (\m -> !matches!(m, Line(_, _, _, _, _, col) if *col == accent ()))
+  -- Judged against the time given: at the reading's own time they are fresh.
+  f = figures_demo ()
+  id = "host:mimir".to_string ()
+  c = camera 1440.0 900.0
+  mut fresh = Vec::new ()
+  region_figures (&mut fresh) (&f.0) (&id) (&f.2.bodies["host:mimir"]) (&c) Glance (&f.3) (crate::demo::now () - 45000)
+  assert! \-> !(texts (&fresh)).iter ().any (\t -> t.starts_with "stale") && filled (&fresh) (accent ()) >= 2
+
+test "where no row fits, a host's figures are the CPU and memory mini bars; far out only those"
+  -- The host level, far enough that its header is all there is: in the header.
+  head = figures_on "drakkar" 0.3 474.0 200.0 Hosts
+  assert_eq! \-> ((texts (&head)).len (), filled (&head) (line2 ()), filled (&head) (accent ())) \-> (0, 2, 2)
+  -- Too narrow for them there: nothing.
+  assert! \-> (figures_on "drakkar" 0.26 100.0 200.0 Hosts).is_empty ()
+  assert! \-> (figures_on "drakkar" 0.3 30.0 200.0 Hosts).is_empty ()
+  -- A little closer a row fits: the figures that fit it, in their order.
+  row = figures_on "drakkar" 0.5 790.0 200.0 Hosts
+  assert! \-> says (&row) "CPU" && says (&row) "DISK" && !says (&row) "NET" && text_rows (&row) == 1
+  -- The fleet level. A summary high enough: rows under what it says.
+  high = figures_on "drakkar" 0.25 600.0 200.0 Fleet
+  assert! \-> says (&high) "CPU" && says (&high) "42/64 GB" && says (&high) "NET"
+  -- A summary: the bars at its name's right.
+  sum = figures_on "drakkar" 0.25 316.0 80.0 Fleet
+  assert_eq! \-> ((texts (&sum)).len (), filled (&sum) (line2 ()), filled (&sum) (accent ())) \-> (0, 2, 2)
+  -- Farther out, a corner name: top right; a narrow region: along its bottom; a tiny one: after its name above it.
+  corner = figures_on "muninn" 0.25 200.0 50.0 Fleet
+  narrow = figures_on "muninn" 0.25 70.0 70.0 Fleet
+  tiny = figures_on "muninn" 0.25 40.0 20.0 Fleet
+  s = screen_box (&(figures_demo ()).2.bodies["host:muninn"]) (&crate::view::Camera {
+    zoom = 0.25,
+    ...camera 1440.0 900.0
+  })
+  assert_eq! \-> [filled (&corner) (line2 ()), filled (&narrow) (line2 ()), filled (&tiny) (line2 ())].to_vec () \-> [2, 2, 2].to_vec ()
+  assert_eq! \-> [filled (&corner) (amber ()), filled (&narrow) (amber ()), filled (&tiny) (amber ())].to_vec () \-> [1, 1, 1].to_vec ()
+  assert_eq! \-> [top_of (&corner), top_of (&narrow), top_of (&tiny)].to_vec () \-> [((s.1 + 9.0) * 10.0).round () as i64, ((s.1 + 62.0) * 10.0).round () as i64, ((s.1 - 15.0) * 10.0).round () as i64].to_vec ()
+  -- Stale, the mini bars are dimmed too.
+  old = figures_on "mimir" 0.25 200.0 50.0 Fleet
+  assert_eq! \-> (filled (&old) (line2 ()), filled (&old) (faint ()), filled (&old) (accent ())) \-> (2, 2, 0)
+
+@cfg test
+rect_top : &Mark -> Option f64
+rect_top m =
+  | m is Rect _ y _ _ _ _ _ _ _ = Some (*y)
+  | _                           = None
+
+test "a host without figures shows none: no zeros, no bars, no room taken"
+  gvl = design ()
+  id = "host:drakkar".to_string ()
+  c = camera 1440.0 900.0
+  b = gvl.2.bodies["host:drakkar"].clone ()
+  assert_eq! \-> [figure_spot (&gvl.0) (&id) (&b) (&c) Glance, figure_spot (&gvl.0) (&id) (&b) (&c) Fleet].to_vec () \-> [None, None].to_vec ()
+  mut out = Vec::new ()
+  region_figures (&mut out) (&gvl.0) (&id) (&b) (&c) Glance (&crate::sys::Sys::default ()) (crate::demo::now ())
+  assert! \-> out.is_empty ()
+  assert_eq! \-> mini_room (figure_spot (&gvl.0) (&id) (&b) (&c) Fleet) \-> 0.0
+  -- A bar of a figure that was not read is not drawn; one at 0% is only its track.
+  bar_mark (&mut out) 0.0 0.0 40.0 4.0 None false
+  assert! \-> out.is_empty ()
+  bar_mark (&mut out) 0.0 0.0 40.0 4.0 (Some 0.0) false
+  assert_eq! \-> (out.len (), filled (&out) (line2 ())) \-> (1, 1)
+  -- A trail's points: oldest at the left, 0% at the bottom, 100% at the top.
+  assert_eq! \-> [spark_pt (&[0.0, 100.0]) 0.0 10.0 36.0 10.0 0, spark_pt (&[0.0, 100.0]) 0.0 10.0 36.0 10.0 1].to_vec () \-> [(0.0, 15.0), (36.0, 5.0)].to_vec ()
+
+test "the whole canvas with figures: the blocks at the host level, none of their text far out, the trail only with what the window keeps"
+  f = figures_demo ()
+  at = crate::demo::now ()
+  shot = \z -> marks_with (&f.0) (&f.1) (&f.2) (&crate::view::Camera {
+    zoom = z,
+    ...fitted (camera 1384.0 818.0) (&f.2)
+  }) None (&BTreeSet::new ()) at (&Chat::default ()) (&f.3) at
+  near = shot 0.67
+  assert! \-> says (&near) "CPU" && says (&near) "42/64 GB" && says (&near) "stale · 45s ago"
+  far = shot 0.2
+  assert! \-> !says (&far) "CPU" && !(texts (&far)).iter ().any (\t -> t.starts_with "stale")
+  -- Every host is still named, beside its bars.
+  assert! \-> says (&far) "drakkar" && says (&far) "muninn" && says (&far) "mimir"
+  -- `marks` keeps no trail: the same canvas without the sparklines.
+  c = crate::view::Camera {
+    zoom = 0.67,
+    ...fitted (camera 1384.0 818.0) (&f.2)
+  }
+  bare = marks (&f.0) (&f.1) (&f.2) (&c) None (&BTreeSet::new ()) at (&Chat::default ())
+  assert! \-> lines_in (&near) > lines_in (&bare) && says (&bare) "CPU"

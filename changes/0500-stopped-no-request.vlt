@@ -1,0 +1,11 @@
+-- "Stop session" on a session that waits on a permission request (the
+-- evening's s2): the scripted vpilot (src/commands.vlt, `stopped`) marks the
+-- session stopped and idles its slot, but leaves its pending request, so the
+-- stopped card still shows "Bash wants to run" with Allow once, Always and
+-- Deny (hot allow, always, deny). vpilot ends the request with its session;
+-- a stopped session should ask for nothing.
+
+import id_vbdd::change::{Change, adds, implemented}
+
+pub change : Change
+change = adds (implemented "0500-stopped-no-request" "A stopped session's pending request goes with it" "After Stop session the card is stopped but still offers Allow once for a request nobody will run; an answer to it goes nowhere.") (&["session-acts/stop/stopped-request"])

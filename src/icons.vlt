@@ -70,11 +70,13 @@ pub data Icon
   | Down
   | Sidebar
   | Close
+  -- A directory (a session's working directory; not in the mockups' sheet).
+  | Folder
   | Pin
 
 -- Every icon, in the icon sheet's order.
 pub all_icons : Vec Icon
-all_icons = [Desktop, Laptop, Server, Globe, SlotIcon, Mesh, AgentIcon, Subagent, User, Message, Think, Todo, Usage, Read, Write, Edit, Bash, Tool, Fetch, Search, Repo, Branch, Commit, File, Pr, IssueIcon, Running, Wait, Perm, Idle, Check, Deny, Offline, Failed, Fork, Retry, Resume, Stop, Send, At, Copy, History, LensIcon, Star, Fit, Map, Bell, Inbox, AtlasIcon, Back, Forward, Plus, Minus, Down, Sidebar, Close, Pin].to_vec ()
+all_icons = [Desktop, Laptop, Server, Globe, SlotIcon, Mesh, AgentIcon, Subagent, User, Message, Think, Todo, Usage, Read, Write, Edit, Bash, Tool, Fetch, Search, Repo, Branch, Commit, File, Pr, IssueIcon, Running, Wait, Perm, Idle, Check, Deny, Offline, Failed, Fork, Retry, Resume, Stop, Send, At, Copy, History, LensIcon, Star, Fit, Map, Bell, Inbox, AtlasIcon, Back, Forward, Plus, Minus, Down, Sidebar, Close, Folder, Pin].to_vec ()
 
 -- One stroke of an icon: SVG path data, a circle (cx, cy, r) or a rounded
 -- rectangle (x, y, w, h, rx); a circle can be dashed (on, off).
@@ -143,6 +145,7 @@ parts i =
   | i == Down      = [P "M6 9l6 6 6-6"].to_vec ()
   | i == Sidebar   = [R 3.0 4.0 18.0 16.0 2.0, P "M9 4v16"].to_vec ()
   | i == Close     = [P "M6 6l12 12M18 6L6 18"].to_vec ()
+  | i == Folder    = [P "M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"].to_vec ()
   | _              = [P "M9 4h6l-1 6 4 4H6l4-4zM12 14v6"].to_vec ()
 
 -- A part as SVG path data, and its dashes (on, off) when it has them.
@@ -232,6 +235,7 @@ icon_name i =
   | i == Down      = "down"
   | i == Sidebar   = "sidebar"
   | i == Close     = "x"
+  | i == Folder    = "folder"
   | _              = "pin"
 
 -- A host's icon, by its role's first word: desktop, laptop, server.
@@ -330,10 +334,10 @@ import crate::model::kind_of
 
 test "every icon parses as path data and has strokes"
   all_icons ().iter ().for_each (\i -> assert! \-> !(parts (*i)).is_empty ())
-  assert_eq! \-> (all_icons ()).len () \-> 57
+  assert_eq! \-> (all_icons ()).len () \-> 58
   -- Names are unique.
   names = ((all_icons ()).iter ().map (\i -> icon_name (*i))).collect () : std::collections::BTreeSet (&str)
-  assert_eq! \-> names.len () \-> 57
+  assert_eq! \-> names.len () \-> 58
 
 test "circles and rectangles become paths"
   assert_eq! \-> circle_d 12.0 12.0 9.0 \-> "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0z"
@@ -372,3 +376,27 @@ test "the lens drawer lists a tool call with the bash icon, every other kind wit
   assert_eq! \-> listed_kind_icon (&kind_of "ToolCall") \-> Bash
   assert_eq! \-> listed_kind_icon (&Kind::Agent) \-> kind_icon (&Kind::Agent)
   assert_eq! \-> kind_icon (&kind_of "ToolCall") \-> Tool
+
+test "a kind's colour: hosts and tool calls accent, slots and thoughts faint, issues red, requests amber, what is of a repository violet, the rest plain"
+  assert_eq! \-> ["Host", "Elsewhere", "ToolCall", "ToolResult"].map (\n -> kind_colour (&kind_of n)) \-> [accent (), accent (), accent (), accent ()]
+  assert_eq! \-> ["Slot", "Thinking"].map (\n -> kind_colour (&kind_of n)) \-> [faint (), faint ()]
+  assert_eq! \-> kind_colour (&Kind::Issue) \-> red ()
+  assert_eq! \-> kind_colour (&Kind::PermissionRequest) \-> amber ()
+  assert_eq! \-> ["PullRequest", "Repository", "Worktree", "Branch", "File", "Commit"].map (\n -> kind_colour (&kind_of n)) \-> [violet (), violet (), violet (), violet (), violet (), violet ()]
+  assert_eq! \-> ["Agent", "Task", "Message"].map (\n -> kind_colour (&kind_of n)) \-> [fg (), fg (), fg ()]
+
+test "icons and labels at their edges: what a turn holds, a person, a kind nobody knows; a host by its role, a subagent's session; every tool's family"
+  assert_eq! \-> ["Turn", "Message", "Pending", "Person", "Mystery"].map (\n -> kind_icon (&kind_of n)) \-> [Message, Message, Message, User, Tool]
+  assert_eq! \-> ["ToolCall", "PullRequest", "Thinking", "Host", "Mystery"].map (\n -> kind_label (&kind_of n)) \-> ["Tool call", "Pull request", "Thought", "Host", "Mystery"]
+  mut host = crate::model::node "h1" Kind::Host 1
+  assert_eq! \-> node_icon (&host) \-> Desktop
+  host.props := [("role".to_string (), "laptop · on the road".to_string ())].to_vec ()
+  assert_eq! \-> node_icon (&host) \-> Laptop
+  host.props := [("role".to_string (), "server".to_string ())].to_vec ()
+  assert_eq! \-> node_icon (&host) \-> Server
+  mut session = crate::model::node "s1" Kind::Agent 1
+  assert_eq! \-> node_icon (&session) \-> AgentIcon
+  session.props := [("subagent".to_string (), "Explore".to_string ())].to_vec ()
+  assert_eq! \-> node_icon (&session) \-> Subagent
+  assert_eq! \-> node_icon (&crate::model::node "i1" Kind::Issue 1) \-> IssueIcon
+  assert_eq! \-> ["NotebookRead", "MultiEdit", "NotebookEdit", "BashOutput", "KillShell", "Glob", "WebSearch", "Agent", "TodoWrite"].map (\t -> tool_icon t) \-> [Read, Edit, Edit, Bash, Bash, Search, Search, Subagent, Todo]

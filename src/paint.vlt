@@ -428,3 +428,67 @@ test "text sits on a whole-pixel baseline; the mono face 0.14 em lower"
   assert_eq! \-> glyph_top 100.3 16.0 12.0 false \-> 93.0
   -- 100 - 8 + 1.68 = 93.68: the next whole pixel.
   assert_eq! \-> glyph_top 100.0 16.0 12.0 true \-> 94.0
+
+-- Marks painted by vello_cpu over black, width × height: RGBA8 pixels.
+@cfg test
+drawn : &[Mark] -> u32 -> u32 -> Vec u8
+drawn ms width height = rust
+  use anyrender::ImageRenderer as _;
+  let mut renderer = anyrender_vello_cpu::VelloCpuImageRenderer::new(width, height);
+  let mut f = fonts();
+  let mut out = Vec::new();
+  renderer.render_to_vec(|scene| paint(scene, &mut f, ms, f64::from(width), f64::from(height), Affine::IDENTITY, 0x0000_00ff), &mut out);
+  out
+
+-- A pixel of such a picture, 0xRRGGBBAA.
+@cfg test
+px : &[u8] -> u32 -> u32 -> u32 -> u32
+px ps width x y =
+  i = ((y * width + x) * 4) as usize
+  (u32::from (ps[i]) << 24) + (u32::from (ps[i + 1]) << 16) + (u32::from (ps[i + 2]) << 8) + u32::from (ps[i + 3])
+
+-- How many pixels of a box are not the black ground.
+@cfg test
+inked : &[u8] -> u32 -> (u32, u32, u32, u32) -> usize
+inked ps width area = (((area.1..area.3).flat_map (\y -> (area.0..area.2).map (move \x -> (x, y)))).filter (\p -> px ps width p.0 p.1 != 0x000000ff)).count ()
+
+test "a glow is a filled disc; a label starts at its x or is centred on it; centred text is too"
+  white = 0xffffffff
+  ms = [
+    Glow 20.0 20.0 8.0 0xff0000ff,
+    Label 100.0 20.0 14.0 white ("MMMM".to_string ()) false,
+    Label 100.0 60.0 14.0 white ("MMMM".to_string ()) true,
+    Text 100.0 100.0 14.0 white ("MMMM".to_string ()) 400 Align::Centre,
+  ].to_vec ()
+  ps = drawn (&ms) 200 120
+  assert_eq! \-> ps.len () \-> 200 * 120 * 4
+  assert_eq! \-> px (&ps) 200 20 20 \-> 0xff0000ff
+  assert_eq! \-> px (&ps) 200 40 20 \-> 0x000000ff
+  -- From x: ink to its right, none to its left.
+  assert! \-> inked (&ps) 200 (100, 10, 160, 30) > 20
+  assert_eq! \-> inked (&ps) 200 (50, 10, 99, 30) \-> 0
+  -- Centred: ink on both sides of x, the label's and the text's.
+  assert! \-> inked (&ps) 200 (70, 50, 99, 70) > 10 && inked (&ps) 200 (101, 50, 130, 70) > 10
+  assert! \-> inked (&ps) 200 (70, 90, 99, 110) > 10 && inked (&ps) 200 (101, 90, 130, 110) > 10
+
+-- The box round a shape's outline at (10, 10), half-width 5, to a hundredth.
+@cfg test
+outline_box : Shape -> (f64, f64, f64, f64)
+outline_box s =
+  b = kurbo::Shape::bounding_box (&outline s 10.0 10.0 5.0)
+  ((b.x0 * 100.0).round () / 100.0, (b.y0 * 100.0).round () / 100.0, (b.x1 * 100.0).round () / 100.0, (b.y1 * 100.0).round () / 100.0)
+
+test "each shape's outline is centred on its point, as wide and high as the shape says"
+  assert_eq! \-> outline_box Disc \-> (5.0, 5.0, 15.0, 15.0)
+  assert_eq! \-> outline_box Rounded \-> (3.0, 6.0, 17.0, 14.0)
+  assert_eq! \-> outline_box Square \-> (5.0, 5.0, 15.0, 15.0)
+  assert_eq! \-> outline_box Pill \-> (2.0, 6.25, 18.0, 13.75)
+  assert_eq! \-> outline_box Diamond \-> (4.25, 4.25, 15.75, 15.75)
+  -- A diamond is four straight sides.
+  assert_eq! \-> (outline Diamond 10.0 10.0 5.0).elements ().len () \-> 5
+
+test "a run that is glued to the word before it joins it without a space"
+  dot = "{crate::scene::joiner ()}."
+  runs = [("see".to_string (), false), (dot, false)]
+  joined = runs.iter ().fold (Vec::new ()) (\acc r -> with_run acc r)
+  assert_eq! \-> joined \-> vec![("see.".to_string (), false)]

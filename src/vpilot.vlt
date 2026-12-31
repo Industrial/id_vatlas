@@ -159,9 +159,16 @@ pub stop_line : &str -> String
 stop_line id = rust
   serde_json::json!({"op": "stop", "id": id}).to_string()
 
-pub start_line : u64 -> &str -> String
-start_line slot branch = rust
-  serde_json::json!({"op": "start", "slot": slot, "branch": branch}).to_string()
+-- A start in a slot on a branch; with `dir`, for the repository at that
+-- directory on the daemon's host (vpilot 0.9: the guest clones its origin),
+-- else the daemon's own.
+pub start_line : u64 -> &str -> &str -> String
+start_line slot branch dir = rust
+  let mut line = serde_json::json!({"op": "start", "slot": slot, "branch": branch});
+  if !dir.trim().is_empty() {
+      line["dir"] = serde_json::Value::String(dir.trim().to_string());
+  }
+  line.to_string()
 
 -- A session id's serial (`v1798…-3` → `3`), for its label; the inspector
 -- shows the whole id.
@@ -433,7 +440,9 @@ instance AtlasCommands VpilotCommands
   interrupt : &Self -> String -> Effect () CommandError HNil
   interrupt it session = sent_to (it.clone ()) (session_or (&session)) (move \s -> interrupt_line (&s))
   start : &Self -> String -> Effect () CommandError HNil
-  start it slot = started_in (it.clone ()) slot
+  start it slot = started_in (it.clone ()) slot (String::new ()) (String::new ())
+  launch : &Self -> String -> String -> String -> Effect () CommandError HNil
+  launch it slot branch dir = started_in (it.clone ()) slot branch dir
   fork : &Self -> String -> Option String -> Effect () CommandError HNil
   fork it session turn = sent_to (it.clone ()) (session_or (&session)) (move \s -> fork_line (&s) (turn.clone ()))
   retry : &Self -> String -> String -> Effect () CommandError HNil
@@ -536,10 +545,14 @@ answer_for s answer =
   | answer == Answer::AllowAlways = always_line s
   | _                             = answer_line s (answer == Answer::AllowOnce)
 
-started_in : VpilotCommands -> String -> Effect () CommandError HNil
-started_in c slot =
-  branch = "vatlas/{now_ms ()}"
-  | slot_in (&slot) is Some n = called_by (&c) (start_line n (&branch))
+-- A start in a slot: on `branch`, or one of its own (`vatlas/NOW`) when
+-- none is named; `dir` as `start_line` has it.
+started_in : VpilotCommands -> String -> String -> String -> Effect () CommandError HNil
+started_in c slot branch dir =
+  on =
+    | branch.trim ().is_empty () = "vatlas/{now_ms ()}"
+    | _                          = branch.trim ().to_string ()
+  | slot_in (&slot) is Some n = called_by (&c) (start_line n (&on) (&dir))
   | _                         = fail $ CommandError::Refused "{slot}: not a vpilot slot"
 
 @cfg test
@@ -656,3 +669,233 @@ test "a session waiting for its next prompt needs nobody; a permission answer or
   assert! \-> !(crate::lens::needs_me (&a))
   a.props := props (&[("state", (agent_state "dialog:question").to_string ()), ("waits for", (waits_for "dialog:question").to_string ())])
   assert! \-> crate::lens::needs_me (&a)
+
+-- A stand-in vpilot for one test: a socket in a temp directory of the test's
+-- own. Each connection gets the next script (whole lines) once its request
+-- line is read, then is closed; the lines asked come back in the second
+-- part. Once the scripts are spent nobody listens there any more. Served on
+-- the graph runtime's blocking pool, a connection per element of an
+-- id_effect stream.
+@cfg test
+pub stand_in : &str -> Vec String -> (String, Arc (Mutex (Vec String)))
+stand_in name scripts = rust
+  use std::io::{BufRead, Write};
+  let dir = std::env::temp_dir().join(format!("vatlas-vp-{}-{name}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(&dir).expect("a directory");
+  let path = dir.join("api.sock").to_string_lossy().to_string();
+  let listener = Arc::new(std::os::unix::net::UnixListener::bind(&path).expect("a socket"));
+  let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+  let out = seen.clone();
+  let served = Stream::from_vec(scripts).run_for_each_effect(move |script: String| {
+      let (l, out) = (listener.clone(), out.clone());
+      suspend(move || {
+          let said = l.accept().map_err(|e| e.to_string()).and_then(|(stream, _)| {
+              let mut reader = std::io::BufReader::new(stream);
+              let mut line = String::new();
+              reader.read_line(&mut line).map_err(|e| e.to_string())?;
+              if let Ok(mut s) = out.lock() {
+                  s.push(line.trim().to_string());
+              }
+              reader.get_mut().write_all(script.as_bytes()).map_err(|e| e.to_string())
+          });
+          match said {
+              Ok(()) => succeed::<(), String, HNil>(()),
+              Err(e) => fail(e),
+          }
+      })
+  });
+  crate::graph::tokio_runtime().handle().spawn_blocking(move || {
+      let _ = id_effect::testing::run_test(served);
+      let _ = std::fs::remove_dir_all(&dir);
+  });
+  (path, seen)
+
+@cfg test
+pub asked : &Arc (Mutex (Vec String)) -> Vec String
+asked seen = (seen.lock ().map (\v -> v.clone ())).unwrap_or_default ()
+
+@cfg test
+graph_in : &VpilotSource -> Graph
+graph_in s = apply_all empty (&log_of (&s.store))
+
+@cfg test
+pub ran : Effect () CommandError HNil -> Result () String
+ran eff = ((id_effect::testing::run_test eff).into_result ()).map_err (\c -> "{c:?}")
+
+-- What a session's `watch` says while its assistant writes: lines that say
+-- nothing, the partial text growing, the reply, the end, and a line after
+-- the end (never read).
+@cfg test
+a_watch : String
+a_watch = rust
+  [
+      serde_json::json!({"ok": true}),
+      serde_json::json!({"event": "hook", "session": "v1", "at_ms": 1}),
+      serde_json::json!({"event": "partial", "session": "v1", "at_ms": 2, "text": "Look"}),
+      serde_json::json!({"event": "state", "session": "v1", "at_ms": 3, "state": "running"}),
+      serde_json::json!({"event": "partial", "session": "v1", "at_ms": 4, "text": "Looking at it"}),
+      serde_json::json!({"event": "reply", "session": "v1", "at_ms": 5, "text": "Done"}),
+      serde_json::json!({"event": "end", "session": "v1"}),
+      serde_json::json!({"event": "partial", "session": "v1", "at_ms": 6, "text": "after the end"}),
+  ]
+  .iter()
+  .map(|v| format!("{v}\n"))
+  .collect()
+
+test "a request is one line on the socket and the reply's line back; silence is an error"
+  (sock, seen) = stand_in "req" (["{{\"ok\":true,\"id\":\"v1\"}}\n".to_string (), "\n".to_string ()].to_vec ())
+  assert_eq! \-> request (&sock) (&list_line ()) \-> Ok ("{{\"ok\":true,\"id\":\"v1\"}}".to_string ())
+  assert_eq! \-> request (&sock) (&stop_line "v1") \-> Err ("{sock}: no reply")
+  assert_eq! \-> asked (&seen) \-> [list_line (), stop_line "v1"].to_vec ()
+
+test "a poll records what vpilot lists and says nothing twice; once nobody answers the host says so and its sessions stay"
+  (sock, seen) = stand_in "poll" (["{two ()}\n", "{two ()}\n"].to_vec ())
+  s = VpilotSource {
+    host = "drakkar".to_string (),
+    ...vpilot_source (sock.clone ())
+  }
+  named = "vpilot {sock}"
+  assert_eq! \-> s.name () \-> named
+  id_effect::testing::run_test $ polled (s.clone ())
+  g = graph_in (&s)
+  assert_eq! \-> node_prop (&g.nodes["host:drakkar"]) "vpilot" \-> Some ("connected".to_string ())
+  assert_eq! \-> node_prop (&g.nodes["host:drakkar"]) "sessions" \-> Some ("2".to_string ())
+  assert_eq! \-> state_of (&g.nodes["agent:v1-2"]) \-> "waiting"
+  first = (log_of (&s.store)).len ()
+  id_effect::testing::run_test $ polled (s.clone ())
+  assert_eq! \-> (log_of (&s.store)).len () \-> first
+  assert_eq! \-> asked (&seen) \-> [list_line (), list_line ()].to_vec ()
+  -- The scripts are spent: nobody listens.
+  id_effect::testing::run_test $ polled (s.clone ())
+  g3 = graph_in (&s)
+  assert! \-> (node_prop (&g3.nodes["host:drakkar"]) "vpilot").is_some_and (\w -> w.starts_with "unreachable: ")
+  assert_eq! \-> (log_of (&s.store)).len () \-> first + 1
+  assert! \-> g3.nodes.contains_key ("agent:v1-1")
+  assert! \-> g3.nodes.contains_key ("perm:v1-2")
+  -- The source answers from that log: a subscription starts with all of it,
+  -- as_of is the log at a time, and the socket keeps no long texts.
+  batches = ((id_effect::testing::run_test $ ((s.subscribe ("everything".to_string ())).take 1).run_collect ()).into_result ()).ok ()
+  assert_eq! \-> batches.map (\bs -> bs.concat ().len ()) \-> Some (first + 1)
+  then = ((id_effect::testing::run_test $ s.as_of 0).into_result ()).ok ()
+  assert_eq! \-> then.map (\g0 -> g0.nodes.len ()) \-> Some 0
+  now = ((id_effect::testing::run_test $ s.as_of i64::MAX).into_result ()).ok ()
+  assert_eq! \-> now.map (\g1 -> g1.nodes.contains_key ("agent:v1-2")) \-> Some true
+  blob = (id_effect::testing::run_test $ s.blob ("ab12".to_string ())).into_result ()
+  assert! \-> matches!(blob, Err(id_effect::Cause::Fail(SourceError::Unreachable(why))) if why.contains("ab12"))
+
+test "the driver polls at once and again a second later"
+  (sock, seen) = stand_in "drive" (["{two ()}\n", "{two ()}\n"].to_vec ())
+  s = vpilot_source sock
+  exit = id_effect::testing::run_test $ (s.drive (crate::clock::real_clock ())).timeout (Duration::from_millis 1500)
+  assert! \-> matches!(exit.into_result (), Ok(None))
+  assert_eq! \-> asked (&seen) \-> [list_line (), list_line ()].to_vec ()
+  g = graph_in (&s)
+  assert! \-> g.nodes.contains_key ("agent:v1-1")
+  here = "host:{host_name ()}"
+  assert! \-> g.nodes.contains_key (here.as_str ())
+
+test "a session's watch gives each partial text, clears it at the reply and ends with the session"
+  (sock, seen) = stand_in "watch" ([a_watch ()].to_vec ())
+  s = vpilot_source sock
+  got = (((s.partials ("v1".to_string ())).run_collect ()).block_on ()).into_result ()
+  assert_eq! \-> got.ok () \-> Some (["Look".to_string (), "Looking at it".to_string (), String::new ()].to_vec ())
+  assert_eq! \-> asked (&seen) \-> [watch_line "v1"].to_vec ()
+
+test "a watch that is cut off ends the stream; a socket nobody listens on is unreachable"
+  (sock, _seen) = stand_in "cut" (["{{\"event\":\"partial\",\"session\":\"v1\",\"text\":\"half\"}}\n".to_string ()].to_vec ())
+  got = (((partials_of sock ("v1".to_string ())).run_collect ()).block_on ()).into_result ()
+  assert_eq! \-> got.ok () \-> Some (["half".to_string ()].to_vec ())
+  gone = (((partials_of ("/nonexistent/vatlas-test.sock".to_string ()) ("v1".to_string ())).run_collect ()).block_on ()).into_result ()
+  assert! \-> matches!(gone, Err(id_effect::Cause::Fail(SourceError::Unreachable(why))) if why.starts_with("/nonexistent/vatlas-test.sock: "))
+
+test "each command is its request line on vpilot's socket; a refusal comes back in vpilot's words"
+  ok = "{{\"ok\":true}}\n".to_string ()
+  no = "{{\"ok\":false,\"error\":\"not idle\"}}\n".to_string ()
+  (sock, seen) = stand_in "cmd" (((std::iter::repeat_n ok 13).chain ([no])).collect ())
+  c = VpilotCommands {
+    socket = sock,
+    mesh = None,
+  }
+  assert_eq! \-> c.name () \-> "vpilot"
+  assert_eq! \-> c.name_for ("agent:v1".to_string ()) \-> "vpilot"
+  assert_eq! \-> ran (c.send_prompt ("agent:v1".to_string ()) ("go on".to_string ())) \-> Ok (())
+  assert_eq! \-> ran (c.answer_permission ("perm:v1".to_string ()) Answer::AllowOnce) \-> Ok (())
+  assert_eq! \-> ran (c.answer_permission ("perm:v1".to_string ()) Answer::AllowAlways) \-> Ok (())
+  assert_eq! \-> ran (c.answer_permission ("perm:v1".to_string ()) Answer::Refuse) \-> Ok (())
+  assert_eq! \-> ran (c.deny_because ("perm:v1".to_string ()) ("use probe2".to_string ())) \-> Ok (())
+  assert_eq! \-> ran (c.stop ("agent:v1".to_string ())) \-> Ok (())
+  assert_eq! \-> ran (c.interrupt ("agent:v1".to_string ())) \-> Ok (())
+  assert_eq! \-> ran (c.fork ("agent:v1".to_string ()) (Some ("t7".to_string ()))) \-> Ok (())
+  assert_eq! \-> ran (c.fork ("agent:v1".to_string ()) None) \-> Ok (())
+  assert_eq! \-> ran (c.retry ("agent:v1".to_string ()) ("t7".to_string ())) \-> Ok (())
+  assert_eq! \-> ran (c.edit ("agent:v1".to_string ()) ("t7".to_string ()) ("try again".to_string ())) \-> Ok (())
+  assert_eq! \-> ran (c.start ("slot:drakkar/agent-2".to_string ())) \-> Ok (())
+  assert_eq! \-> ran (c.launch ("slot:drakkar/agent-2".to_string ()) (" fix/x ".to_string ()) (" /work/x ".to_string ())) \-> Ok (())
+  lines = asked (&seen)
+  assert_eq! \-> lines[0..11].to_vec () \-> [send_line "v1" "go on", answer_line "v1" true, always_line "v1", answer_line "v1" false, deny_line "v1" "use probe2", stop_line "v1", interrupt_line "v1", fork_line "v1" (Some ("t7".to_string ())), fork_line "v1" None, retry_line "v1" "t7", edit_line "v1" "t7" "try again"].to_vec ()
+  -- A start names a branch of its own in the slot.
+  assert! \-> lines[11].starts_with "{{\"branch\":\"vatlas/"
+  assert! \-> lines[11].ends_with "\",\"op\":\"start\",\"slot\":2}}"
+  assert! \-> !lines[11].contains "\"dir\""
+  -- The form's start names its branch and the repository's directory.
+  assert_eq! \-> lines[12] \-> "{{\"branch\":\"fix/x\",\"dir\":\"/work/x\",\"op\":\"start\",\"slot\":2}}"
+  refused = (id_effect::testing::run_test $ c.stop ("agent:v1".to_string ())).into_result ()
+  assert! \-> matches!(refused, Err(id_effect::Cause::Fail(CommandError::Refused(why))) if why == "not idle")
+  -- What is no session or slot of vpilot's is refused before anything is sent.
+  stray = (id_effect::testing::run_test $ c.stop ("host:x".to_string ())).into_result ()
+  assert! \-> matches!(stray, Err(id_effect::Cause::Fail(CommandError::Refused(why))) if why == "host:x: not a vpilot session")
+  nowhere = (id_effect::testing::run_test $ c.start ("host:x".to_string ())).into_result ()
+  assert! \-> matches!(nowhere, Err(id_effect::Cause::Fail(CommandError::Refused(why))) if why == "host:x: not a vpilot slot")
+  assert_eq! \-> (asked (&seen)).len () \-> 14
+
+test "commands for another host's daemon go over the mesh and fail in its name"
+  c = VpilotCommands {
+    socket = String::new (),
+    mesh = Some (crate::mesh::MeshTo {
+      name = "muninn".to_string (),
+      at = "127.0.0.1:9".to_string (),
+      dir = "/nowhere".to_string (),
+      key = "/nowhere/key".to_string (),
+    }),
+  }
+  assert_eq! \-> c.name () \-> "muninn over the mesh"
+  assert_eq! \-> c.name_for ("agent:v1".to_string ()) \-> "muninn over the mesh"
+  r = ((c.stop ("agent:v1".to_string ())).block_on ()).into_result ()
+  assert! \-> matches!(r, Err(id_effect::Cause::Fail(CommandError::Refused(why) | CommandError::Offline(why))) if why.starts_with("muninn: "))
+
+test "a list's odd entries: a structured permission is its JSON, a session without an id is left out, no sessions is an error"
+  ss = listed "{{\"ok\":true,\"sessions\":[{{\"id\":\"v1-9\",\"permission\":{{\"tool\":\"Bash\"}}}},{{\"dir\":\"/x\"}}]}}"
+  assert_eq! \-> ss.len () \-> 1
+  assert_eq! \-> ss[0].backend \-> "host"
+  assert_eq! \-> ss[0].permission \-> Some ("{{\"tool\":\"Bash\"}}".to_string ())
+  assert_eq! \-> sessions_of "{{\"ok\":true}}" \-> Err ("list: no sessions".to_string ())
+  assert_eq! \-> sessions_of "{{\"ok\":false,\"error\":\"nope\"}}" \-> Err ("list: nope".to_string ())
+  assert_eq! \-> refusal "{{\"ok\":false}}" \-> Some ("refused".to_string ())
+  assert! \-> (refusal "garbage").is_some_and (\w -> w.starts_with "not JSON: ")
+
+test "vpilot's states, labels and summaries at their edges"
+  assert_eq! \-> agent_state "running" \-> "running"
+  assert_eq! \-> agent_state "stopped" \-> "stopped"
+  assert_eq! \-> agent_state "booting" \-> "starting"
+  assert_eq! \-> waits_for "awaiting-permission" \-> "a permission answer"
+  assert_eq! \-> waits_for "running" \-> ""
+  assert_eq! \-> serial_of "v1798440677473-3" \-> "3"
+  assert_eq! \-> basename "/home/tom/src/atlas/" \-> "atlas"
+  assert_eq! \-> short "short enough" \-> "short enough"
+  assert_eq! \-> short "a label of more than thirty characters" \-> "a label of more than thirty c…"
+  assert_eq! \-> input_summary "not json at all" \-> "not json at all"
+  assert_eq! \-> (input_summary (&("x".repeat 200))).len () \-> 120
+  assert_eq! \-> input_summary "{{\"count\":3}}" \-> ""
+  assert_eq! \-> default_socket () \-> ((std::env::var "XDG_RUNTIME_DIR").ok ()).map (\d -> "{d}/vpilot/api.sock")
+  assert! \-> !(host_name ().is_empty ())
+  assert! \-> now_ms () > 1600000000000
+
+test "a slot whose session went is made idle once"
+  busy = node ("slot:drakkar/agent-2".to_string ()) Kind::Slot ("agent-2".to_string ()) (props (&[("state", "busy".to_string ()), ("slot", "2".to_string ())]))
+  | idled (&busy) 9 is Some (Change::NodeUp n) =
+    assert_eq! \-> state_of (&n) \-> "idle"
+    assert_eq! \-> node_prop (&n) "slot" \-> Some ("2".to_string ())
+    assert_eq! \-> n.since \-> 9
+    assert! \-> (idled (&n) 10).is_none ()
+  | _ = panic! \-> "a busy slot is made idle"

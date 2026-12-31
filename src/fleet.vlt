@@ -217,6 +217,8 @@ instance AtlasCommands FleetCommands
   interrupt it session = via (routed (&it.fleet) (&session)) (move \c -> c.0.interrupt (session.clone ()))
   start : &Self -> String -> Effect () CommandError HNil
   start it slot = via (routed (&it.fleet) (&slot)) (move \c -> c.0.start (slot.clone ()))
+  launch : &Self -> String -> String -> String -> Effect () CommandError HNil
+  launch it slot branch dir = via (routed (&it.fleet) (&slot)) (move \c -> c.0.launch (slot.clone ()) (branch.clone ()) (dir.clone ()))
   fork : &Self -> String -> Option String -> Effect () CommandError HNil
   fork it session turn = via (routed (&it.fleet) (&session)) (move \c -> c.0.fork (session.clone ()) (turn.clone ()))
   retry : &Self -> String -> String -> Effect () CommandError HNil
@@ -382,3 +384,167 @@ test "an action goes to the member that owns its node"
   nobody = node "agent:nobody" Kind::Agent 1
   r = (run_test $ crate::commands::perform c (&nobody) Action::Stop (String::new ())).into_result ()
   assert! \-> r.is_err ()
+
+@cfg test
+import std::time::Duration
+
+-- A member's source for tests: its facts told once (the stream ends), one
+-- long text or none, no past it can answer, and a reply being written.
+@cfg test
+@derive Clone
+data Once
+  log  (Vec Delta)
+  text (Option String)
+
+@cfg test
+instance AtlasSource Once
+  name : &Self -> String
+  name it = "once, {it.log.len ()} facts"
+  subscribe : &Self -> String -> Stream (Vec Delta) SourceError HNil
+  subscribe it _query = Stream::from_vec ([it.log.clone ()].to_vec ())
+  as_of : &Self -> i64 -> Effect Graph SourceError HNil
+  as_of it t = fail $ SourceError::Unreachable "once: no past at {t}, of {it.log.len ()} facts"
+  blob : &Self -> String -> Effect String SourceError HNil
+  blob it hex = once_text (it.text.clone ()) hex
+  partials : &Self -> String -> Stream String SourceError HNil
+  partials it id = Stream::from_vec (["{id}: wri", "{id}: writing, of {it.log.len ()} facts"].to_vec ())
+
+@cfg test
+once_text : Option String -> String -> Effect String SourceError HNil
+once_text text hex =
+  | text is Some t = succeed t
+  | _              = fail $ SourceError::Unreachable "once: no text {hex}"
+
+@cfg test
+once_member : &str -> Vec Delta -> Option (&str) -> Member
+once_member name log text = Member {
+  name = name.to_string (),
+  source = SourceTool $ Arc::new $ Once {
+    log,
+    text = text.map (\t -> t.to_string ()),
+  },
+  commands = CommandsTool $ Arc::new $ crate::commands::ScriptedCommands {
+    source = scripted_with $ Vec::new (),
+  },
+  driver = None,
+}
+
+-- Why an effect failed, in its error's words ("" when it did not).
+@cfg test
+failure : Effect String SourceError HNil -> String
+failure eff = (((run_test eff).into_result ().err ()).map (\c -> "{c:?}")).unwrap_or_default ()
+
+-- A node's property in a scripted source's graph now.
+@cfg test
+prop_in : &Scripted -> &str -> &str -> Option String
+prop_in s id key = ((apply_all empty (&log_of s)).nodes.get (id)).and_then (\n -> node_prop n key)
+
+-- Whether the action on the node was taken.
+@cfg test
+did : &CommandsTool -> &crate::model::Node -> Action -> &str -> bool
+did c n a text = (run_test $ crate::commands::perform (c.clone ()) n a (text.to_string ())).into_result ().is_ok ()
+
+test "two graphs as one: the first's nodes and edges kept, the second's added, the later time and cursor"
+  a = apply_all empty (&[up "x" Kind::Task 1, edge_up "e" "x" "x" "rel"].to_vec ())
+  b = apply_all empty (&[delta 7 9 (Change::NodeUp (node "x" Kind::Agent 9)), delta 8 9 (Change::NodeUp (node "y" Kind::Task 9)), delta 9 9 (Change::EdgeUp (crate::model::edge "f" "y" "x" "rel" 9))].to_vec ())
+  u = united (a.clone ()) (&b)
+  assert_eq! \-> (u.nodes.len (), u.edges.len ()) \-> (2, 2)
+  assert_eq! \-> u.nodes["x"].kind \-> Kind::Task
+  assert_eq! \-> (u.at, u.cursor) \-> (9, 9)
+  back = united b (&a)
+  assert_eq! \-> back.nodes["x"].kind \-> Kind::Agent
+  assert_eq! \-> (back.nodes.len (), back.edges.len (), back.at, back.cursor) \-> (2, 2, 9, 9)
+
+test "the fleet is one source: named after its members, its past every member's that can answer"
+  f = demo_fleet ()
+  assert_eq! \-> f.name () \-> "the fleet: drakkar, muninn, mimir"
+  g = ((run_test $ f.as_of (i64::MAX)).into_result ().map_err (\_e -> ())).unwrap_or_default ()
+  assert_eq! \-> g.nodes.len () \-> (apply_all empty (&demo_fleet_log ())).nodes.len ()
+  assert! \-> g.nodes.contains_key ("agent:stig") && g.nodes.contains_key ("agent:s2")
+  -- Before anything was said there is nothing, on any host.
+  early = ((run_test $ f.as_of 0).into_result ().map_err (\_e -> ())).unwrap_or_default ()
+  assert! \-> early.nodes.is_empty ()
+  -- A member that cannot answer adds nothing; the others still do.
+  drakkar = scripted_with (crate::demo::fleet_history "drakkar")
+  mixed = fleet_of ([once_member "quiet" ([up "h" Kind::Host 1].to_vec ()) None, demo_member "drakkar" (&drakkar)].to_vec ())
+  assert_eq! \-> mixed.name () \-> "the fleet: quiet, drakkar"
+  got = (run_test $ mixed.as_of (i64::MAX)).into_result ()
+  assert! \-> got.is_ok_and (\g -> g.nodes.contains_key ("agent:s2") && !g.nodes.contains_key ("h"))
+
+test "a long text comes from the first member that has it; with none, the fleet says so"
+  f = fleet_of ([once_member "a" (Vec::new ()) None, once_member "b" (Vec::new ()) (Some "from b"), once_member "c" (Vec::new ()) (Some "from c")].to_vec ())
+  assert_eq! \-> (run_test $ f.blob ("ab12".to_string ())).into_result ().ok () \-> Some ("from b".to_string ())
+  assert! \-> (failure ((fleet_of (Vec::new ())).blob ("ab12".to_string ()))).contains "no source has the text ab12"
+  -- No member has it: the last one asked says why.
+  assert! \-> (failure ((demo_fleet ()).blob ("ab12".to_string ()))).contains "no blob ab12 in the demo"
+
+test "what a session is writing comes from the member that owns it; a session nobody has writes nothing"
+  mut s = node "sess" Kind::Agent 1
+  s.props := [("id".to_string (), "v1-3".to_string ())].to_vec ()
+  log = [up "h" Kind::Host 1, delta 2 1 (Change::NodeUp s)].to_vec ()
+  drakkar = scripted_with (crate::demo::fleet_history "drakkar")
+  f = fleet_of ([demo_member "drakkar" (&drakkar), once_member "b" log None].to_vec ())
+  forwarded_once (f.clone ()) 0
+  forwarded_once (f.clone ()) 1
+  assert_eq! \-> owner_of (&f) "sess" \-> Some 1
+  got = (run_test $ (f.partials ("v1-3".to_string ())).run_collect ()).into_result ().ok ()
+  assert_eq! \-> got \-> Some (["v1-3: wri".to_string (), "v1-3: writing, of 2 facts".to_string ()].to_vec ())
+  none = (run_test $ (f.partials ("v9".to_string ())).run_collect ()).into_result ().ok ()
+  assert_eq! \-> none \-> Some (Vec::new ())
+
+test "driven, the fleet plays every member's part of the live script into its one log, which a subscriber reads"
+  parts = demo_parts ()
+  f = demo_fleet_with (parts.clone ())
+  ran = (run_test $ (f.drive (crate::clock::real_clock ())).timeout (Duration::from_secs 3600)).into_result ()
+  -- It does not end by itself: the members' logs are followed for as long as it runs.
+  assert! \-> ran.is_ok_and (\o -> o.is_none ())
+  assert_eq! \-> (log_of (&parts[0])).len () \-> (crate::demo::fleet_history "drakkar").len () + (crate::demo::fleet_live "drakkar").len ()
+  assert_eq! \-> (log_of (&parts[1])).len () \-> (crate::demo::fleet_history "muninn").len () + (crate::demo::fleet_live "muninn").len ()
+  g = fleet_now (&f)
+  assert_eq! \-> owner_of (&f) "repo:id_vgateway" \-> Some 0
+  assert_eq! \-> node_prop (&g.nodes["agent:stig"]) "waits for" \-> Some ("a prompt".to_string ())
+  assert_eq! \-> (g.nodes.values ().filter (\n -> n.kind == Kind::Host)).count () \-> 3
+  -- A subscriber's first batch is the fleet's whole log.
+  first = ((run_test $ ((f.subscribe (String::new ())).take 1).run_collect ()).into_result ().map_err (\_e -> ())).unwrap_or_default ()
+  assert_eq! \-> (first.concat ()).len () \-> (log_of (&f.store)).len ()
+
+test "every command goes to the member that owns its node, and arrives as that member's facts"
+  parts = demo_parts ()
+  f = demo_fleet_with (parts.clone ())
+  forwarded_once (f.clone ()) 0
+  forwarded_once (f.clone ()) 1
+  c = CommandsTool $ Arc::new $ FleetCommands {
+    fleet = f.clone (),
+  }
+  g = fleet_now (&f)
+  assert_eq! \-> c.0.name () \-> "the fleet"
+  assert_eq! \-> c.0.name_for ("agent:nobody".to_string ()) \-> "the fleet"
+  before_d = (log_of (&parts[0])).len ()
+  -- muninn's: an interrupt, a stop, a start in its idle slot.
+  assert! \-> did (&c) (&g.nodes["agent:stig"]) Action::Interrupt ""
+  assert_eq! \-> prop_in (&parts[1]) "agent:stig" "state" \-> Some ("waiting".to_string ())
+  assert! \-> did (&c) (&g.nodes["agent:stig"]) Action::Stop ""
+  assert_eq! \-> prop_in (&parts[1]) "agent:stig" "state" \-> Some ("stopped".to_string ())
+  assert! \-> did (&c) (&g.nodes["slot:muninn/agent-2"]) Action::Start ""
+  assert_eq! \-> prop_in (&parts[1]) "slot:muninn/agent-2" "state" \-> Some ("busy".to_string ())
+  -- The New session form's start goes the same way: busy now, muninn refuses it.
+  assert! \-> ((run_test $ c.0.launch ("slot:muninn/agent-2".to_string ()) ("fix/x".to_string ()) (String::new ())).into_result ()).is_err ()
+  assert_eq! \-> (log_of (&parts[0])).len () \-> before_d
+  before_m = (log_of (&parts[1])).len ()
+  -- drakkar's: a denial with its reason, a fork, and at a turn a fork, a retry and an edit.
+  assert! \-> did (&c) (&g.nodes["perm:s2/2"]) Action::Deny "not on main"
+  assert_eq! \-> prop_in (&parts[0]) "perm:s2/2" "tool" \-> None
+  assert! \-> did (&c) (&g.nodes["agent:s2"]) Action::Fork ""
+  assert_eq! \-> prop_in (&parts[0]) "agent:s2~f1" "forked from" \-> Some ("agent:s2".to_string ())
+  turn = crate::commands::with_prop (&g.nodes["turn:s2/1"]) "session" "agent:s2"
+  assert! \-> did (&c) (&turn) Action::Fork ""
+  assert_eq! \-> prop_in (&parts[0]) "agent:s2~f2" "forked from" \-> Some ("turn:s2/1".to_string ())
+  assert! \-> did (&c) (&turn) Action::Retry ""
+  assert_eq! \-> prop_in (&parts[0]) "agent:s2~f3/1" "prompt" \-> node_prop (&turn) "prompt"
+  assert! \-> did (&c) (&turn) Action::Edit "refuse with 401"
+  now_d = apply_all empty (&log_of (&parts[0]))
+  assert! \-> now_d.nodes.values ().any (\n -> node_prop n "prompt" == Some ("refuse with 401".to_string ()))
+  assert_eq! \-> (log_of (&parts[1])).len () \-> before_m
+  -- A turn whose session no member has is refused.
+  lost = crate::commands::with_prop (&turn) "session" "agent:nobody"
+  assert! \-> !(did (&c) (&lost) Action::Retry "")

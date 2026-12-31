@@ -91,6 +91,24 @@ test_sleep c ms = rust
       Ok(())
   })
 
+-- An effect that ends once this clock has moved on by `ms`.
+pub late : &ClockTool -> u64 -> Effect () Never HNil
+late c ms = c.0.sleep ms
+
+rust
+  /// `eff`, failed with `why()` when `clock` has moved on by `ms` before it
+  /// finished. id_effect's own bound reads its executor's timer; this one
+  /// reads the wiring's clock, so the test driver's `advance` reaches it.
+  pub fn timeout_fail<A: Send + 'static>(
+      clock: &ClockTool,
+      eff: Effect<A, String, HNil>,
+      ms: u64,
+      why: impl FnOnce() -> String + Send + 'static,
+  ) -> Effect<A, String, HNil> {
+      let over = late(clock, ms).map_err(|n: Never| match n {}).flat_map(move |()| id_effect::fail::<A, String, HNil>(why()));
+      eff.race_first(over)
+  }
+
 test "a test clock stands still until it is advanced, and its sleeps end in order"
   c = test_clock ()
   t = test_tool (&c)
@@ -124,6 +142,19 @@ test "the real clock moves by itself and is no test clock"
   a = t.0.now_ms ()
   std::thread::sleep (Duration::from_millis 2)
   assert! \-> t.0.now_ms () > a
+
+test "a bound on the wiring's clock fails a slow effect with its why once the clock gets there, and lets a quick one through"
+  c = test_clock ()
+  t = test_tool (&c)
+  -- Run on the test clock's own executor: its time moves from timer to timer.
+  slow = timeout_fail (&t) ((late (&t) 5000).widen ()) 1000 (\-> "no answer in 1 s".to_string ())
+  r = (id_effect::testing::run_test_on (&c.exec) slow).into_result ()
+  assert! \-> matches!(r, Err(id_effect::Cause::Fail(why)) if why == "no answer in 1 s")
+  assert_eq! \-> t.0.now_ms () \-> 1000.0
+  quick = timeout_fail (&t) (((late (&t) 500).widen ()).map (\_u -> 7)) 1000 (\-> "no answer in 1 s".to_string ())
+  q = (id_effect::testing::run_test_on (&c.exec) quick).into_result ()
+  assert! \-> matches!(q, Ok(7))
+  assert_eq! \-> t.0.now_ms () \-> 1500.0
 
 @cfg test
 pushed : &Arc (std::sync::Mutex (Vec u64)) -> u64 -> ()

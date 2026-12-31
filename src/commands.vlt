@@ -13,6 +13,7 @@
 -- scripted source. The real client, vpilot's local API on
 -- `$XDG_RUNTIME_DIR/vpilot/api.sock`, is `VpilotCommands` (src/vpilot.vlt).
 
+import std::collections::BTreeSet
 import std::sync::Arc
 
 import id_effect::{Effect, HNil, fail}
@@ -42,6 +43,10 @@ pub class AtlasCommands
   -- Esc: the session's running turn ends.
   interrupt : &Self -> String -> Effect () CommandError HNil
   start : &Self -> String -> Effect () CommandError HNil
+  -- A start in a slot as the New session form asks for it: on a branch
+  -- (empty: one of the daemon's naming) and for the repository at a
+  -- directory on the slot's host (empty: the daemon's own).
+  launch : &Self -> String -> String -> String -> Effect () CommandError HNil
   -- A new session with a session's conversation, up to a turn when given.
   fork : &Self -> String -> Option String -> Effect () CommandError HNil
   -- A new session from before a turn, that turn's prompt sent again.
@@ -138,16 +143,45 @@ interrupted g session =
     Ok $ [Change::NodeUp (with_prop (&with_prop s "state" "waiting") "waits for" "a prompt")].to_vec ()
   | _ = Err "{session}: no running turn to interrupt"
 
--- The facts a stop produces: the session is stopped, its slot idle again.
+-- The facts a stop produces: the session is stopped, its slot idle again,
+-- and what it was asking is retracted with it (vpilot ends a session's
+-- pending request with the session: a stopped session asks for nothing).
 pub stopped : &Graph -> &str -> Result (Vec Change) String
 stopped g session =
   | g.nodes.get (session) is Some s && s.kind == Kind::Agent =
     mut out = [Change::NodeUp (with_prop s "state" "stopped")].to_vec ()
     slots = ((g.edges.values ().filter (\e -> e.from == session && e.pred == "runs_in")).filter_map (\e -> g.nodes.get (e.to.as_str ()))).collect () : Vec (&Node)
     slots.iter ().for_each (\slot -> out.push (Change::NodeUp $ with_prop slot "state" "idle"))
+    (requests_of g session).into_iter ().for_each (\id -> out.push (Change::Gone id))
     Ok out
   | _                                                        = Err "{session}: no such session"
 
+-- The permission requests a session waits on: the ones that name it as
+-- their `session`, and the ones it `waits_for`.
+pub requests_of : &Graph -> &str -> Vec String
+requests_of g session =
+  named = ((g.nodes.values ().filter (\n -> n.kind == Kind::PermissionRequest && node_prop n "session" == Some (session.to_string ()))).map (\n -> n.id.clone ())).collect () : BTreeSet String
+  waited = (((g.edges.values ().filter (\e -> e.from == session && e.pred == "waits_for")).filter (\e -> (g.nodes.get (e.to.as_str ())).is_some_and (\n -> n.kind == Kind::PermissionRequest))).map (\e -> e.to.clone ())).collect () : BTreeSet String
+  (named.union (&waited)).cloned ().collect ()
+
+test "stopping a session that waits on a request retracts the request with it"
+  g = demo_graph ()
+  assert_eq! \-> requests_of (&g) "agent:s2" \-> ["perm:s2/2".to_string ()].to_vec ()
+  assert! \-> (requests_of (&g) "agent:s1").is_empty ()
+  cs = (stopped (&g) "agent:s2").expect "a session"
+  assert! \-> cs.contains (&Change::Gone ("perm:s2/2".to_string ()))
+  ds = ((cs.into_iter ().enumerate ()).map (\c -> crate::model::delta (1000000 + c.0 as u64) (crate::demo::now ()) c.1)).collect () : Vec Delta
+  after = crate::model::apply_all g (&ds)
+  assert! \-> !after.nodes.contains_key ("perm:s2/2")
+  assert_eq! \-> state_of (&after.nodes["agent:s2"]) \-> "stopped"
+  assert! \-> !(after.edges.values ().any (\e -> e.to == "perm:s2/2"))
+
+-- Whether `id` is one of a session's forks: `SESSION~fN` itself, not a
+-- fork's own turns (`SESSION~f3/1`) nor its forks (`SESSION~f3~f1`).
+pub is_fork_of : &str -> &str -> bool
+is_fork_of session id =
+  rest = (id.strip_prefix session).and_then (\r -> r.strip_prefix "~f")
+  rest.is_some_and (\r -> !r.is_empty () && r.chars ().all (\c -> c.is_ascii_digit ()))
 -- The facts a fork produces: a new session beside the old one (in the same
 -- slot or on the same host), `forked_from` the turn (or session) it came
 -- from; a retry or an edit also starts the new session's first turn, which
@@ -155,7 +189,7 @@ stopped g session =
 pub forked : &Graph -> &str -> Option String -> Option (String, Option String) -> i64 -> Result (Vec Change) String
 forked g session turn again at =
   | g.nodes.get (session) is Some s && s.kind == Kind::Agent =
-    n = ((g.nodes.keys ()).filter (\k -> k.starts_with (&format! \-> "{session}~f"))).count () + 1
+    n = ((g.nodes.keys ()).filter (\k -> is_fork_of session k)).count () + 1
     id = "{session}~f{n}"
     from = (turn.clone ()).unwrap_or (session.to_string ())
     running = again.is_some ()
@@ -262,6 +296,9 @@ start (it ScriptedCommands) slot =
   at = latest_of (&it.source) + 1000
   serial = (u64::try_from (at % 100000)).unwrap_or 0
   applied (&it.source) (move \g -> started (&g) (&slot) serial at)
+
+-- The scripted vpilot has no repositories: a start is a start, wherever.
+launch (it ScriptedCommands) slot _branch _dir = it.start slot
 
 @cfg test
 import id_effect::testing::run_test
@@ -397,3 +434,143 @@ test "the status line says where a command went, or who refused it and why"
   assert_eq! \-> said "Stop on x" "muninn over the mesh" (Ok ()) \-> "Stop on x: sent to muninn over the mesh"
   assert_eq! \-> said "Stop on x" "m" (Err (CommandError::Refused ("muninn: the signature is not by an operator's key".to_string ()))) \-> "Stop on x refused: muninn: the signature is not by an operator's key"
   assert_eq! \-> said "Stop on x" "m" (Err (CommandError::Offline ("muninn: dialling 100.64.0.7:7818: timed out".to_string ()))) \-> "Stop on x failed: could not reach muninn: dialling 100.64.0.7:7818: timed out"
+
+@cfg test
+scripted_tool : &Scripted -> CommandsTool
+scripted_tool s = CommandsTool $ Arc::new $ ScriptedCommands {
+  source = s.clone (),
+}
+
+-- What the status line says of an action on a node, sent to the scripted vpilot.
+@cfg test
+told : &Scripted -> &Node -> Action -> &str -> String
+told s n a text = said "it" "vpilot" (outcome (run_test $ perform (scripted_tool s) n a (text.to_string ())))
+
+-- A node's property in the scripted source's graph now.
+@cfg test
+prop_in : &Scripted -> &str -> &str -> Option String
+prop_in s id key = ((as_of (&log_of s) i64::MAX).nodes.get (id)).and_then (\n -> node_prop n key)
+
+test "a command's exit is its result: done, its own refusal, or what else stopped it as Offline"
+  assert_eq! \-> said "x" "v" (outcome (run_test $ id_effect::succeed (()))) \-> "x: sent to v"
+  assert_eq! \-> said "x" "v" (outcome (run_test $ fail $ CommandError::Refused ("no".to_string ()))) \-> "x refused: no"
+  died = said "x" "v" (outcome (run_test $ id_effect::die "boom"))
+  assert! \-> died.starts_with "x failed: could not reach " && died.contains "boom"
+
+test "scripted vpilot: each answer says how the request was answered, a reason or none"
+  p = demo_graph ().nodes["perm:s2/2"].clone ()
+  why = demo_source ()
+  assert_eq! \-> told (&why) (&p) Action::Deny " not on main " \-> "it: sent to vpilot"
+  assert_eq! \-> prop_in (&why) "perm:s2/2" "state" \-> None
+  assert_eq! \-> prop_in (&why) "agent:s2" "last answer" \-> Some ("denied".to_string ())
+  assert_eq! \-> prop_in (&why) "agent:s2" "state" \-> Some ("running".to_string ())
+  plain = demo_source ()
+  assert_eq! \-> told (&plain) (&p) Action::Deny "  " \-> "it: sent to vpilot"
+  assert_eq! \-> prop_in (&plain) "agent:s2" "last answer" \-> Some ("denied".to_string ())
+  always = demo_source ()
+  assert_eq! \-> told (&always) (&p) Action::AllowAlways "" \-> "it: sent to vpilot"
+  assert_eq! \-> prop_in (&always) "agent:s2" "last answer" \-> Some ("always allowed".to_string ())
+  once = demo_source ()
+  assert_eq! \-> told (&once) (&p) Action::Allow "" \-> "it: sent to vpilot"
+  assert_eq! \-> prop_in (&once) "agent:s2" "last answer" \-> Some ("allowed once".to_string ())
+  -- Answered, it is no waiting request any more.
+  assert_eq! \-> told (&once) (&p) Action::Deny "too late" \-> "it refused: perm:s2/2: not a waiting permission request"
+
+test "scripted vpilot: a prompt, an interrupt, a stop and a start arrive as the session's and the slot's facts"
+  s = demo_source ()
+  g = demo_graph ()
+  s1 = g.nodes["agent:s1"].clone ()
+  assert_eq! \-> told (&s) (&s1) Action::SendPrompt "rebase on main" \-> "it: sent to vpilot"
+  assert_eq! \-> prop_in (&s) "agent:s1" "last prompt" \-> Some ("rebase on main".to_string ())
+  assert_eq! \-> told (&s) (&s1) Action::Interrupt "" \-> "it: sent to vpilot"
+  assert_eq! \-> prop_in (&s) "agent:s1" "state" \-> Some ("waiting".to_string ())
+  assert_eq! \-> prop_in (&s) "agent:s1" "waits for" \-> Some ("a prompt".to_string ())
+  assert_eq! \-> told (&s) (&s1) Action::Interrupt "" \-> "it refused: agent:s1: no running turn to interrupt"
+  assert_eq! \-> told (&s) (&s1) Action::Stop "" \-> "it: sent to vpilot"
+  assert_eq! \-> prop_in (&s) "agent:s1" "state" \-> Some ("stopped".to_string ())
+  assert_eq! \-> prop_in (&s) "slot:drakkar/agent-1" "state" \-> Some ("idle".to_string ())
+  slot = g.nodes["slot:muninn/agent-2"].clone ()
+  assert_eq! \-> told (&s) (&slot) Action::Start "" \-> "it: sent to vpilot"
+  assert_eq! \-> prop_in (&s) "slot:muninn/agent-2" "state" \-> Some ("busy".to_string ())
+  after = as_of (&log_of (&s)) i64::MAX
+  fresh = (after.nodes.values ().find (\n -> n.id.starts_with "agent:new")).expect "the started session"
+  assert_eq! \-> state_of fresh \-> "running"
+  assert! \-> after.edges.values ().any (\e -> e.from == fresh.id && e.pred == "runs_in" && e.to == "slot:muninn/agent-2")
+  assert_eq! \-> told (&s) (&slot) Action::Start "" \-> "it refused: slot:muninn/agent-2: not an idle slot"
+  -- The form's start is the same start, whatever branch and directory it names.
+  c = ScriptedCommands {
+    source = demo_source (),
+  }
+  assert! \-> ((run_test $ c.launch ("slot:muninn/agent-2".to_string ()) ("fix/x".to_string ()) ("/work/x".to_string ())).into_result ()).is_ok ()
+  assert_eq! \-> prop_in (&c.source) "slot:muninn/agent-2" "state" \-> Some ("busy".to_string ())
+
+test "scripted vpilot: a fork of a session, and at a turn a fork, a retry and an edit, each start a session beside it"
+  s = demo_source ()
+  g = demo_graph ()
+  s2 = g.nodes["agent:s2"].clone ()
+  turn = with_prop (&g.nodes["turn:s2/1"]) "session" "agent:s2"
+  -- The whole session.
+  assert_eq! \-> told (&s) (&s2) Action::Fork "" \-> "it: sent to vpilot"
+  assert_eq! \-> prop_in (&s) "agent:s2~f1" "forked from" \-> Some ("agent:s2".to_string ())
+  assert_eq! \-> prop_in (&s) "agent:s2~f1" "waits for" \-> Some ("a prompt".to_string ())
+  -- Up to a turn.
+  assert_eq! \-> told (&s) (&turn) Action::Fork "" \-> "it: sent to vpilot"
+  assert_eq! \-> prop_in (&s) "agent:s2~f2" "forked from" \-> Some ("turn:s2/1".to_string ())
+  -- A retry of the session's first turn: from the session itself, the turn's prompt sent again.
+  assert_eq! \-> told (&s) (&turn) Action::Retry "" \-> "it: sent to vpilot"
+  assert_eq! \-> prop_in (&s) "agent:s2~f3" "forked from" \-> Some ("agent:s2".to_string ())
+  assert_eq! \-> prop_in (&s) "agent:s2~f3" "state" \-> Some ("running".to_string ())
+  assert_eq! \-> prop_in (&s) "agent:s2~f3/1" "prompt" \-> node_prop (&turn) "prompt"
+  -- An edit: the new words instead, trimmed.
+  assert_eq! \-> told (&s) (&turn) Action::Edit " refuse with 401 " \-> "it: sent to vpilot"
+  after = as_of (&log_of (&s)) i64::MAX
+  edited = (after.edges.values ().find (\e -> e.pred == "edits" && e.to == "turn:s2/1" && e.from.starts_with "agent:s2~f")).expect "the edited turn"
+  -- The retry's turn is no fork: the edit is the fourth.
+  assert_eq! \-> edited.from \-> "agent:s2~f4/1"
+  assert_eq! \-> node_prop (&after.nodes[edited.from.as_str ()]) "prompt" \-> Some ("refuse with 401".to_string ())
+  assert! \-> after.edges.values ().any (\e -> e.pred == "retries" && e.from == "agent:s2~f3/1" && e.to == "turn:s2/1")
+
+test "a branch needs the turn's session, any other command a session to go to"
+  s = demo_source ()
+  t = node "turn:x" (Kind::Other ("Turn".to_string ())) 1
+  assert_eq! \-> told (&s) (&t) Action::Retry "" \-> "it refused: turn:x: no session to branch"
+  assert_eq! \-> told (&s) (&t) Action::Fork "" \-> "it refused: turn:x: no session to branch"
+  h = node "host:x" Kind::Host 1
+  assert_eq! \-> told (&s) (&h) Action::Stop "" \-> "it refused: host:x: no session to send to"
+  assert_eq! \-> told (&s) (&h) Action::SendPrompt "hello" \-> "it refused: host:x: no session to send to"
+  gone = node "agent:gone" Kind::Agent 1
+  assert_eq! \-> told (&s) (&gone) Action::Stop "" \-> "it refused: agent:gone: no such session"
+  assert_eq! \-> told (&s) (&gone) Action::Fork "" \-> "it refused: agent:gone: no such session"
+  assert_eq! \-> told (&s) (&gone) Action::SendPrompt "hello" \-> "it refused: agent:gone: no such session"
+  assert_eq! \-> (log_of (&s)).len () \-> crate::demo::history ().len ()
+  c = scripted_tool (&s)
+  assert_eq! \-> c.0.name () \-> "scripted vpilot"
+  assert_eq! \-> (c.clone ()).0.name_for ("agent:s1".to_string ()) \-> "scripted vpilot"
+
+test "the turn before a turn is the session's latest earlier one; its first turn has none"
+  turn = Kind::Other ("Turn".to_string ())
+  cs = [Change::NodeUp (node "t:1" (turn.clone ()) 10), Change::EdgeUp (edge "t:1:p" "t:1" "agent:s1" "part_of" 10), Change::NodeUp (node "t:2" (turn.clone ()) 20), Change::EdgeUp (edge "t:2:p" "t:2" "agent:s1" "part_of" 20), Change::NodeUp (node "t:3" (turn.clone ()) 30), Change::EdgeUp (edge "t:3:p" "t:3" "agent:s1" "part_of" 30), Change::NodeUp (node "tool:x" Kind::Task 25), Change::EdgeUp (edge "tool:x:p" "tool:x" "agent:s1" "part_of" 25), Change::NodeUp (node "u:1" turn 26), Change::EdgeUp (edge "u:1:p" "u:1" "agent:s2" "part_of" 26)].to_vec ()
+  g = with_changes (&demo_graph ()) (&cs)
+  assert_eq! \-> turn_before (&g) "agent:s1" "t:3" \-> Some ("t:2".to_string ())
+  assert_eq! \-> turn_before (&g) "agent:s1" "t:2" \-> Some ("t:1".to_string ())
+  assert_eq! \-> turn_before (&g) "agent:s1" "t:1" \-> None
+  -- A turn the graph does not have: the session's last.
+  assert_eq! \-> turn_before (&g) "agent:s1" "t:9" \-> Some ("t:3".to_string ())
+
+test "a session's forks are SESSION~fN alone: not a fork's turns, its own forks, or the session"
+  assert! \-> is_fork_of "agent:s2" "agent:s2~f3"
+  assert! \-> !(is_fork_of "agent:s2" "agent:s2~f3/1")
+  assert! \-> !(is_fork_of "agent:s2" "agent:s2~f3~f1")
+  assert! \-> !(is_fork_of "agent:s2" "agent:s2")
+  assert! \-> !(is_fork_of "agent:s2" "agent:s2~f")
+
+test "after a retry the next fork is numbered on from the forks, not from the retry's turn"
+  g = demo_graph ()
+  retry = (forked (&g) "agent:s2" None (Some (("turn:s2/1".to_string (), None))) 9).expect "retries"
+  after = with_changes (&g) (&retry)
+  assert! \-> after.nodes.contains_key ("agent:s2~f1") && after.nodes.contains_key ("agent:s2~f1/1")
+  next = (forked (&after) "agent:s2" None None 10).expect "forks"
+  later = with_changes (&after) (&next)
+  second = (later.nodes.get ("agent:s2~f2")).expect "the second fork"
+  assert! \-> second.label.ends_with "fork 2"
+  assert! \-> !later.nodes.contains_key ("agent:s2~f3")
