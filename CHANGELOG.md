@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.0
+
+### Features
+
+- feat: the chain, the Columns view, host figures, one chat painter; id_vpilot v0.11.0 (#74) (0fb2459)
+
 ## 0.11.1
 
 ### Fixes and other changes
