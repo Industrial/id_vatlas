@@ -4,6 +4,7 @@
 #   devenv shell -- CMD   one command with the toolchain, no interactive shell
 #   devenv shell -- coverage   the tests under coverage, a table per .vlt, the gate
 #   devenv test           the gate CI runs: `check`, then `check-nix`
+#   devenv shell -- ci    every job of .github/workflows/ci.yml, before a push
 #
 # `check` is cargo only (the headless screenshot test needs no GPU and no
 # display); `check-nix` builds the flake's checks.
@@ -117,6 +118,35 @@
       set -euo pipefail
       git ls-files -z "*.nix" | xargs -0 alejandra --check --quiet
       nix flake check -L
+    '';
+    # Every job of .github/workflows/ci.yml, in its order, here: CI then only
+    # confirms. Run it before a push; the first job that fails ends it.
+    #   devenv     check (the tests plain, no scenarios, as CI runs them)
+    #   bdd        the scenarios
+    #   coverage   the tests under coverage, and its gate
+    #   flake      alejandra, nix flake check (the package's tests in the Nix
+    #              sandbox)
+    #   reproduce  the package built, and built again to compare
+    #   gitleaks   no secrets anywhere in history
+    ci.exec = ''
+      set -euo pipefail
+      cd "$DEVENV_ROOT"
+      job() { printf '\n== ci: %s ==\n' "$1" >&2; }
+      job devenv
+      CHECK_COVERAGE=0 CHECK_BDD=0 check
+      job bdd
+      bdd
+      job coverage
+      coverage
+      job flake
+      git ls-files -z "*.nix" | xargs -0 alejandra --check --quiet
+      nix flake check -L
+      job reproduce
+      nix build .#default -L --no-link
+      nix build .#default --rebuild -L --no-link
+      job gitleaks
+      gitleaks git --redact --no-banner .
+      printf '\n== ci: every job passed ==\n' >&2
     '';
   };
 
