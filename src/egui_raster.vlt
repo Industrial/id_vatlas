@@ -173,7 +173,7 @@ primitive px tex width height ppp p =
   | (&p.primitive) is egui::epaint::Primitive::Mesh mesh =
     clip = clipped p.clip_rect ppp width height
     image = tex.by.get (&mesh.texture_id)
-    (mesh.indices.chunks_exact 3).for_each (\t -> triangle (&mut *px) (width as usize) clip (corner (&mesh.vertices[t[0] as usize]) ppp) (corner (&mesh.vertices[t[1] as usize]) ppp) (corner (&mesh.vertices[t[2] as usize]) ppp) image)
+    ((mesh.indices.chunks 3).filter (\t -> t.len () == 3)).for_each (\t -> triangle (&mut *px) (width as usize) clip (corner (&mesh.vertices[t[0] as usize]) ppp) (corner (&mesh.vertices[t[1] as usize]) ppp) (corner (&mesh.vertices[t[2] as usize]) ppp) image)
   ()
 
 -- The primitives as a picture of `width` × `height` pixels: RGBA8, from

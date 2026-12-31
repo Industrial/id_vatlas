@@ -126,7 +126,12 @@ feeding hub =
   (fed.exit ()).map (move \e -> closed (&hub) e)
 
 took : Hub -> Vec Delta -> Effect () SourceError HNil
-took hub batch = suspend $ move \-> succeed $ taken (&hub) (batch.clone ())
+took hub batch = suspend $ move \-> landed (&hub) (batch.clone ())
+
+landed : &Hub -> Vec Delta -> Effect () SourceError HNil
+landed hub batch =
+  taken hub batch
+  succeed (())
 
 -- A batch into the state. What newly needs the person is kept for the
 -- dump under the test driver (`notice:{id}`); in the window it is the
@@ -180,3 +185,21 @@ test "a given state starts nothing; a batch from the subscription is an effect t
   exit = (took (still.clone ()) (crate::demo::scene_history "crowded")).block_on ()
   assert! \-> (exit.into_result ()).is_ok ()
   assert! \-> (read (&still)).graph.nodes.len () > n0
+
+test "started on a live source, the subscription takes its batches; cut, it says its end; under the driver what newly needs the person is kept"
+  clock = crate::clock::test_clock ()
+  base = crate::picture::scene_wiring "evening" Lens::Everything None 900.0 600.0
+  hub = hub_of (crate::probe::driven (Wiring {
+    live = true,
+    ...base
+  }) (&clock) 1400 900) (counted ()) true
+  cuts = (hub.wiring.shared.lock ().unwrap ().cuts.clone ()).expect "a source the driver holds"
+  offer = cuts.try_offer crate::probe::Cutting::Ended : Effect bool Never HNil
+  _ = offer.try_block_on ()
+  exit = (feeding (hub.clone ())).block_on ()
+  assert! \-> (exit.into_result ()).is_ok ()
+  assert_eq! \-> (read (&hub)).status \-> "no more facts: the source closed the subscription"
+  -- A batch with a new request: kept as a notice.
+  taken (&hub) (crate::demo::scene_history "crowded")
+  assert! \-> rev_of (&hub) > 2
+  started (&hub)

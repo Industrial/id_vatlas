@@ -236,7 +236,7 @@ stepped rig ctx cmd =
     mut events = [egui::Event::PointerMoved (at a), button a true egui::Modifiers::NONE].to_vec ()
     events.extend ((drag_path a b 8).into_iter ().map (\p -> egui::Event::PointerMoved (at p)))
     -- Let go outside the window, the shell never hears of it.
-    events.extend ((Some (button b false egui::Modifiers::NONE)).filter (\_e -> up))
+    events.extend (up.then_some (button b false egui::Modifiers::NONE))
     sent rig events
     Ok (ok_json (obj ([("from", point a), ("to", point b)].to_vec ())))
   | cmd is Cmd::Advance ms =

@@ -180,7 +180,7 @@ clicked : &mut egui::Ui -> &Piece -> egui::Rect -> Option String
 clicked ui p rect =
   | p.clicks && listed (&p.el) =
     r = (ui.interact rect ((egui_id (&p.el) rect).with "click") (egui::Sense::click ())).on_hover_cursor egui::CursorIcon::PointingHand
-    (Some (p.el.id.clone ())).filter (\_id -> r.clicked ())
+    (r.clicked ()).then_some (p.el.id.clone ())
   | _ = None
 
 -- A part's size in a row that is `over` too long: one that gives way is

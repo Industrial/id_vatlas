@@ -237,7 +237,7 @@ top_bar a =
     Part::Sub (view_switch a),
     Part::Sub (search a),
   ].to_vec ()
-  parts.extend (((Some (needs_pill need)).filter (\_p -> need > 0)).map Part::Sub)
+  parts.extend (((need > 0).then_some (needs_pill need)).map Part::Sub)
   -- The level of detail and the zoom are the graph's.
   parts.extend ((([level_control a, zoom_control a].to_vec ()).into_iter ().filter (\_p -> a.mode == ViewMode::Graph)).map Part::Sub)
   parts.push (Part::Sub (button (el "history-toggle" "span" (&classes "btn" history "on")) ([Part::Glyph Icon::History 14.0 tone, word "History" 12.5 400 tone].to_vec ()) history))
