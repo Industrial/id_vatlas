@@ -39,14 +39,21 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/mesh.vlt` | Another host's vpilot 0.8 over the mesh: its graph read and followed (`Pilot.query`, `Pilot.watch`, a hello heartbeat), its acts (`Pilot.act` through id_vpilot's client), the link (online, reconnecting, offline) |
 | `src/fleet.vlt` | Several sources as one: the merge (an id belongs to the first member that asserts it), routing commands to the member that owns the node, `--demo fleet` |
 | `src/demo.vlt` | The demo fleet's history and live script; the target morning (`--demo target`, docs/mockups/target) |
-| `src/ui.vlt` | The Dioxus components (`rsx!`) and the wiring to the effects |
+| `src/wiring.vlt` | What a shell is wired to (`Wiring`, `Shared`, the desk), the shortcuts (`shortcut`), the view switch, the status bar's lines: every shell's |
+| `src/probe.vlt` | The test driver's commands and answers (`Cmd`, `Probe`, `command_of`, `dump_json`), the canvas's probes, selectors and aims: every driver's |
+| `src/picture.vlt` | A shot (`Shot`), PNG, pixel helpers, the demo wirings a picture is taken of |
+| `src/ink.vlt` | The painters' shared geometry (crisp lines, arrow heads, dashes, where a glyph sits) |
+| `src/ui.vlt` | The Dioxus shell (feature `dioxus`): the components (`rsx!`) and the wiring to the effects |
+| `src/dx_columns.vlt` | The Dioxus shell's Columns view markup |
+| `src/dx_window.vlt` | The Dioxus shell's CPU window (Blitz on softbuffer), its wheel and focus |
 | `src/columns.vlt` | The Columns view (`ViewMode::Columns`, the top bar's view switch): `view` renders in the canvas's box in place of the canvas. Hosts › Sessions › Repositories › Branches › Files changed from the same graph and layout (`Layout.homes`, `Layout.places`), each column what belongs to the pick before it and only what a session uses (`layout::uses`: session → repository → branch → file, read from the graph alone), the picked session's chat, request and composer in the pane (the canvas's hotspots: `hotted`, `ui::hot_effect`), a picked file, and the New session form (`launch` into a host's idle VM slot). Its state is `Atlas.cols` |
 | `src/cpu.vlt` | The window's renderer: the CPU (default) or `--gpu`; on the CPU one vello_cpu scene for the shell and the canvas (the canvas's custom fill painted as our marks), shown through softbuffer |
 | `src/canvas.vlt` | The Blitz custom paint source for `--gpu`: our Vello renderer into a wgpu texture |
 | `src/shot.vlt` | The headless screenshot (the window's CPU renderer into an image) and its test |
 | `src/driver.vlt` | `--test-driver`: JSON commands on stdin (dump, click, key, type, wheel, drag, advance, snapshot), headless or in the window; the canvas's things as nodes |
+| `src/egui_*.vlt` | The egui shell (feature `egui`, `--shell egui`), all Voltaic: its files, seams and owners are in docs/decisions/0003-egui.md. `egui_look` (theme, fonts), `egui_ids` (`named`: an element's id), `egui_box` (`Piece`: a flex box), `egui_paint` (marks → epaint shapes), `egui_raster` (meshes filled on the CPU), `egui_edge` (the hub, the effects), `egui_shell` (the frame and the bars), `egui_canvas` (the Graph view), `egui_columns`, `egui_overlays`, `egui_drawers` (phase 2's), `egui_shot`, `egui_app`, `egui_driver` |
 | `src/cli.vlt` | Options and usage |
-| `src/app.vlt` | `main_code`: the window or a screenshot |
+| `src/app.vlt` | `main_code`: the window, the test driver or a screenshot, of the shell `--shell` picks (`window_by`, `driven_by`, `shot_by`) |
 | `spec/ids.md` | Every stable id, the canvas's node and hot ids, the driver's protocol and `data-anim` |
 | `e2e/` | Smokes over `--test-driver`: the demo (`driver-smoke.sh`, in `check`), a throwaway vpilot with a stand-in claude (`vpilot-smoke.sh`) |
 | `assets/` | The shell's CSS, the Inter and JetBrains Mono fonts and their licences |

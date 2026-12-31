@@ -1,0 +1,324 @@
+-- The Columns view in the Dioxus shell (`rsx!`): the five lists, the pane
+-- (the picked session's chat, a picked file, the New session form) and
+-- Start. What it shows and what a pick or a key does is src/columns.vlt's,
+-- which the egui shell reads too; this is only the markup and its handlers.
+
+import dioxus::prelude::*
+
+import crate::model::Node
+import crate::state::{Atlas, shown, with_status}
+import crate::wiring::Wiring
+
+rust
+  use crate::columns::*;
+
+-- The view, in the canvas's place. `paint` is the canvas's paint source
+-- (the chat pane is painted by it), `frame` the frame it is to paint.
+pub view : Wiring -> Signal Atlas -> &Atlas -> u64 -> u64 -> Element
+view w atlas a paint frame = rust
+  let picks = chain(a);
+  let lists: Vec<Element> = (0..5).map(|col| column(w.clone(), atlas, a, &picks, col)).collect();
+  let side = pane(w, atlas, a, paint, frame);
+  rsx! {
+      div { class: "columns", id: "columns",
+          div { class: "cols-head", id: "cols-head",
+              h2 { class: "columns-title", id: "columns-title", "Columns" }
+              span { class: "spacer" }
+              span { class: "hint", id: "cols-hint", "← → between columns · ↑ ↓ within · Enter picks" }
+          }
+          div { class: "cols-body",
+              div { class: "cols-list", id: "cols-list",
+                  for l in lists { {l} }
+              }
+              {side}
+          }
+      }
+  }
+
+-- One column: its heading with its count, its rows. Hosts with none says so.
+column : Wiring -> Signal Atlas -> &Atlas -> &Chain -> usize -> Element
+column w atlas a picks col = rust
+  let list = rows_in(a, picks, col);
+  let title = titles()[col];
+  let count = counted(&list);
+  let at = if a.cols.focus == col { Some(a.cols.row.min(list.len().saturating_sub(1))) } else { None };
+  let class = if at.is_some() { format!("col c{col} focus") } else { format!("col c{col}") };
+  // Over the sessions: the picked host's figures.
+  let card = if col == 1 { host_card(a) } else { None };
+  let none = col == 0 && list.is_empty();
+  rsx! {
+      div { class: "{class}", id: "col-{col}",
+          div { class: "col-head",
+              span { class: "col-title", "{title}" }
+              span { class: "col-count", id: "col-count-{col}", "{count}" }
+          }
+          if let Some(c) = card { {figures_card(c)} }
+          div { class: "col-rows",
+              if none { span { class: "col-none", id: "cols-none", "{no_hosts_line()}" } }
+              for (i, r) in list.into_iter().enumerate() {
+                  {row(w.clone(), atlas, col, r, at == Some(i))}
+              }
+          }
+      }
+  }
+
+-- One row. A host's ends with `host-sys`, under what it says: its figures
+-- ("cpu 23% · mem 66%" and two tiny bars; "stale · 45s ago", dimmed),
+-- empty without any.
+row : Wiring -> Signal Atlas -> usize -> Row -> bool -> Element
+row w atlas col r at = rust
+  let mut atlas = atlas;
+  let class = row_class(&r, at);
+  let id = row_id(&r);
+  let dotted = r.what == What::Item && col < 2;
+  let of_host = r.what == What::Item && col == 0;
+  let mine = r.clone();
+  let sys = sys_class(&r.gauge);
+  let bars: Vec<(String, String)> = r.gauge.iter().flat_map(|g| [g.cpu, g.mem]).flatten().map(|p| (bar_class(p), format!("width: {p:.0}%;"))).collect();
+  let sys_text = r.gauge.as_ref().map(|g| g.text.clone()).unwrap_or_default();
+  rsx! {
+      div { class: "{class}", id: "{id}",
+          onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = chosen(&w.shared, atlas.read().clone(), col, &mine); atlas.set(n); },
+          if dotted { span { class: "dot {r.tone}" } }
+          div { class: "row-text",
+              span { class: "row-title", "{r.title}" }
+              if !r.sub.is_empty() { span { class: "row-sub {r.tone}", "{r.sub}" } }
+              if of_host {
+                  span { class: "{sys}", id: "host-sys-{r.id}",
+                      if !sys_text.is_empty() { span { class: "sys-text", "{sys_text}" } }
+                      if !bars.is_empty() {
+                          span { class: "sys-bars",
+                              for (class, width) in bars { span { class: "{class}", span { class: "sys-fill", style: "{width}" } } }
+                          }
+                      }
+                  }
+              }
+          }
+          if !r.note.is_empty() { span { class: "row-note", "{r.note}" } }
+      }
+  }
+
+-- The picked host's figures, whole, over its sessions: a line a figure
+-- (its label, its bar, what it says), CPU's and memory's with their last
+-- readings as a sparkline; stale ones dimmed, saying how old they are.
+figures_card : HostCard -> Element
+figures_card c = rust
+  let stale = !c.note.is_empty();
+  let cells: Vec<_> = c.cells.iter().map(|cl| {
+      let bar = cl.bar.map(|p| (bar_class(p), format!("width: {p:.0}%;")));
+      let ticks: Vec<String> = card_trail(&c, cl.key).into_iter().map(|v| format!("height: {:.1}px;", spark_px(v))).collect();
+      (cl.clone(), bar, ticks)
+  }).collect();
+  rsx! {
+      div { class: if stale { "host-card stale" } else { "host-card" }, id: "host-card",
+          div { class: "card-head",
+              span { class: "card-title", id: "host-card-title", "{c.name}" }
+              if stale { span { class: "card-note", id: "host-card-note", "{c.note}" } }
+          }
+          for (cl, bar, ticks) in cells {
+              div { class: "sys-cell", id: "host-card-{cl.key}",
+                  div { class: "sys-line",
+                      span { class: "sys-label", "{cl.label}" }
+                      span { class: "sys-value", "{cl.text}" }
+                  }
+                  if let Some((class, width)) = bar {
+                      div { class: "sys-line",
+                          span { class: "{class}", span { class: "sys-fill", style: "{width}" } }
+                          if ticks.len() >= 2 {
+                              span { class: "sys-spark",
+                                  for height in ticks { span { class: "sys-tick", style: "{height}" } }
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+      }
+  }
+
+-- The pane: the New session form, a picked file, else the picked session.
+pane : Wiring -> Signal Atlas -> &Atlas -> u64 -> u64 -> Element
+pane w atlas a paint frame = rust
+  let h = host(a).unwrap_or_default();
+  if a.cols.pane == Pane::New && a.as_of.is_none() && !h.is_empty() {
+      return form_pane(w, atlas, a, h);
+  }
+  let file = a.cols.file.clone().filter(|_f| a.cols.pane == Pane::File).and_then(|f| shown(a).nodes.get(&f).cloned());
+  if let Some(f) = file {
+      return file_pane(atlas, a, f);
+  }
+  match chat_shown(a) {
+      Some(_) => chat_pane(w, atlas, paint, frame),
+      None => rsx! {
+          div { class: "cols-pane", id: "cols-pane",
+              p { class: "pane-empty", id: "cols-empty", "No session picked. Pick one, or start a new one." }
+          }
+      },
+  }
+
+-- The picked session's chat: the canvas's open card, painted in the pane
+-- (`pane_marks`; the painter is the graph canvas's own, src/cpu.vlt). Its
+-- composer and its reason field are the shell's text boxes laid over it,
+-- as over a card (src/ui.vlt, `composer`); a click runs the hotspot under
+-- it, the pointer over a prompt shows its fork, retry and edit.
+chat_pane : Wiring -> Signal Atlas -> u64 -> u64 -> Element
+chat_pane w atlas paint frame = rust
+  let mut atlas = atlas;
+  let (w_up, s_move) = (w.clone(), w.shared.clone());
+  rsx! {
+      div { class: "cols-pane chat", id: "cols-pane",
+          canvas { id: "cols-chat", "src": paint, "data-frame": "{frame}",
+              onmousemove: move |e: Event<MouseData>| {
+                  let p = e.client_coordinates();
+                  let a0 = crate::ui::current(atlas, &s_move);
+                  let t = crate::state::hover_under(&a0, p.x - crate::ui::canvas_left(), p.y - crate::ui::canvas_top());
+                  if t != a0.chat.hovered {
+                      atlas.set(crate::state::with_hover(a0, t));
+                  }
+              },
+              onmouseup: move |e: Event<MouseData>| {
+                  let p = e.client_coordinates();
+                  pane_clicked(w_up.clone(), atlas, p.x - crate::ui::canvas_left(), p.y - crate::ui::canvas_top());
+              },
+          }
+      }
+  }
+
+-- A click in the chat pane, at a point of the canvas's box: the hotspot
+-- under it, as on the graph (the state's part, then the shell's command).
+-- Off every hotspot it is nothing: the pane has no box to select.
+pane_clicked : Wiring -> Signal Atlas -> f64 -> f64 -> ()
+pane_clicked w atlas x y = rust
+  let mut atlas = atlas;
+  let a0 = crate::ui::current(atlas, &w.shared);
+  let Some(h) = crate::state::hot_under(&a0, x, y) else {
+      return;
+  };
+  atlas.set(crate::state::hotted(a0.clone(), &h, x, y));
+  crate::ui::hot_effect(w, atlas, &a0, h)
+
+-- A picked file: its path, what the calls that touched it kept, and the
+-- way back to the chat.
+file_pane : Signal Atlas -> &Atlas -> Node -> Element
+file_pane atlas a f = rust
+  let mut atlas = atlas;
+  let parts: Vec<(String, Vec<(&'static str, String)>)> = file_text(a, &f.id)
+      .into_iter()
+      .map(|l| (l.note, l.text.lines().map(|t| (diff_class(t), t.to_string())).collect()))
+      .collect();
+  let none = parts.is_empty();
+  let note = chip_note(&f);
+  rsx! {
+      div { class: "cols-pane", id: "cols-pane",
+          div { class: "pane-head", id: "cols-file-head",
+              span { class: "btn", id: "cols-back", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = to_chat(atlas.read().clone()); atlas.set(n); }, "Back to the chat" }
+              span { class: "pane-title mono", id: "cols-file-path", "{f.label}" }
+              span { class: "row-note", "{note}" }
+          }
+          div { class: "pane-thread", id: "cols-file",
+              if none { p { class: "pane-empty", id: "cols-file-none", "The graph keeps no change of this file." } }
+              for part in parts {
+                  div { class: "turn tool",
+                      span { class: "turn-note", "{part.0}" }
+                      div { class: "diff mono",
+                          for l in part.1 {
+                              div { class: "{l.0}", "{l.1}" }
+                          }
+                      }
+                  }
+              }
+          }
+      }
+  }
+
+-- The New session form: where it works, its branch, its first prompt, and
+-- Start: in the host's idle slot, or (none idle) not at all.
+form_pane : Wiring -> Signal Atlas -> &Atlas -> String -> Element
+form_pane w atlas a h = rust
+  let mut atlas = atlas;
+  let name = label_of(a, &h);
+  let form = a.cols.form.clone();
+  let free = free_slot(a, &h);
+  let can = free.is_some();
+  let off = !can;
+  let none = no_slot_line(&name);
+  let kept = format!("Kept for the next session on {name}.");
+  let fields = [
+      ("cols-new-dir", "Directory", form.dir.clone().unwrap_or_default(), kept),
+      ("cols-new-branch", "Branch (optional)", form.branch.clone(), "Empty: a branch of the session's own.".to_string()),
+      ("cols-new-prompt", "First prompt", form.prompt.clone(), "Put in the new session's composer once it is up: yours to send.".to_string()),
+  ];
+  let w_start = w.clone();
+  let beside = from_line(&form);
+  rsx! {
+      div { class: "cols-pane", id: "cols-pane",
+          div { class: "pane-head", id: "cols-new-head",
+              span { class: "pane-title", id: "cols-new-title", "New session on {name}" }
+          }
+          div { class: "pane-form", id: "cols-new-form",
+              if let Some(line) = beside { span { class: "row-sub waiting", id: "cols-new-from", "{line}" } }
+              for (i, (id, label, value, hint)) in fields.into_iter().enumerate() {
+                  {field(w.clone(), atlas, i, id, label, value, hint)}
+              }
+              if let Some(slot) = free {
+                  span { class: "row-sub", id: "cols-new-slot", "Starts in {slot.label}, a free VM slot." }
+              } else {
+                  span { class: "row-sub waiting", id: "cols-new-none", "{none}" }
+              }
+              div { class: "btns",
+                  span { class: if can { "btn start pri" } else { "btn start off" }, id: "cols-start", "aria-disabled": "{off}",
+                      onclick: move |e: Event<MouseData>| { e.stop_propagation(); start(w_start.clone(), atlas); },
+                      "Start"
+                  }
+                  span { class: "btn", id: "cols-cancel", onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = to_chat(atlas.read().clone()); atlas.set(n); }, "Cancel" }
+              }
+          }
+      }
+  }
+
+-- One field of the form. Its keys are its own: no shortcut fires under it.
+field : Wiring -> Signal Atlas -> usize -> &'static str -> &'static str -> String -> String -> Element
+field w atlas i id label value hint = rust
+  let mut atlas = atlas;
+  let s_key = w.shared.clone();
+  rsx! {
+      div { class: "field",
+          span { class: "field-label", "{label}" }
+          input { class: "cols-input", id: "{id}", r#type: "text", value: "{value}",
+              oninput: move |e: Event<FormData>| { let n = typed(atlas.read().clone(), i, e.value()); atlas.set(n); },
+              onkeydown: move |e: Event<KeyboardData>| crate::ui::keyed(w.clone(), atlas, s_key.clone(), &e, None, true),
+          }
+          span { class: "row-sub", "{hint}" }
+      }
+  }
+
+-- Start: the directory is kept for the host, the session is started in the
+-- host's idle slot on the form's branch, and the form closes; a refusal
+-- brings it back, with why in the status bar. With no idle slot it does
+-- nothing: a session on the host itself is never started from here.
+start : Wiring -> Signal Atlas -> ()
+start w atlas = rust
+  let mut atlas = atlas;
+  let a0 = settled(atlas.read().clone());
+  let Some((h, slot)) = host(&a0).and_then(|h| free_slot(&a0, &h).map(|s| (h, s))) else {
+      return;
+  };
+  let form = a0.cols.form.clone();
+  let dir = form.dir.clone().unwrap_or_default().trim().to_string();
+  if let (Some(f), false) = (dirs_file(&w.shared), dir.is_empty()) {
+      dir_keep_in(&f, &h, &dir);
+  }
+  let label = format!("Start session on {}", slot.label);
+  atlas.set(begun(a0, &slot.id));
+  spawn(async move {
+      let to = w.commands.0.name_for(slot.id.clone());
+      let there = expanded(&dir, crate::app::home_dir());
+      let exit = id_effect::Runtime::global().run(w.commands.0.launch(slot.id.clone(), form.branch.trim().to_string(), there)).await;
+      let result = crate::commands::outcome(exit);
+      let failed = result.is_err();
+      let mut next = with_status(atlas.read().clone(), crate::commands::said(&label, &to, result));
+      if failed {
+          next = unstarted(next);
+      }
+      atlas.set(next);
+  })

@@ -69,6 +69,10 @@
       set -euo pipefail
       cargo fmt --check
       cargo clippy --locked --all-targets --features bdd -- -D warnings
+      # Each shell alone (docs/decisions/0003-egui.md): the release with one
+      # of them removed has to build.
+      cargo check --locked --no-default-features --features egui --lib --bins
+      cargo check --locked --no-default-features --features dioxus --lib --bins
       # The tests, run once: under coverage with its gate (bin/coverage), or
       # plain with CHECK_COVERAGE=0 (CI, where the coverage job is the gate).
       if [ "''${CHECK_COVERAGE:-1}" = 0 ]; then
@@ -79,6 +83,8 @@
       # The test driver end to end: the binary, over its JSON lines (headless).
       cargo build --locked --bin vatlas
       e2e/driver-smoke.sh "''${CARGO_TARGET_DIR:-target}/debug/vatlas"
+      # The egui shell's driver: the same lines and ids (headless).
+      e2e/egui-smoke.sh "''${CARGO_TARGET_DIR:-target}/debug/vatlas"
       # The BDD scenarios (fails on a FAIL or an XPASS; coverage printed);
       # CI runs them in a job of their own (CHECK_BDD=0 here).
       if [ "''${CHECK_BDD:-1}" = 1 ]; then
@@ -113,6 +119,24 @@
         exec cargo test --locked --features bdd --test vbdd
       fi
       exec cargo test --locked --features bdd --test vbdd -- vbdd "$@"
+    '';
+    # The scenarios the egui shell passes already (`--shell egui`, by
+    # $VATLAS_BDD_SHELL: spec/driver.vlt): the canvas's zoom and pan, the top
+    # bar's level, pill and buttons, the view switch, the rail. A list that
+    # only grows, to the whole tree at the take-over
+    # (docs/decisions/0003-egui.md); with arguments, `vbdd ARGS` on egui.
+    bdd-egui.exec = ''
+      set -euo pipefail
+      cd "$DEVENV_ROOT"
+      export VATLAS_BDD_SHELL=egui
+      if [ $# -gt 0 ]; then
+        exec bdd "$@"
+      fi
+      for scenarios in canvas/zoom canvas/camera/pan views/level views/switch/key \
+        views/switch/kept keyboard/back-forward/buttons keyboard/shortcuts/fit \
+        keyboard/shortcuts/lens-keys permissions/needs/pill lenses/rail/picks; do
+        bdd run --filter "$scenarios"
+      done
     '';
     check-nix.exec = ''
       set -euo pipefail

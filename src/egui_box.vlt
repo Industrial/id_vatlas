@@ -1,0 +1,324 @@
+-- The boxes the egui shell's bars are made of: a `Piece` is an element (its
+-- id, classes and tag, src/egui_ids.vlt) with a box (padding, fill, outline,
+-- corners) and its parts in a row or a column: icons, words, gaps, rules
+-- and other pieces. It is what a `div` or a `span` with flex is in the
+-- Dioxus shell's CSS (assets/atlas.css), and a bar is written as its pieces
+-- with the CSS's numbers.
+--
+-- A piece is data: what a bar shows is decided in Voltaic and can be read
+-- in a test without a frame. `shown` lays one out in a rectangle, paints
+-- it, names every element in it and answers the id of the one clicked;
+-- what a click does is its owner's (`egui_shell::clicked`).
+
+import crate::egui_ids::{El, egui_id, listed, named}
+import crate::egui_look::colour
+import crate::egui_paint::{area, icon, measured, pos, stroke, text_on}
+import crate::icons::Icon
+import crate::scene::Align
+import crate::theme::Rgba
+
+@derive Debug Clone PartialEq
+pub data Part
+  -- An icon: which, its size, its colour.
+  = Glyph Icon f64 Rgba
+  -- Text: what, its size, its weight (src/scene.vlt's `mono` for code), its colour.
+  | Word String f64 u16 Rgba
+  -- Room along the row or column.
+  | Space f64
+  -- The room that is left, all of it: what follows is pushed to the end.
+  | Grow
+  -- A disc: its diameter, its colour.
+  | Dot f64 Rgba
+  -- A filled bar: its width, its height, its colour.
+  | Rule f64 f64 Rgba
+  -- A piece inside this one.
+  | Sub Piece
+  -- A piece over this one's top right corner, 3 px in (a badge): no room taken.
+  | Badge Piece
+
+@derive Debug Clone PartialEq
+pub data Piece
+  pub el     El
+  pub parts  (Vec Part)
+  -- A column (the rail), else a row.
+  pub down   bool
+  -- Padding: left, top, right, bottom.
+  pub pad    (f64, f64, f64, f64)
+  -- Between two parts.
+  pub gap    f64
+  -- A fixed width and height; else its content's and its padding.
+  pub wide   (Option f64)
+  pub high   (Option f64)
+  -- The box: its fill, its outline (1 px, inside), its corners.
+  pub fill   Rgba
+  pub line   Rgba
+  pub radius f64
+  -- Whether a click on it is its own.
+  pub clicks bool
+  -- Whether it gives way when its row is too long for its room: it gets
+  -- what is left and cuts what it shows there (CSS's `min-width: 0;
+  -- overflow: hidden`: the breadcrumbs).
+  pub gives  bool
+
+-- A row of parts with no box.
+pub piece : El -> Vec Part -> Piece
+piece e parts = Piece {
+  el = e,
+  parts,
+  down = false,
+  pad = (0.0, 0.0, 0.0, 0.0),
+  gap = 0.0,
+  wide = None,
+  high = None,
+  fill = 0,
+  line = 0,
+  radius = 0.0,
+  clicks = false,
+  gives = false,
+}
+
+pub word : &str -> f64 -> u16 -> Rgba -> Part
+word t size weight c = Part::Word (t.to_string ()) size weight c
+
+-- What a piece says: its element's text, else its words and its pieces'
+-- (badges too), a space between them.
+pub words_of : &Piece -> String
+words_of p =
+  | !p.el.text.is_empty () = p.el.text.clone ()
+  | _ = (((p.parts.iter ().filter_map (\q -> part_words q)).filter (\t -> !t.is_empty ())).collect () : Vec String).join " "
+
+part_words : &Part -> Option String
+part_words q =
+  | q is Part::Word t _s _w _c = Some (t.clone ())
+  | q is Part::Sub k           = Some (words_of k)
+  | q is Part::Badge k         = Some (words_of k)
+  | _                          = None
+
+-- Every element of a piece, itself first, in the order they are shown.
+pub elements : &Piece -> Vec El
+elements p =
+  mut out = [crate::egui_ids::saying (p.el.clone ()) (&words_of p)].to_vec ()
+  p.parts.iter ().for_each (\q -> out.extend (part_elements q))
+  out
+
+part_elements : &Part -> Vec El
+part_elements q =
+  | q is Part::Sub k   = elements k
+  | q is Part::Badge k = elements k
+  | _                  = Vec::new ()
+
+-- Whether a part takes room in its row.
+flows : &Part -> bool
+flows q =
+  | q is Part::Badge _k = false
+  | _                   = true
+
+-- A line of text's height: the font's own, whatever the text.
+line_height : &egui::Context -> f64 -> u16 -> f64
+line_height ctx size weight = f64::from (ctx.fonts_mut (\f -> f.row_height (&crate::egui_look::font size weight)))
+
+-- A part's size, in a column (`down`) or a row.
+part_size : &egui::Context -> &Part -> bool -> (f64, f64)
+part_size ctx q down =
+  | q is Part::Glyph _i s _c  = (*s, *s)
+  | q is Part::Word t s w _c  = (measured ctx (t.as_str ()) (*s) (*w), line_height ctx (*s) (*w))
+  | q is Part::Space s && down = (0.0, *s)
+  | q is Part::Space s        = (*s, 0.0)
+  | q is Part::Dot d _c       = (*d, *d)
+  | q is Part::Rule w h _c    = (*w, *h)
+  | q is Part::Sub k          = size_of ctx k
+  | _                         = (0.0, 0.0)
+
+-- What a piece's parts take: along the row (or column) their sizes and
+-- the gaps between them, across it the largest.
+content : &egui::Context -> &Piece -> (f64, f64)
+content ctx p =
+  sizes = ((p.parts.iter ().filter (\q -> flows q)).map (\q -> part_size ctx q p.down)).collect () : Vec (f64, f64)
+  gaps = p.gap * ((sizes.len ().max 1 - 1) as f64)
+  wide = (sizes.iter ().map (\s -> s.0)).fold 0.0 (\a b -> either p.down (f64::max a b) (a + b))
+  high = (sizes.iter ().map (\s -> s.1)).fold 0.0 (\a b -> either p.down (a + b) (f64::max a b))
+  (wide + either p.down 0.0 gaps, high + either p.down gaps 0.0)
+
+either : bool -> f64 -> f64 -> f64
+either yes a b =
+  | yes = a
+  | _   = b
+
+-- A piece's size: fixed, else its content's and its padding.
+pub size_of : &egui::Context -> &Piece -> (f64, f64)
+size_of ctx p =
+  inner = content ctx p
+  (p.wide.unwrap_or (inner.0 + p.pad.0 + p.pad.2), p.high.unwrap_or (inner.1 + p.pad.1 + p.pad.3))
+
+-- A piece in a rectangle: its box painted, its parts laid out in it (in the
+-- middle across; along, from the start, or in the middle when nothing
+-- grows), every element named. The id of the clicked element, if any.
+pub shown : &mut egui::Ui -> &Piece -> egui::Rect -> Option String
+shown ui p rect =
+  -- Its own click first: what is inside it is over it.
+  own = clicked ui p rect
+  | (p.fill & 0xff) != 0 || (p.line & 0xff) != 0 =
+    _ = ui.painter ().add (egui::Shape::Rect (egui::epaint::RectShape::new rect (p.radius as f32) (colour p.fill) (stroke 1.0 p.line) egui::StrokeKind::Inside))
+  named ui rect (&crate::egui_ids::saying (p.el.clone ()) (&words_of p))
+  inner = content (ui.ctx ()) p
+  along = either p.down (f64::from (rect.height ()) - p.pad.1 - p.pad.3 - inner.1) (f64::from (rect.width ()) - p.pad.0 - p.pad.2 - inner.0)
+  grows = (p.parts.iter ().filter (\q -> **q == Part::Grow)).count ()
+  spare =
+    | grows > 0 = (along / (grows as f64)).max 0.0
+    | _         = 0.0
+  -- With nothing growing the content is in the middle; too long, it starts at the start.
+  lead =
+    | grows > 0 = 0.0
+    | _         = (along / 2.0).max 0.0
+  over = (-along).max 0.0
+  start = either p.down (f64::from rect.min.y + p.pad.1) (f64::from rect.min.x + p.pad.0) + lead
+  done = p.parts.iter ().fold ((start, None)) (\acc q -> laid (&mut *ui) p rect (spare, over) acc q)
+  done.1.or own
+
+-- Whether the piece itself was clicked.
+clicked : &mut egui::Ui -> &Piece -> egui::Rect -> Option String
+clicked ui p rect =
+  | p.clicks && listed (&p.el) =
+    r = (ui.interact rect ((egui_id (&p.el) rect).with "click") (egui::Sense::click ())).on_hover_cursor egui::CursorIcon::PointingHand
+    (r.clicked ()).then_some (p.el.id.clone ())
+  | _ = None
+
+-- A part's size in a row that is `over` too long: one that gives way is
+-- that much shorter.
+shrunk : (f64, f64) -> &Part -> bool -> f64 -> (f64, f64)
+shrunk s q down over =
+  | q is Part::Sub k && k.gives && down = (s.0, (s.1 - over).max 0.0)
+  | q is Part::Sub k && k.gives         = ((s.0 - over).max 0.0, s.1)
+  | _                                   = s
+
+-- One part laid at the cursor: where the next one goes, and what was
+-- clicked so far. `room`: what a growing part gets, and how much too long
+-- the row is.
+laid : &mut egui::Ui -> &Piece -> egui::Rect -> (f64, f64) -> (f64, Option String) -> &Part -> (f64, Option String)
+laid ui p rect room acc q =
+  spare = room.0
+  s = shrunk (part_size (ui.ctx ()) q p.down) q p.down room.1
+  -- The middle across: of the box inside its padding.
+  mid = either p.down (f64::from (rect.min.x + rect.max.x) / 2.0 + (p.pad.0 - p.pad.2) / 2.0) (f64::from (rect.min.y + rect.max.y) / 2.0 + (p.pad.1 - p.pad.3) / 2.0)
+  at =
+    | p.down = ((mid - s.0 / 2.0).floor (), acc.0.round ())
+    | _      = (acc.0.round (), (mid - s.1 / 2.0).floor ())
+  | q is Part::Badge k =
+    ks = size_of (ui.ctx ()) k
+    hit = shown ui k (area (f64::from rect.max.x - 3.0 - ks.0) (f64::from rect.min.y + 3.0) ks.0 ks.1)
+    (acc.0, acc.1.or hit)
+  | q is Part::Grow = (acc.0 + spare + p.gap, acc.1)
+  | _ =
+    hit = part_shown ui q at s
+    (acc.0 + either p.down s.1 s.0 + p.gap, acc.1.or hit)
+
+-- One part painted with its corner at `at`.
+part_shown : &mut egui::Ui -> &Part -> (f64, f64) -> (f64, f64) -> Option String
+part_shown ui q at s =
+  | q is Part::Glyph i size c =
+    ui.painter ().extend (icon (*i) at.0 at.1 (*size) (*c))
+    None
+  | q is Part::Word t size w c =
+    _ = ui.painter ().add (text_on (ui.ctx ()) (t.as_str ()) at.0 (at.1 + s.1 / 2.0) (*size) (*c) (*w) Align::Start false)
+    None
+  | q is Part::Dot d c =
+    _ = ui.painter ().add (egui::Shape::circle_filled (pos (at.0 + *d / 2.0) (at.1 + *d / 2.0)) ((*d / 2.0) as f32) (colour (*c)))
+    None
+  | q is Part::Rule w h c =
+    _ = ui.painter ().add (egui::Shape::rect_filled (area at.0 at.1 (*w) (*h)) 0.0 (colour (*c)))
+    None
+  | q is Part::Sub k && k.gives =
+    -- What does not fit in its room is cut.
+    all = ui.clip_rect ()
+    ui.set_clip_rect (all.intersect (area at.0 at.1 s.0 s.1))
+    hit = shown ui k (area at.0 at.1 s.0 s.1)
+    ui.set_clip_rect all
+    hit
+  | q is Part::Sub k = shown ui k (area at.0 at.1 s.0 s.1)
+  | _ = None
+
+-- A frame of `ui` in a context with vatlas's fonts, 400 × 200: for tests
+-- of what is laid out.
+@cfg test
+pub in_frame : (&mut egui::Ui -> ()) -> ()
+in_frame ui =
+  ctx = crate::egui_paint::fonts_ready ()
+  mut out = ctx.run_ui (egui::RawInput {
+    screen_rect = Some (egui::Rect::from_min_size egui::Pos2::ZERO (egui::vec2 400.0 200.0)),
+    ...egui::RawInput::default ()
+  }) (\u -> ui u)
+  out.textures_delta.clear ()
+  ()
+
+@cfg test
+sample : Piece
+sample =
+  badge = Piece {
+    high = Some 15.0,
+    wide = Some 15.0,
+    fill = crate::theme::amber (),
+    ...piece (crate::egui_ids::el "" "span" "b") ([word "2" 10.0 700 (crate::theme::amberink ())].to_vec ())
+  }
+  inner = Piece {
+    clicks = true,
+    pad = (10.0, 0.0, 10.0, 0.0),
+    high = Some 28.0,
+    gap = 6.0,
+    ...piece (crate::egui_ids::el "view-graph" "span" "vb v-graph on") ([Part::Glyph Icon::Mesh 14.0 (crate::theme::accent ()), word "Graph" 12.0 600 (crate::theme::accent ()), Part::Badge badge].to_vec ())
+  }
+  Piece {
+    pad = (1.0, 1.0, 1.0, 1.0),
+    line = crate::theme::line (),
+    radius = 7.0,
+    ...piece (crate::egui_ids::el "view" "div" "seg pick") ([Part::Sub inner, Part::Rule 1.0 28.0 (crate::theme::line ()), Part::Dot 7.0 (crate::theme::green ()), Part::Space 4.0, Part::Grow, word "end" 12.0 400 (crate::theme::fg ())].to_vec ())
+  }
+
+test "a piece says its words, its pieces' too; its elements are itself and those inside it, in order"
+  p = sample ()
+  assert_eq! \-> words_of (&p) \-> "Graph 2 end"
+  got = ((elements (&p)).iter ().map (\e -> (e.id.clone (), e.text.clone ()))).collect () : Vec (String, String)
+  assert_eq! \-> got \-> [("view".to_string (), "Graph 2 end".to_string ()), ("view-graph".to_string (), "Graph 2".to_string ()), (String::new (), "2".to_string ())].to_vec ()
+  said = Piece {
+    el = crate::egui_ids::saying (p.el.clone ()) "its own",
+    ...p
+  }
+  assert_eq! \-> words_of (&said) \-> "its own"
+
+test "a piece is as large as its parts, its gaps and its padding; a fixed size is kept; a column adds heights"
+  ctx = crate::egui_paint::fonts_ready ()
+  row = Piece {
+    gap = 5.0,
+    pad = (10.0, 2.0, 10.0, 2.0),
+    ...piece (crate::egui_ids::el "a" "div" "") ([Part::Dot 7.0 0xffffffff, Part::Rule 20.0 3.0 0xffffffff, Part::Space 4.0].to_vec ())
+  }
+  assert_eq! \-> size_of (&ctx) (&row) \-> (7.0 + 5.0 + 20.0 + 5.0 + 4.0 + 20.0, 7.0 + 4.0)
+  column = Piece {
+    down = true,
+    wide = Some 56.0,
+    ...row.clone ()
+  }
+  assert_eq! \-> size_of (&ctx) (&column) \-> (56.0, 7.0 + 5.0 + 3.0 + 5.0 + 4.0 + 4.0)
+  -- A badge takes no room; a word is as wide as it is laid out.
+  s = size_of (&ctx) (&sample ())
+  assert! \-> s.0 > 60.0 && s.1 == 30.0
+
+test "a piece that gives way is shorter by what its row is too long, never under nothing; the others keep their size"
+  giving = Part::Sub Piece {
+    gives = true,
+    ...sample ()
+  }
+  assert_eq! \-> shrunk (100.0, 30.0) (&giving) false 40.0 \-> (60.0, 30.0)
+  assert_eq! \-> shrunk (100.0, 30.0) (&giving) false 400.0 \-> (0.0, 30.0)
+  assert_eq! \-> shrunk (100.0, 30.0) (&giving) true 10.0 \-> (100.0, 20.0)
+  assert_eq! \-> shrunk (100.0, 30.0) (&Part::Sub (sample ())) false 40.0 \-> (100.0, 30.0)
+  -- In a row too short for it, it is laid out and cut.
+  row = piece (crate::egui_ids::el "row" "div" "") ([giving, Part::Sub (sample ())].to_vec ())
+  in_frame (\ui -> assert_eq! \-> shown ui (&row) (area 0.0 0.0 150.0 30.0) \-> None)
+
+test "shown in a frame, a piece paints and nothing is clicked without a pointer"
+  in_frame (\ui -> assert_eq! \-> shown ui (&sample ()) (area 10.0 10.0 300.0 30.0) \-> None)
+  column = Piece {
+    down = true,
+    ...sample ()
+  }
+  in_frame (\ui -> assert_eq! \-> shown ui (&column) (area 10.0 10.0 100.0 180.0) \-> None)

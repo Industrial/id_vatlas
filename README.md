@@ -71,6 +71,13 @@ paint hook puts the canvas. Written in
 [Voltaic](https://github.com/Industrial/voltaic) on
 [id_effect](https://github.com/Industrial/id_effect).
 
+The shell is moving to [egui](https://github.com/emilk/egui) on OpenGL (glow),
+written in Voltaic like the rest
+([docs/decisions/0003-egui.md](docs/decisions/0003-egui.md)). Both are built;
+`--shell egui` opens the new one, which so far has the bars and the Graph
+view, read-only with pan and zoom. Dioxus is the default until the port is
+whole.
+
 ## Screenshots
 
 Rendered headlessly by `vatlas --screenshot`, from the real program. Since 0.9

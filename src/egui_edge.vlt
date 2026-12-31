@@ -1,0 +1,205 @@
+-- The egui shell's edge: where the effects meet the window. egui paints a
+-- frame from the state as it is; what changes the state between frames (a
+-- batch from the source, a command's answer, a timer) is an id_effect
+-- effect that writes into the `Hub` and wakes the window (`Waker`: egui's
+-- `request_repaint`). eframe owns the event loop; nothing here loops,
+-- sleeps or starts a thread: effects are root fibers on the tokio runtime
+-- the graph client owns (`launched`, the one place an effect is started).
+--
+-- Every change is one of the state's pure transitions (src/state.vlt,
+-- src/nav.vlt) applied under the lock (`changed`), so a frame's clicks and
+-- a fiber's batches never overwrite each other.
+
+import std::sync::{Arc, Mutex}
+
+import id_effect::{Effect, Exit, HNil, Never, succeed, suspend}
+
+import crate::common::SourceError
+import crate::lens::{Lens, lens_query}
+import crate::model::Delta
+import crate::state::{Atlas, at_home, moving_in, received, with_status}
+import crate::wiring::{Wiring, noticed}
+
+-- What wakes the window when the state changed.
+pub class Waker
+  wake : &Self -> ()
+
+pub newtype WakerTool = WakerTool (pub Arc (dyn Waker + Send + Sync))
+
+instance Clone WakerTool
+  clone : &Self -> Self
+  clone it = WakerTool $ Arc::clone $ &it.0
+
+-- egui's: a repaint asked for, from any thread.
+@derive Clone
+pub data EguiWaker
+  pub ctx egui::Context
+
+wake (it EguiWaker) = it.ctx.request_repaint ()
+
+-- A waker that only counts: where no window is (a screenshot, the test
+-- driver, which runs its frames itself).
+@derive Clone Default
+pub data Counted
+  pub woken (Arc (Mutex u64))
+
+wake (it Counted) =
+  | it.woken.lock () is Ok held =
+    mut n = held
+    *n += 1
+  ()
+
+pub counted : WakerTool
+counted = WakerTool $ Arc::new $ Counted::default ()
+
+-- The state, and how many times it changed.
+pub data Store
+  pub atlas Atlas
+  pub rev   u64
+
+@derive Clone
+pub data Hub
+  pub store  (Arc (Mutex Store))
+  pub waker  WakerTool
+  pub wiring Wiring
+
+-- A hub on a wiring. `moving`: whether motion plays (a window, the test
+-- driver) or everything is where it ends (a screenshot). On a real source
+-- in a window a directory under the person's home is said from `~`.
+pub hub_of : Wiring -> WakerTool -> bool -> Hub
+hub_of wiring waker moving =
+  home =
+    | wiring.live && !wiring.driven = crate::app::home_dir ()
+    | _                             = None
+  Hub {
+    store = Arc::new $ Mutex::new $ Store {
+      atlas = at_home (moving_in (wiring.initial.clone ()) moving) home,
+      rev = 1,
+    },
+    waker,
+    wiring,
+  }
+
+-- The state as it is now (an empty one if the lock is poisoned).
+pub read : &Hub -> Atlas
+read hub = (hub.store.lock ().map (\s -> s.atlas.clone ())).unwrap_or_else (\_e -> crate::state::atlas 0 0 1.0 1.0)
+
+-- The state's revision.
+pub rev_of : &Hub -> u64
+rev_of hub = (hub.store.lock ().map (\s -> s.rev)).unwrap_or 0
+
+-- The state changed by `f`, one of the pure transitions: the revision
+-- moves and the window is woken.
+pub changed : &Hub -> (Atlas -> Atlas) -> ()
+changed hub f =
+  | hub.store.lock () is Ok held =
+    mut s = held
+    s.atlas := f (s.atlas.clone ())
+    s.rev += 1
+  hub.waker.0.wake ()
+  ()
+
+-- An effect started: a root fiber of id_effect in a task of the tokio
+-- runtime the graph client owns. The only place an effect is started.
+pub launched : Effect () Never HNil -> ()
+launched eff =
+  _task = (id_effect_tokio::TokioRuntime::from_handle (crate::graph::tokio_runtime ().handle ().clone ())).spawn eff
+  ()
+
+-- Everything a window on this hub needs running: the source's driver (the
+-- graph's watch, vpilot's poll, the demo's live script) and the
+-- subscription. Nothing for a state that is given (a screenshot).
+pub started : &Hub -> ()
+started hub =
+  | hub.wiring.live =
+    (hub.wiring.driver.iter ()).for_each (\d -> launched ((d.0.drive (hub.wiring.clock.clone ())).map (\_d -> ())))
+    launched (feeding (hub.clone ()))
+  ()
+
+-- The subscription: every batch into the state, until the source closes it
+-- or it fails (the status bar says which).
+pub feeding : Hub -> Effect () Never HNil
+feeding hub =
+  stream = hub.wiring.source.0.subscribe ((lens_query Lens::Everything).to_string ())
+  into = hub.clone ()
+  fed = stream.run_for_each_effect (move \batch -> took (into.clone ()) batch)
+  (fed.exit ()).map (move \e -> closed (&hub) e)
+
+took : Hub -> Vec Delta -> Effect () SourceError HNil
+took hub batch = suspend $ move \-> landed (&hub) (batch.clone ())
+
+landed : &Hub -> Vec Delta -> Effect () SourceError HNil
+landed hub batch =
+  taken hub batch
+  succeed (())
+
+-- A batch into the state. What newly needs the person is kept for the
+-- dump under the test driver (`notice:{id}`); in the window it is the
+-- desktop's notification (package c of docs/decisions/0003-egui.md).
+pub taken : &Hub -> Vec Delta -> ()
+taken hub batch =
+  before = read hub
+  changed hub (move \a -> received a (batch.clone ()))
+  | hub.wiring.driven =
+    (crate::nav::newly_needing (&before.graph) (&(read hub).graph)).iter ().for_each (\n -> noticed (&hub.wiring.shared) n)
+  ()
+
+pub closed : &Hub -> Exit () SourceError -> ()
+closed hub e =
+  r = e.into_result ()
+  line =
+    | r is Err why = "subscription failed: {why:?}"
+    | _            = "no more facts: the source closed the subscription".to_string ()
+  changed hub (move \a -> with_status a (line.clone ()))
+  ()
+
+-- A hub on the evening demo at one instant, nothing running: for tests.
+@cfg test
+pub quiet_hub : &str -> Hub
+quiet_hub scene = hub_of (crate::picture::scene_wiring scene Lens::Everything None 1344.0 818.0) (counted ()) false
+
+test "a change moves the revision and wakes the window; a read is the state as it is"
+  woken = Arc::new $ Mutex::new 0
+  hub = hub_of (crate::picture::scene_wiring "evening" Lens::Everything None 1344.0 818.0) (WakerTool $ Arc::new $ Counted {
+    woken = woken.clone (),
+  }) false
+  assert_eq! \-> rev_of (&hub) \-> 1
+  changed (&hub) (\a -> with_status a ("said".to_string ()))
+  assert_eq! \-> (rev_of (&hub), (read (&hub)).status, *woken.lock ().unwrap ()) \-> (2, "said".to_string (), 1)
+
+test "a batch is taken into the state; the subscription's end and its failure are said"
+  hub = quiet_hub "evening"
+  n0 = (read (&hub)).graph.nodes.len ()
+  taken (&hub) (crate::demo::scene_history "crowded")
+  assert! \-> (read (&hub)).graph.nodes.len () > n0
+  closed (&hub) (Exit::Success (()))
+  assert_eq! \-> (read (&hub)).status \-> "no more facts: the source closed the subscription"
+  closed (&hub) (Exit::Failure (id_effect::Cause::Fail (SourceError::Unreachable ("gone".to_string ()))))
+  assert! \-> (read (&hub)).status.starts_with "subscription failed: "
+
+test "a given state starts nothing; a batch from the subscription is an effect that takes it"
+  still = quiet_hub "evening"
+  started (&still)
+  assert_eq! \-> rev_of (&still) \-> 1
+  n0 = (read (&still)).graph.nodes.len ()
+  exit = (took (still.clone ()) (crate::demo::scene_history "crowded")).block_on ()
+  assert! \-> (exit.into_result ()).is_ok ()
+  assert! \-> (read (&still)).graph.nodes.len () > n0
+
+test "started on a live source, the subscription takes its batches; cut, it says its end; under the driver what newly needs the person is kept"
+  clock = crate::clock::test_clock ()
+  base = crate::picture::scene_wiring "evening" Lens::Everything None 900.0 600.0
+  hub = hub_of (crate::probe::driven (Wiring {
+    live = true,
+    ...base
+  }) (&clock) 1400 900) (counted ()) true
+  cuts = (hub.wiring.shared.lock ().unwrap ().cuts.clone ()).expect "a source the driver holds"
+  offer = cuts.try_offer crate::probe::Cutting::Ended : Effect bool Never HNil
+  _ = offer.try_block_on ()
+  exit = (feeding (hub.clone ())).block_on ()
+  assert! \-> (exit.into_result ()).is_ok ()
+  assert_eq! \-> (read (&hub)).status \-> "no more facts: the source closed the subscription"
+  -- A batch with a new request: kept as a notice.
+  taken (&hub) (crate::demo::scene_history "crowded")
+  assert! \-> rev_of (&hub) > 2
+  started (&hub)

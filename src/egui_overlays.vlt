@@ -1,0 +1,20 @@
+-- What the egui shell shows over the Graph view's canvas, in its box: an
+-- open card's composer and its text boxes, popovers, the minimap's
+-- pointer. Package (b) of docs/decisions/0003-egui.md ports them here
+-- (with what a click on a hotspot runs, hover, marks and drags, in
+-- src/egui_canvas.vlt); until then nothing is over the canvas but what the
+-- canvas itself draws.
+
+import crate::egui_edge::Hub
+import crate::state::Atlas
+
+-- The overlays in the canvas's `rect`, from the state; what they do goes
+-- through the hub. After the canvas is painted, under the drawers.
+pub shown : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
+shown _ui _hub _a _rect = ()
+
+test "nothing is over the canvas yet"
+  hub = crate::egui_edge::quiet_hub "evening"
+  a = crate::egui_edge::read (&hub)
+  crate::egui_box::in_frame (\ui -> shown ui (&hub) (&a) (crate::egui_paint::area 56.0 52.0 300.0 100.0))
+  assert_eq! \-> crate::egui_edge::rev_of (&hub) \-> 1

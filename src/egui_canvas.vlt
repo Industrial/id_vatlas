@@ -1,0 +1,127 @@
+-- The egui shell's canvas: the Graph view. What it draws is the state's
+-- marks (src/state.vlt, `marks_of`) through the painter of marks
+-- (src/egui_paint.vlt), clipped to its box; glow draws the shapes in the
+-- window, the CPU rasterizer in a picture.
+--
+-- The pointer and the wheel are the state's own transitions, in canvas
+-- pixels: a press, a drag (pans the camera) and a release (`pressed`,
+-- `dragged`, `released`), a wheel or a pinch over it (`wheeled`: zooms
+-- about the pointer, or scrolls an open chat's thread). What a click on a
+-- hotspot runs, hover, marks and the text boxes over the canvas are the
+-- graph package's (docs/decisions/0003-egui.md, package b).
+--
+-- In the Columns view the canvas's box holds the columns
+-- (src/egui_columns.vlt, package a).
+
+import crate::egui_edge::{Hub, changed, read}
+import crate::egui_ids::{el, named}
+import crate::egui_paint::shapes
+import crate::state::{Atlas, ViewMode, dragged, pressed, released, wheeled}
+
+-- What the pointer did this frame, in window pixels: where it is, whether
+-- its button went down, is down, came up.
+@derive Debug Clone Copy PartialEq
+pub data Pointer
+  pub at       (Option (f64, f64))
+  pub pressed  bool
+  pub down     bool
+  pub released bool
+
+pub pointer_of : &egui::Ui -> Pointer
+pointer_of ui = ui.input (\i -> Pointer {
+  at = (i.pointer.latest_pos ()).map (\p -> (f64::from p.x, f64::from p.y)),
+  pressed = i.pointer.primary_pressed (),
+  down = i.pointer.primary_down (),
+  released = i.pointer.primary_released (),
+})
+
+-- The state after what the pointer did: `over` when the canvas is what it
+-- is over; (x, y) in canvas pixels.
+pub pointed : Atlas -> &Pointer -> bool -> f64 -> f64 -> Atlas
+pointed a p over x y =
+  | p.pressed && over              = pressed a x y
+  | p.released && a.press.is_some () = released a x y
+  | p.down && a.drag.is_some ()    = dragged a x y
+  | _                              = a
+
+-- A wheel or a pinch as notches, and whether it zooms: a line is a notch,
+-- 40 px of a touchpad are one, a pinch always zooms.
+pub turn_of : &egui::Event -> Option (f64, bool)
+turn_of e =
+  | e is egui::Event::MouseWheel { unit, delta, modifiers, .. } && *unit == egui::MouseWheelUnit::Point = Some ((crate::state::pixel_notches (f64::from delta.y), modifiers.ctrl || modifiers.command))
+  | e is egui::Event::MouseWheel { delta, modifiers, .. } = Some ((f64::from delta.y, modifiers.ctrl || modifiers.command))
+  | e is egui::Event::Zoom factor = Some ((crate::state::pinch_notches (f64::from (*factor) - 1.0), true))
+  | _ = None
+
+-- The frame's pointer and wheel, into the state: before it is painted.
+pub handled : &mut egui::Ui -> &Hub -> egui::Rect -> ()
+handled ui hub rect =
+  a = read hub
+  | a.mode == ViewMode::Graph =
+    resp = ui.interact rect (egui::Id::new "vatlas-canvas") (egui::Sense::click_and_drag ())
+    p = pointer_of ui
+    over = resp.contains_pointer ()
+    | p.at is Some at =
+      x = at.0 - f64::from rect.min.x
+      y = at.1 - f64::from rect.min.y
+      | p.pressed || p.released || (p.down && a.drag.is_some ()) =
+        changed hub (\s -> pointed s (&p) over x y)
+      | over =
+        (ui.input (\i -> (i.events.iter ().filter_map (\e -> turn_of e)).collect () : Vec (f64, bool))).iter ().for_each (\t -> changed hub (\s -> wheeled s x y t.0 t.1))
+  ()
+
+-- The canvas's box painted from the state, and its elements named: the
+-- graph's marks, or the Columns view (src/egui_columns.vlt).
+pub shown : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
+shown ui hub a rect =
+  named ui rect (&el "canvas-box" "div" "canvas")
+  | a.mode == ViewMode::Graph =
+    named ui rect (&el "canvas" "canvas" "")
+    (ui.painter ().with_clip_rect rect).extend (shapes (ui.ctx ()) (&crate::state::marks_of a) (f64::from (rect.width ())) (f64::from (rect.height ())) ((f64::from rect.min.x, f64::from rect.min.y)) (crate::scene::canvas_bg ()))
+    crate::egui_overlays::shown ui hub a rect
+  | _ =
+    crate::egui_columns::shown ui hub a rect
+  ()
+
+@cfg test
+evening : Atlas
+evening = crate::state::sized ((crate::picture::demo_wiring crate::lens::Lens::Everything None 1344.0 818.0).initial) 1344.0 818.0
+
+@cfg test
+at_pointer : bool -> bool -> bool -> Pointer
+at_pointer pressed_now down released_now = Pointer {
+  at = Some ((0.0, 0.0)),
+  pressed = pressed_now,
+  down,
+  released = released_now,
+}
+
+test "a press on the canvas, a drag and a release pan the camera; off the canvas a press is not its own"
+  a = evening ()
+  -- Empty canvas, far from any card.
+  down = pointed (a.clone ()) (&at_pointer true true false) true 5.0 5.0
+  assert_eq! \-> down.press \-> Some ((5.0, 5.0))
+  moved = pointed down (&at_pointer false true false) true 65.0 35.0
+  assert_eq! \-> (moved.camera.x != a.camera.x, moved.drag) \-> (true, Some ((65.0, 35.0)))
+  up = pointed (moved.clone ()) (&at_pointer false false true) true 65.0 35.0
+  assert_eq! \-> (up.press, up.drag, up.camera) \-> (None, None, moved.camera)
+  -- Not over the canvas: nothing; a move with no button down: nothing.
+  assert! \-> pointed (a.clone ()) (&at_pointer true true false) false 5.0 5.0 == a
+  assert! \-> pointed (a.clone ()) (&at_pointer false false false) true 5.0 5.0 == a
+  assert! \-> pointed (a.clone ()) (&at_pointer false false true) true 5.0 5.0 == a
+
+test "a wheel's lines are notches, a touchpad's 40 px one, Ctrl zooms, a pinch always does; any other event is no turn"
+  wheel = \unit by ctrl -> egui::Event::MouseWheel {
+    unit,
+    delta = egui::vec2 0.0 by,
+    phase = egui::TouchPhase::Move,
+    modifiers = egui::Modifiers {
+      ctrl,
+      ...egui::Modifiers::NONE
+    },
+  }
+  assert_eq! \-> turn_of (&wheel egui::MouseWheelUnit::Line 2.0 false) \-> Some ((2.0, false))
+  assert_eq! \-> turn_of (&wheel egui::MouseWheelUnit::Line (-1.0) true) \-> Some ((-1.0, true))
+  assert_eq! \-> turn_of (&wheel egui::MouseWheelUnit::Point 80.0 false) \-> Some ((2.0, false))
+  assert_eq! \-> turn_of (&egui::Event::Zoom 1.25) \-> Some ((crate::state::pinch_notches 0.25, true))
+  assert_eq! \-> turn_of (&egui::Event::WindowFocused true) \-> None

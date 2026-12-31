@@ -1,0 +1,278 @@
+-- egui's output as pixels, on the CPU: the meshes egui tessellated (what
+-- glow would draw in the window) filled triangle by triangle into RGBA8, so
+-- a screenshot and the test driver's snapshot need no display, no GL
+-- context and no GPU. Each vertex has a place, a colour and a place in a
+-- texture (the font atlas); colours are premultiplied, mixed in gamma space
+-- and laid over what is there, as egui's own shaders do.
+
+import std::collections::HashMap
+
+-- The textures egui has handed out so far (its font atlas, mostly).
+@derive Clone Default
+pub data Textures
+  pub by (HashMap egui::TextureId egui::ColorImage)
+
+-- The textures after a frame's changes: whole images set, parts patched,
+-- freed ones gone. The changes are taken: egui refuses to drop a frame's
+-- changes nobody applied.
+pub with_delta : Textures -> &mut egui::TexturesDelta -> Textures
+with_delta t delta =
+  mut by = t.by
+  delta.set.iter ().for_each (\s -> s.1.iter ().for_each (\d -> set_in (&mut by) (*s.0) d))
+  delta.free.iter ().for_each (\id -> freed (&mut by) id)
+  delta.clear ()
+  Textures {
+    by,
+  }
+
+freed : &mut HashMap egui::TextureId egui::ColorImage -> &egui::TextureId -> ()
+freed by id =
+  _ = by.remove id
+  ()
+
+set_in : &mut HashMap egui::TextureId egui::ColorImage -> egui::TextureId -> &egui::epaint::ImageDelta -> ()
+set_in by id d =
+  image = image_of (&d.image)
+  whole = d.pos.and_then (\_at -> by.remove (&id))
+  next =
+    | d.pos is Some at && whole is Some w = patched w image at
+    | _                                   = image.clone ()
+  _ = by.insert id next
+  ()
+
+-- Rust: ImageData has one variant, and Voltaic has no irrefutable pattern
+-- (an `is` guard on it compiles to an `if let` rustc warns about).
+image_of : &egui::ImageData -> &egui::ColorImage
+image_of d = rust
+  match d {
+      egui::ImageData::Color(image) => image,
+  }
+
+-- An image with a part of it replaced, the part's corner at `at`.
+pub patched : egui::ColorImage -> &egui::ColorImage -> [usize; 2] -> egui::ColorImage
+patched whole part at =
+  mut out = whole
+  wide = out.size[0]
+  (0..part.size[1]).for_each (\row -> out.pixels[((at[1] + row) * wide + at[0])..((at[1] + row) * wide + at[0] + part.size[0])].copy_from_slice (&part.pixels[(row * part.size[0])..((row + 1) * part.size[0])]))
+  out
+
+-- A vertex in pixels: its place, its place in the texture, its colour
+-- (premultiplied, 0–255).
+@derive Debug Clone Copy PartialEq
+data Corner
+  x   f64
+  y   f64
+  u   f64
+  v   f64
+  ink (f64, f64, f64, f64)
+
+corner : &egui::epaint::Vertex -> f32 -> Corner
+corner v ppp =
+  c = v.color.to_array ()
+  Corner {
+    x = f64::from (v.pos.x * ppp),
+    y = f64::from (v.pos.y * ppp),
+    u = f64::from v.uv.x,
+    v = f64::from v.uv.y,
+    ink = (f64::from c[0], f64::from c[1], f64::from c[2], f64::from c[3]),
+  }
+
+-- Twice the signed area of a → b → (x, y): which side of the edge a point is.
+edge : &Corner -> &Corner -> f64 -> f64 -> f64
+edge a b x y = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+
+-- Whether an edge's side `w` has the point: inside it, or on it when the
+-- edge is the triangle's to keep (two triangles sharing an edge run it in
+-- opposite directions, so exactly one keeps the pixels on it: none is
+-- painted twice, none is left out).
+owns : f64 -> &Corner -> &Corner -> bool
+owns w a b = w > 0.0 || (w == 0.0 && (b.y > a.y || (b.y == a.y && b.x > a.x)))
+
+mix : (f64, f64, f64) -> f64 -> f64 -> f64 -> f64
+mix w a b c = w.0 * a + w.1 * b + w.2 * c
+
+between : (f64, f64, f64, f64) -> (f64, f64, f64, f64) -> f64 -> (f64, f64, f64, f64)
+between a b t = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t, a.3 + (b.3 - a.3) * t)
+
+-- A texel, the image's edge repeated beyond it.
+texel : &egui::ColorImage -> f64 -> f64 -> (f64, f64, f64, f64)
+texel im x y =
+  xi = ((x.max 0.0) as usize).min (im.size[0] - 1)
+  yi = ((y.max 0.0) as usize).min (im.size[1] - 1)
+  c = im.pixels[yi * im.size[0] + xi].to_array ()
+  (f64::from c[0], f64::from c[1], f64::from c[2], f64::from c[3])
+
+-- The texture at (u, v), each 0–1, between its four nearest texels; white
+-- where there is no texture.
+pub sampled : Option &egui::ColorImage -> f64 -> f64 -> (f64, f64, f64, f64)
+sampled image u v =
+  | image is Some im && im.size[0] > 0 && im.size[1] > 0 =
+    fx = u * (im.size[0] as f64) - 0.5
+    fy = v * (im.size[1] as f64) - 0.5
+    x0 = fx.floor ()
+    y0 = fy.floor ()
+    top = between (texel im x0 y0) (texel im (x0 + 1.0) y0) (fx - x0)
+    bottom = between (texel im x0 (y0 + 1.0)) (texel im (x0 + 1.0) (y0 + 1.0)) (fx - x0)
+    between top bottom (fy - y0)
+  | _ = (255.0, 255.0, 255.0, 255.0)
+
+-- A premultiplied channel laid over what is there, `k` of which shows through.
+over : f64 -> u8 -> f64 -> u8
+over s d k = ((s + f64::from d * k).round ().clamp 0.0 255.0) as u8
+
+-- A premultiplied colour laid over a pixel.
+blend : &mut [u8] -> (f64, f64, f64, f64) -> ()
+blend d s =
+  k = 1.0 - s.3 / 255.0
+  d[0] := over s.0 d[0] k
+  d[1] := over s.1 d[1] k
+  d[2] := over s.2 d[2] k
+  d[3] := over s.3 d[3] k
+  ()
+
+-- One pixel of a triangle, if the triangle has its middle.
+pixel : &mut [u8] -> usize -> &Corner -> &Corner -> &Corner -> f64 -> Option (f64, f64, f64, f64) -> Option &egui::ColorImage -> i64 -> i64 -> ()
+pixel px width a b c area flat image x y =
+  qx = x as f64 + 0.5
+  qy = y as f64 + 0.5
+  w0 = edge b c qx qy
+  w1 = edge c a qx qy
+  w2 = edge a b qx qy
+  | owns w0 b c && owns w1 c a && owns w2 a b =
+    w = (w0 / area, w1 / area, w2 / area)
+    t = flat.unwrap_or_else (\-> sampled image (mix w a.u b.u c.u) (mix w a.v b.v c.v))
+    i = ((y as usize) * width + (x as usize)) * 4
+    blend (&mut px[i..(i + 4)]) ((mix w a.ink.0 b.ink.0 c.ink.0 * t.0 / 255.0, mix w a.ink.1 b.ink.1 c.ink.1 * t.1 / 255.0, mix w a.ink.2 b.ink.2 c.ink.2 * t.2 / 255.0, mix w a.ink.3 b.ink.3 c.ink.3 * t.3 / 255.0))
+  ()
+
+-- A triangle filled, inside `clip` (x0, y0, x1, y1 in pixels).
+triangle : &mut [u8] -> usize -> (i64, i64, i64, i64) -> Corner -> Corner -> Corner -> Option &egui::ColorImage -> ()
+triangle px width clip a b c image =
+  area = edge (&a) (&b) c.x c.y
+  -- One winding for all: the other way round is the same triangle.
+  | area < 0.0 =
+    triangle px width clip a c b image
+  | area >= 1e-9 =
+    x0 = ((a.x.min (b.x.min c.x)).floor () as i64).max clip.0
+    x1 = ((a.x.max (b.x.max c.x)).ceil () as i64).min clip.2
+    y0 = ((a.y.min (b.y.min c.y)).floor () as i64).max clip.1
+    y1 = ((a.y.max (b.y.max c.y)).ceil () as i64).min clip.3
+    -- One place in the texture for the whole triangle (a solid fill): read once.
+    flat =
+      | a.u == b.u && b.u == c.u && a.v == b.v && b.v == c.v = Some (sampled image a.u a.v)
+      | _                                                    = None
+    (y0..y1).for_each (\y -> (x0..x1).for_each (\x -> pixel (&mut *px) width (&a) (&b) (&c) area flat image x y))
+  ()
+
+-- A clip rectangle in whole pixels, inside the picture.
+clipped : egui::Rect -> f32 -> u32 -> u32 -> (i64, i64, i64, i64)
+clipped r ppp width height = (((r.min.x * ppp).round () as i64).max 0, ((r.min.y * ppp).round () as i64).max 0, ((r.max.x * ppp).round () as i64).min (i64::from width), ((r.max.y * ppp).round () as i64).min (i64::from height))
+
+primitive : &mut [u8] -> &Textures -> u32 -> u32 -> f32 -> &egui::ClippedPrimitive -> ()
+primitive px tex width height ppp p =
+  | (&p.primitive) is egui::epaint::Primitive::Mesh mesh =
+    clip = clipped p.clip_rect ppp width height
+    image = tex.by.get (&mesh.texture_id)
+    ((mesh.indices.chunks 3).filter (\t -> t.len () == 3)).for_each (\t -> triangle (&mut *px) (width as usize) clip (corner (&mesh.vertices[t[0] as usize]) ppp) (corner (&mesh.vertices[t[1] as usize]) ppp) (corner (&mesh.vertices[t[2] as usize]) ppp) image)
+  ()
+
+-- The primitives as a picture of `width` × `height` pixels: RGBA8, from
+-- transparent black.
+pub rastered : &[egui::ClippedPrimitive] -> &Textures -> u32 -> u32 -> f32 -> Vec u8
+rastered prims tex width height ppp =
+  mut px = vec![0u8; (width as usize) * (height as usize) * 4]
+  prims.iter ().for_each (\p -> primitive (&mut px) tex width height ppp p)
+  px
+
+-- A frame's shapes as a picture: tessellated by egui, then filled.
+pub pictured : &egui::Context -> &Textures -> Vec egui::epaint::ClippedShape -> u32 -> u32 -> f32 -> Vec u8
+pictured ctx tex shapes width height ppp = rastered (&ctx.tessellate shapes ppp) tex width height ppp
+
+-- One frame of `ui` at width × height, twice (the first lays out and makes
+-- the font atlas), as its pixels.
+@cfg test
+framed : (&mut egui::Ui -> ()) -> u32 -> u32 -> Vec u8
+framed ui width height =
+  ctx = egui::Context::default ()
+  crate::egui_look::install (&ctx)
+  input = egui::RawInput {
+    screen_rect = Some (egui::Rect::from_min_size egui::Pos2::ZERO (egui::vec2 (width as f32) (height as f32))),
+    ...egui::RawInput::default ()
+  }
+  mut first = ctx.run_ui (input.clone ()) (\u -> ui u)
+  mut second = ctx.run_ui input (\u -> ui u)
+  tex = with_delta (with_delta (Textures::default ()) (&mut first.textures_delta)) (&mut second.textures_delta)
+  pictured (&ctx) (&tex) second.shapes width height 1.0
+
+@cfg test
+at : &[u8] -> u32 -> u32 -> u32 -> (u8, u8, u8, u8)
+at px width x y =
+  i = ((y * width + x) * 4) as usize
+  (px[i], px[i + 1], px[i + 2], px[i + 3])
+
+@cfg test
+boxes : &mut egui::Ui -> ()
+boxes ui =
+  ui.painter ().rect_filled (egui::Rect::from_min_max (egui::pos2 0.0 0.0) (egui::pos2 60.0 40.0)) 0.0 (egui::Color32::from_rgb 10 20 30)
+  ui.painter ().rect_filled (egui::Rect::from_min_max (egui::pos2 10.0 10.0) (egui::pos2 30.0 30.0)) 0.0 (egui::Color32::from_rgb 200 0 0)
+  -- Half-clear white over the ground: half of each.
+  ui.painter ().rect_filled (egui::Rect::from_min_max (egui::pos2 40.0 10.0) (egui::pos2 50.0 30.0)) 0.0 (egui::Color32::from_rgba_unmultiplied 255 255 255 128)
+  _ = ui.painter ().text (egui::pos2 4.0 34.0) egui::Align2::LEFT_CENTER "M" (egui::FontId::proportional 10.0) egui::Color32::WHITE
+  ()
+
+test "solid boxes are their colour to the pixel, a clear one is laid over, text leaves ink"
+  px = framed boxes 60 40
+  assert_eq! \-> px.len () \-> 60 * 40 * 4
+  assert_eq! \-> at (&px) 60 55 5 \-> (10, 20, 30, 255)
+  assert_eq! \-> at (&px) 60 20 20 \-> (200, 0, 0, 255)
+  assert_eq! \-> at (&px) 60 10 10 \-> (200, 0, 0, 255)
+  assert_eq! \-> at (&px) 60 9 9 \-> (10, 20, 30, 255)
+  assert_eq! \-> at (&px) 60 45 20 \-> (133, 138, 143, 255)
+  -- The M: some pixel of its box is lighter than the ground.
+  seen = &px
+  assert! \-> ((30..39).flat_map (\y -> (4..14).map (move \x -> at seen 60 x y))).any (\p -> p.0 > 100)
+
+test "a part of a texture is patched in place; a freed texture is gone; no texture is white"
+  whole = egui::ColorImage::filled ([4, 2]) egui::Color32::BLACK
+  part = egui::ColorImage::filled ([2, 1]) egui::Color32::WHITE
+  got = patched whole (&part) ([1, 1])
+  assert_eq! \-> (got.pixels[4], got.pixels[5], got.pixels[6], got.pixels[7]) \-> (egui::Color32::BLACK, egui::Color32::WHITE, egui::Color32::WHITE, egui::Color32::BLACK)
+  id = egui::TextureId::Managed 7
+  mut set = egui::TexturesDelta::default ()
+  (set.set.entry id).or_default ().push (egui::epaint::ImageDelta::full (egui::ColorImage::filled ([4, 2]) egui::Color32::BLACK) egui::TextureOptions::LINEAR)
+  (set.set.entry id).or_default ().push (egui::epaint::ImageDelta::partial ([1, 1]) part egui::TextureOptions::LINEAR)
+  t = with_delta (Textures::default ()) (&mut set)
+  assert_eq! \-> (t.by.get (&id)).map (\i -> i.pixels[5]) \-> Some egui::Color32::WHITE
+  -- Between a black and a white texel: grey.
+  assert_eq! \-> (sampled (t.by.get (&id)) 0.25 0.75).0 \-> 127.5
+  assert_eq! \-> sampled None 0.5 0.5 \-> (255.0, 255.0, 255.0, 255.0)
+  mut free = egui::TexturesDelta::default ()
+  _ = free.free.insert id
+  assert! \-> (with_delta t (&mut free)).by.is_empty ()
+
+test "a triangle of no area paints nothing, and either winding paints the same"
+  a = Corner {
+    x = 0.0,
+    y = 0.0,
+    u = 0.0,
+    v = 0.0,
+    ink = (255.0, 255.0, 255.0, 255.0),
+  }
+  b = Corner {
+    x = 4.0,
+    ...a
+  }
+  c = Corner {
+    y = 4.0,
+    ...a
+  }
+  mut one = vec![0u8; 64]
+  triangle (&mut one) 4 ((0, 0, 4, 4)) a b c None
+  mut other = vec![0u8; 64]
+  triangle (&mut other) 4 ((0, 0, 4, 4)) a c b None
+  assert_eq! \-> one \-> other
+  -- Ten pixels have their middle in it or on the edge it keeps.
+  assert_eq! \-> (one.iter ().filter (\v -> **v == 255)).count () \-> 10 * 4
+  mut none = vec![0u8; 64]
+  triangle (&mut none) 4 ((0, 0, 4, 4)) a b b None
+  assert! \-> none.iter ().all (\v -> *v == 0)

@@ -1,0 +1,93 @@
+-- A picture of the window, whichever shell painted it (the Dioxus one,
+-- src/shot.vlt; the egui one, src/egui_shot.vlt): its pixels, where the
+-- canvas is in it, the state it shows; written as a PNG, read pixel by
+-- pixel, compared. And the wiring of a demo scene at one instant, which a
+-- screenshot and most tests start from.
+
+import std::sync::{Arc, Mutex}
+
+import crate::state::Atlas
+import crate::wiring::{Shared, Wiring}
+
+-- What a screenshot produced: its pixels (RGBA8), its size, and where the
+-- canvas was in it.
+@derive Debug Clone PartialEq
+pub data Shot
+  pub width  u32
+  pub height u32
+  pub pixels (Vec u8)
+  pub canvas (f64, f64, f64, f64)
+  pub atlas  Atlas
+
+-- RGBA8 pixels as a PNG file.
+pub png_to : &[u8] -> u32 -> u32 -> &str -> Result () String
+png_to pixels width height path = write_png (&Shot {
+  width,
+  height,
+  pixels = pixels.to_vec (),
+  canvas = (0.0, 0.0, 0.0, 0.0),
+  atlas = crate::state::atlas 0 0 1.0 1.0,
+}) path
+
+-- How many pixels of a box differ between two pictures of one size.
+pub changed_in : &[u8] -> &[u8] -> u32 -> (f64, f64, f64, f64) -> usize
+changed_in a b width area = rust
+  let (x0, y0, w, h) = (area.0.max(0.0) as u32, area.1.max(0.0) as u32, area.2 as u32, area.3 as u32);
+  (y0..y0 + h)
+      .flat_map(|y| (x0..x0 + w).map(move |x| ((y * width + x) * 4) as usize))
+      .filter(|&i| i + 4 <= a.len() && a[i..i + 4] != b[i..i + 4])
+      .count()
+
+-- A shot as a PNG file.
+pub write_png : &Shot -> &str -> Result () String
+write_png s path = rust
+  let file = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
+  let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), s.width, s.height);
+  encoder.set_color(png::ColorType::Rgba);
+  encoder.set_depth(png::BitDepth::Eight);
+  let mut writer = encoder.write_header().map_err(|e| format!("{path}: {e}"))?;
+  writer.write_image_data(&s.pixels).map_err(|e| format!("{path}: {e}"))
+
+-- The colour of a pixel, 0xRRGGBBAA.
+pub pixel : &Shot -> u32 -> u32 -> u32
+pixel s x y =
+  i = ((y * s.width + x) * 4) as usize
+  (u32::from (s.pixels[i]) << 24) + (u32::from (s.pixels[i + 1]) << 16) + (u32::from (s.pixels[i + 2]) << 8) + u32::from (s.pixels[i + 3])
+
+-- How many distinct colours a region has: a blank or failed render has one or two.
+pub colours_in : &Shot -> u32 -> u32 -> u32 -> u32 -> usize
+colours_in s x0 y0 x1 y1 =
+  set = (((y0..y1).flat_map (\y -> (x0..x1).map (move \x -> (x, y)))).map (\p -> pixel s p.0 p.1)).collect () : std::collections::BTreeSet u32
+  set.len ()
+
+-- The screen centres of the cards and chips (the boxes that are painted
+-- solid at every level).
+pub card_centres : &crate::state::Atlas -> Vec (f64, f64)
+card_centres a = ((a.layout.bodies.values ().filter (\b -> b.role == crate::layout::Role::Card || b.role == crate::layout::Role::Chip)).map (\b -> crate::view::to_screen (&a.camera) (b.x + b.w / 2.0) (b.y + b.h / 2.0))).collect ()
+
+-- A wiring for the demo at one instant, for screenshots and tests: the demo
+-- history applied, a lens, a selected node.
+pub demo_wiring : crate::lens::Lens -> Option String -> f64 -> f64 -> Wiring
+demo_wiring lens selected width height = scene_wiring "evening" lens selected width height
+
+-- A demo scene, for a screenshot.
+pub scene_wiring : &str -> crate::lens::Lens -> Option String -> f64 -> f64 -> Wiring
+scene_wiring name lens selected width height =
+  src = crate::source::scene_source name
+  base = crate::state::atlas (crate::demo::scene_t0 name) (crate::demo::scene_now name) width height
+  a0 = crate::nav::with_saved (crate::state::received (crate::state::chose_lens base lens) (crate::demo::scene_history name)) (crate::demo::scene_saved name)
+  a1 =
+    | selected is Some id = crate::state::select a0 id
+    | _                   = a0
+  Wiring {
+    source = crate::source::SourceTool $ Arc::new $ src.clone (),
+    commands = crate::commands::CommandsTool $ Arc::new $ crate::commands::ScriptedCommands {
+      source = src,
+    },
+    driver = None,
+    initial = crate::state::with_status a1 "demo, as of {crate::model::clock (crate::demo::scene_now name)}",
+    shared = Arc::new $ Mutex::new $ Shared::default (),
+    live = false,
+    clock = crate::clock::real_clock (),
+    driven = false,
+  }

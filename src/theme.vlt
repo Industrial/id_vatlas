@@ -122,6 +122,15 @@ drawer_w = 256.0
 pub history_h : f64
 history_h = 196.0
 
+-- The fonts every shell embeds, so a label looks the same on every machine,
+-- with or without system fonts. Inter 4.1 (SIL OFL 1.1, assets/OFL.txt).
+pub font_bytes : &'static [u8]
+font_bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/InterVariable.ttf"))
+
+-- JetBrains Mono 2.304 (SIL OFL 1.1, assets/OFL-JetBrainsMono.txt), for code.
+pub mono_bytes : &'static [u8]
+mono_bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/JetBrainsMono-Regular.ttf"))
+
 -- The colour at an alpha (0–255).
 pub alpha : Rgba -> u32 -> Rgba
 alpha c a = (c & 0xffffff00) + (a & 0xff)

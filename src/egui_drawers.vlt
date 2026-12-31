@@ -1,0 +1,19 @@
+-- What the egui shell shows over everything in the window: the Lenses
+-- drawer, History, the jump palette (⌘K). Package (c) of
+-- docs/decisions/0003-egui.md ports them here (with the keys that are not
+-- the bars', the desktop's notifications and the status: src/egui_shell.vlt);
+-- until then a drawer's toggle is lit and nothing slides in.
+
+import crate::egui_edge::Hub
+import crate::state::Atlas
+
+-- The drawers and the palette in the window's `rect`, from the state; what
+-- they do goes through the hub. Last: over the canvas and its overlays.
+pub shown : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
+shown _ui _hub _a _rect = ()
+
+test "no drawer slides in yet"
+  hub = crate::egui_edge::quiet_hub "evening"
+  a = crate::egui_edge::read (&hub)
+  crate::egui_box::in_frame (\ui -> shown ui (&hub) (&a) (crate::egui_paint::area 0.0 0.0 400.0 200.0))
+  assert_eq! \-> crate::egui_edge::rev_of (&hub) \-> 1

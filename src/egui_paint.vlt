@@ -1,0 +1,317 @@
+-- The egui shell's painter: marks (src/scene.vlt) into epaint shapes, a
+-- pure function of the marks and egui's fonts. The window's canvas adds the
+-- shapes to its painter (glow tessellates and draws them); a headless
+-- screenshot rasterizes the same shapes on the CPU (src/egui_raster.vlt).
+--
+-- The geometry is src/ink.vlt's, shared with the Dioxus shell's painter
+-- (src/paint.vlt), which this follows mark for mark: rules on a pixel's
+-- middle, outlines inside their boxes as CSS borders, text on a whole-pixel
+-- baseline, dashes 4 on 3 off, icons as 24-unit outlines. Text is laid out
+-- by egui (galleys) in the same two fonts.
+
+import std::sync::Arc
+
+import kurbo::{BezPath, Point, RoundedRect}
+
+import crate::egui_look::{colour, font}
+import crate::ink::{arrow_head, dashes, dot_at, gap_before, glyph_top, icon_stroke, inset, outline, rule_ends, with_run}
+import crate::scene::{Align, Mark}
+import crate::scene::Mark::{Arrow, Corners, Curve, Dots, Figure, Glow, Glyph as IconMark, Hot, Label, Line, Rect, Shadow, Spans, Text}
+
+pub pos : f64 -> f64 -> egui::Pos2
+pos x y = egui::pos2 (x as f32) (y as f32)
+
+-- A box from its corner and its size.
+pub area : f64 -> f64 -> f64 -> f64 -> egui::Rect
+area x y w h = egui::Rect::from_min_max (pos x y) (pos (x + w) (y + h))
+
+pub stroke : f64 -> u32 -> egui::Stroke
+stroke w c = egui::Stroke::new (w as f32) (colour c)
+
+-- A corner's radius, as epaint keeps it: whole pixels, at most 255.
+r8 : f64 -> u8
+r8 r = (r.round ().clamp 0.0 255.0) as u8
+
+-- Every mark as shapes, over a ground of `bg`: the canvas is `width` ×
+-- `height` with its corner at `origin`.
+pub shapes : &egui::Context -> &[Mark] -> f64 -> f64 -> (f64, f64) -> u32 -> Vec egui::Shape
+shapes ctx ms width height origin bg =
+  mut out = [egui::Shape::rect_filled (area 0.0 0.0 width height) 0.0 (colour bg)].to_vec ()
+  ms.iter ().for_each (\m -> out.extend (drawn ctx m))
+  out.iter_mut ().for_each (\s -> s.translate (egui::vec2 (origin.0 as f32) (origin.1 as f32)))
+  out
+
+-- One mark as shapes, in the canvas's own pixels.
+pub drawn : &egui::Context -> &Mark -> Vec egui::Shape
+drawn ctx m =
+  | m is Line x0 y0 x1 y1 w c =
+    -- A thin rule across or down sits on a pixel's middle: crisp.
+    e = rule_ends (*x0) (*y0) (*x1) (*y1) (*w)
+    [egui::Shape::line_segment ([pos e.0 e.1, pos e.2 e.3]) (stroke (*w) (*c))].to_vec ()
+  | m is Arrow x y ux uy c =
+    [polygon (&arrow_head (*x) (*y) (*ux) (*uy)) (*c) 0.0 0].to_vec ()
+  | m is Glow x y r c =
+    [egui::Shape::circle_filled (pos (*x) (*y)) (*r as f32) (colour (*c))].to_vec ()
+  | m is Figure shape x y r fill line w =
+    [polygon (&outline (*shape) (*x) (*y) (*r)) (*fill) (*w) (*line)].to_vec ()
+  | m is Label x y size c text centred =
+    [label ctx (text.as_str ()) (*x) (*y) (*size) (*c) (*centred)].to_vec ()
+  | m is Rect x y w h radius fill line width dashed =
+    rect_mark (*x) (*y) (*w) (*h) (*radius) (*fill) (*line) (*width) (*dashed)
+  | m is Curve x0 y0 c1x c1y c2x c2y x1 y1 w c dashed =
+    mut p = BezPath::new ()
+    p.move_to (Point::new (*x0) (*y0))
+    p.curve_to (Point::new (*c1x) (*c1y)) (Point::new (*c2x) (*c2y)) (Point::new (*x1) (*y1))
+    stroked (&p) (*w) (*c) (*dashed)
+  | m is Text x y size c text weight align =
+    [text_on ctx (text.as_str ()) (*x) (*y) (*size) (*c) (*weight) (*align) false].to_vec ()
+  | m is Corners x y w h r fill line width =
+    radii = egui::CornerRadius {
+      nw = r8 r.0,
+      ne = r8 r.1,
+      se = r8 r.2,
+      sw = r8 r.3,
+    }
+    [egui::Shape::Rect (egui::epaint::RectShape::new (area (*x) (*y) (*w) (*h)) radii (colour (*fill)) (stroke (*width) (*line)) egui::StrokeKind::Inside)].to_vec ()
+  | m is Spans x y size c runs boxed =
+    spans ctx (*x) (*y) (*size) (*c) runs (*boxed)
+  | m is IconMark i x y size c =
+    icon (*i) (*x) (*y) (*size) (*c)
+  | m is Shadow x y w h r blur c =
+    soft = egui::epaint::Shadow {
+      offset = [0, 0],
+      blur = r8 (*blur),
+      spread = 0,
+      color = colour (*c),
+    }
+    [egui::Shape::Rect (soft.as_shape (area (*x) (*y) (*w) (*h)) (r8 (*r)))].to_vec ()
+  | m is Dots x0 y0 step r c w h =
+    [dots (*x0) (*y0) (*step) (*r) (*c) (*w) (*h)].to_vec ()
+  -- Hotspots are not drawn.
+  | m is Hot _x _y _w _h _a = Vec::new ()
+
+-- A box with a fill and an outline inside it, as a CSS border; a dashed
+-- outline is dashed along the border's middle.
+rect_mark : f64 -> f64 -> f64 -> f64 -> f64 -> u32 -> u32 -> f64 -> bool -> Vec egui::Shape
+rect_mark x y w h radius fill line width dashed =
+  | dashed =
+    i = inset x y w h radius width
+    ring = kurbo::Shape::to_path (&RoundedRect::new i.0 i.1 i.2 i.3 i.4) 0.1
+    mut out = [egui::Shape::rect_filled (area x y w h) (r8 radius) (colour fill)].to_vec ()
+    out.extend (stroked (&ring) width line true)
+    out
+  | _ = [egui::Shape::Rect (egui::epaint::RectShape::new (area x y w h) (r8 radius) (colour fill) (stroke width line) egui::StrokeKind::Inside)].to_vec ()
+
+-- A path's subpaths as polylines, its curves flattened to a tenth of a
+-- pixel, each with whether it closes.
+pub lines : &BezPath -> Vec (Vec egui::Pos2, bool)
+lines path =
+  mut out = Vec::new ()
+  kurbo::flatten (path.iter ()) 0.1 (\el -> taken (&mut out) el)
+  out
+
+taken : &mut Vec (Vec egui::Pos2, bool) -> kurbo::PathEl -> ()
+taken out el =
+  | el is kurbo::PathEl::MoveTo p = out.push (([pos p.x p.y].to_vec (), false))
+  | el is kurbo::PathEl::LineTo p && out.last_mut () is Some l = l.0.push (pos p.x p.y)
+  | el is kurbo::PathEl::ClosePath && out.last_mut () is Some l = l.1 := true
+  | _ = ()
+
+-- A closed outline's corners: its first subpath, without the point that
+-- comes back to the start.
+pub points : &BezPath -> Vec egui::Pos2
+points path =
+  mut ps = (((lines path).into_iter ().next ()).map (\l -> l.0)).unwrap_or_default ()
+  | ps.len () > 1 && (ps[0] - ps[ps.len () - 1]).length () < 0.01 =
+    ps.truncate (ps.len () - 1)
+  ps
+
+-- A convex outline (an arrow head, a figure), filled and outlined.
+polygon : &BezPath -> u32 -> f64 -> u32 -> egui::Shape
+polygon path fill width line = egui::Shape::convex_polygon (points path) (colour fill) (stroke width line)
+
+-- A path stroked, solid or dashed.
+pub stroked : &BezPath -> f64 -> u32 -> bool -> Vec egui::Shape
+stroked path width c dashed =
+  d = [(dashes ()).0, (dashes ()).1]
+  whole =
+    | dashed = (kurbo::dash (path.iter ()) 0.0 (&d)).collect () : BezPath
+    | _      = path.clone ()
+  ((lines (&whole)).into_iter ().map (\l -> line_of l (stroke width c))).collect ()
+
+line_of : (Vec egui::Pos2, bool) -> egui::Stroke -> egui::Shape
+line_of l st =
+  | l.1 = egui::Shape::closed_line l.0 st
+  | _   = egui::Shape::line l.0 st
+
+-- An icon: its 24-unit outline paths scaled to `size`, stroked at 1.7 per
+-- 24 (a dotted circle dashed).
+pub icon : crate::icons::Icon -> f64 -> f64 -> f64 -> u32 -> Vec egui::Shape
+icon i x y size c = ((crate::icons::icon_paths i).iter ().flat_map (\p -> icon_path (&p.0) p.1 x y (size / 24.0) c)).collect ()
+
+icon_path : &String -> Option (f64, f64) -> f64 -> f64 -> f64 -> u32 -> Vec egui::Shape
+icon_path d dash x y k c =
+  | BezPath::from_svg (d.as_str ()) is Ok drawn_path =
+    mut path = drawn_path
+    path.apply_affine ((kurbo::Affine::translate ((x, y))) * (kurbo::Affine::scale k))
+    st = stroke (icon_stroke () * k) c
+    d2 = [(dash.unwrap_or ((1.0, 0.0))).0 * k, (dash.unwrap_or ((1.0, 0.0))).1 * k]
+    whole =
+      | dash.is_some () = (kurbo::dash (path.iter ()) 0.0 (&d2)).collect () : BezPath
+      | _               = path.clone ()
+    ((lines (&whole)).into_iter ().map (\l -> line_of l st)).collect ()
+  | _ = Vec::new ()
+
+-- The dot grid over the canvas, from its first dot at (x0, y0): each dot
+-- the 2r square of whole pixels round its point, all of them one mesh.
+dots : f64 -> f64 -> f64 -> f64 -> u32 -> f64 -> f64 -> egui::Shape
+dots x0 y0 step r c w h =
+  cols = (w / step).ceil () as usize + 1
+  rows = (h / step).ceil () as usize + 1
+  mut mesh = egui::Mesh::default ()
+  (0..rows).for_each (\j -> (0..cols).for_each (\i -> mesh.add_colored_rect (dot_rect (x0 + (i as f64) * step) (y0 + (j as f64) * step) r) (colour c)))
+  egui::Shape::mesh mesh
+
+dot_rect : f64 -> f64 -> f64 -> egui::Rect
+dot_rect x y r =
+  d = dot_at x y r
+  egui::Rect::from_min_max (pos d.x0 d.y0) (pos d.x1 d.y1)
+
+-- Text laid out on one line by egui, in the face its weight asks for.
+pub galley : &egui::Context -> &str -> f64 -> u16 -> u32 -> Arc egui::Galley
+galley ctx text size weight c = ctx.fonts_mut (\f -> f.layout_no_wrap (text.to_string ()) (font size weight) (colour c))
+
+-- How wide text is laid out.
+pub measured : &egui::Context -> &str -> f64 -> u16 -> f64
+measured ctx text size weight = f64::from ((galley ctx text size weight 0).size ().x)
+
+-- Text at (x, y): starting at, centred on or ending at x; vertically
+-- centred on y; `inline` when it is a code run on an Inter line.
+pub text_on : &egui::Context -> &str -> f64 -> f64 -> f64 -> u32 -> u16 -> Align -> bool -> egui::Shape
+text_on ctx text x y size c weight align inline =
+  g = galley ctx text size weight c
+  w = f64::from (g.size ().x)
+  h = f64::from (g.size ().y)
+  ox =
+    | align == Align::Centre = x - w / 2.0
+    | align == Align::End    = x - w
+    | _                      = x
+  egui::Shape::galley (pos ox (glyph_top y h size (inline && weight == crate::scene::mono ()))) g (colour c)
+
+-- A one-line label at (x, y): centred on x when `centred`, else starting at
+-- x; vertically centred on y.
+label : &egui::Context -> &str -> f64 -> f64 -> f64 -> u32 -> bool -> egui::Shape
+label ctx text x y size c centred =
+  g = galley ctx text size 400 c
+  w = f64::from (g.size ().x)
+  h = f64::from (g.size ().y)
+  ox =
+    | centred = x - w / 2.0
+    | _       = x
+  egui::Shape::galley (pos ox (y - h / 2.0)) g (colour c)
+
+-- A line of runs: plain text, and code in the mono face (on a raised patch
+-- when `boxed`). Neighbouring plain words are laid out as one text.
+spans : &egui::Context -> f64 -> f64 -> f64 -> u32 -> &Vec (String, bool) -> bool -> Vec egui::Shape
+spans ctx x y size c runs boxed =
+  -- A space as it is laid out between two words.
+  space = measured ctx "x x" size 400 - measured ctx "xx" size 400
+  groups = runs.iter ().fold (Vec::new ()) (\acc r -> with_run acc r)
+  mut out = Vec::new ()
+  _end = (groups.iter ().enumerate ()).fold x (\cx p -> span ctx (&mut out) p.1 (gap_before cx p.0 (&p.1.0) space) y size c boxed)
+  out
+
+span : &egui::Context -> &mut Vec egui::Shape -> &(String, bool) -> f64 -> f64 -> f64 -> u32 -> bool -> f64
+span ctx out run x y size c boxed =
+  r = ((crate::scene::bare (&run.0)).to_string (), run.1)
+  | r.1 && boxed =
+    cs = size * 0.92
+    w = measured ctx (r.0.as_str ()) cs (crate::scene::mono ()) + 10.0
+    out.push (egui::Shape::Rect (egui::epaint::RectShape::new (area x (y - size * 0.72) w (size * 1.44)) 4.0 (colour (crate::theme::raised ())) (stroke 1.0 (crate::theme::line ())) egui::StrokeKind::Inside))
+    out.push (text_on ctx (r.0.as_str ()) (x + 5.0) y cs (crate::theme::fg ()) (crate::scene::mono ()) Align::Start true)
+    x + w
+  | r.1 =
+    out.push (text_on ctx (r.0.as_str ()) x y size c (crate::scene::mono ()) Align::Start true)
+    x + measured ctx (r.0.as_str ()) size (crate::scene::mono ())
+  | _ =
+    out.push (text_on ctx (r.0.as_str ()) x y size c 400 Align::Start false)
+    x + measured ctx (r.0.as_str ()) size 400
+
+-- A context with vatlas's fonts in it and one frame run, so text can be
+-- laid out: for tests, and for a painter with no window.
+pub fonts_ready : egui::Context
+fonts_ready =
+  ctx = egui::Context::default ()
+  crate::egui_look::install (&ctx)
+  mut first = ctx.run_ui (egui::RawInput::default ()) (\_ui -> ())
+  first.textures_delta.clear ()
+  ctx
+
+-- How many of these shapes are of a kind ("rect", "text", "path", "mesh",
+-- "circle", "line").
+@cfg test
+kinds : &[egui::Shape] -> &str -> usize
+kinds ss kind = (ss.iter ().filter (\s -> kind_of s == kind)).count ()
+
+@cfg test
+kind_of : &egui::Shape -> &'static str
+kind_of s =
+  | s is egui::Shape::Rect _r         = "rect"
+  | s is egui::Shape::Text _t         = "text"
+  | s is egui::Shape::Path _p         = "path"
+  | s is egui::Shape::Mesh _m         = "mesh"
+  | s is egui::Shape::Circle _c       = "circle"
+  | s is egui::Shape::LineSegment { .. } = "line"
+  | _                                 = "other"
+
+test "every kind of mark becomes shapes; a hotspot none"
+  ctx = fonts_ready ()
+  white = 0xffffffff
+  one = \m -> drawn (&ctx) (&m)
+  assert_eq! \-> kinds (&one (Line 0.0 5.0 9.0 5.0 1.0 white)) "line" \-> 1
+  assert_eq! \-> kinds (&one (Arrow 9.0 9.0 1.0 0.0 white)) "path" \-> 1
+  assert_eq! \-> kinds (&one (Glow 9.0 9.0 4.0 white)) "circle" \-> 1
+  assert_eq! \-> kinds (&one (Figure crate::scene::Shape::Diamond 9.0 9.0 4.0 white white 1.0)) "path" \-> 1
+  assert_eq! \-> kinds (&one (Label 9.0 9.0 12.0 white ("a".to_string ()) true)) "text" \-> 1
+  assert_eq! \-> kinds (&one (Label 9.0 9.0 12.0 white ("a".to_string ()) false)) "text" \-> 1
+  assert_eq! \-> kinds (&one (Rect 0.0 0.0 40.0 20.0 4.0 white white 1.0 false)) "rect" \-> 1
+  assert_eq! \-> kinds (&one (Corners 0.0 0.0 40.0 20.0 (4.0, 4.0, 0.0, 0.0) white white 1.0)) "rect" \-> 1
+  assert_eq! \-> kinds (&one (Curve 0.0 0.0 10.0 0.0 10.0 20.0 20.0 20.0 1.5 white false)) "path" \-> 1
+  assert_eq! \-> kinds (&one (Text 9.0 9.0 12.0 white ("a".to_string ()) 600 Align::End)) "text" \-> 1
+  assert_eq! \-> kinds (&one (Text 9.0 9.0 12.0 white ("a".to_string ()) 400 Align::Centre)) "text" \-> 1
+  assert_eq! \-> kinds (&one (Shadow 0.0 0.0 40.0 20.0 4.0 12.0 0x00000080)) "rect" \-> 1
+  assert_eq! \-> kinds (&one (Dots 0.0 0.0 20.0 1.0 white 100.0 60.0)) "mesh" \-> 1
+  assert! \-> (one (Hot 0.0 0.0 5.0 5.0 ("think:t".to_string ()))).is_empty ()
+  -- An icon is its outline's strokes, each a path.
+  assert! \-> kinds (&one (IconMark crate::icons::Icon::Search 0.0 0.0 16.0 white)) "path" >= 2
+
+test "a dashed outline and a dashed curve are many strokes; a solid one is one"
+  ctx = fonts_ready ()
+  dashed = drawn (&ctx) (&Rect 0.0 0.0 80.0 40.0 6.0 0x111111ff 0xffffffff 1.0 true)
+  assert_eq! \-> kinds (&dashed) "rect" \-> 1
+  assert! \-> kinds (&dashed) "path" > 10
+  curve = drawn (&ctx) (&Curve 0.0 0.0 30.0 0.0 30.0 60.0 60.0 60.0 1.5 0xffffffff true)
+  assert! \-> kinds (&curve) "path" > 5
+
+test "a line of runs: words joined, code in the mono face, on a patch when boxed"
+  ctx = fonts_ready ()
+  runs = [("see".to_string (), false), ("it".to_string (), false), ("ls -l".to_string (), true)].to_vec ()
+  patched = drawn (&ctx) (&Spans 0.0 20.0 13.0 0xffffffff (runs.clone ()) true)
+  assert_eq! \-> (kinds (&patched) "text", kinds (&patched) "rect") \-> (2, 1)
+  plain = drawn (&ctx) (&Spans 0.0 20.0 13.0 0xffffffff runs false)
+  assert_eq! \-> (kinds (&plain) "text", kinds (&plain) "rect") \-> (2, 0)
+
+test "the shapes of a canvas start with its ground and sit at its origin"
+  ctx = fonts_ready ()
+  ss = shapes (&ctx) (&[Glow 10.0 10.0 4.0 0xff0000ff]) 200.0 100.0 (56.0, 52.0) (crate::theme::bg ())
+  assert_eq! \-> ss.len () \-> 2
+  assert_eq! \-> ss[0].visual_bounding_rect () \-> area 56.0 52.0 200.0 100.0
+  assert_eq! \-> ss[1].visual_bounding_rect ().center () \-> pos 66.0 62.0
+
+test "a closed outline's corners leave out the point that comes back; text is as wide as it is long"
+  ctx = fonts_ready ()
+  assert_eq! \-> (points (&arrow_head 9.0 9.0 1.0 0.0)).len () \-> 3
+  ring = points (&outline crate::scene::Shape::Disc 10.0 10.0 5.0)
+  assert! \-> ring.len () > 8 && (ring[0] - ring[ring.len () - 1]).length () > 0.01
+  assert! \-> measured (&ctx) "a longer label" 12.0 400 > measured (&ctx) "a" 12.0 400 * 5.0
+  assert! \-> measured (&ctx) "mm" 12.0 (crate::scene::mono ()) > 0.0
