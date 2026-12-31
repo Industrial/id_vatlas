@@ -186,12 +186,15 @@ received a batch =
     g = crate::sys::with_local (apply_all a.graph (&batch)) (&a.sys)
     gone = (there.iter ()).any (\id -> !g.nodes.contains_key (id.as_str ()))
     status = "{told.len ()} new facts, cursor {g.cursor}"
+    -- A directory asked for is settled by what the session's node says now.
+    chat = crate::chat::dirs_settled (a.chat.clone ()) (&g)
     log = kept_log (&a.log) (&told)
     sys = crate::sys::trailed (crate::sys::trailed_batch a.sys (&batch)) (&g)
     next = Atlas {
       graph = g,
       latest,
       status,
+      chat,
       log,
       follow = a.follow || gone,
       sys,
@@ -563,7 +566,7 @@ cwd_backspaced a = Atlas {
   ...a
 }
 
--- The directory field closed (Esc, or its directory went).
+-- The directory field closed (Esc, or nothing was typed).
 pub cwd_closed : Atlas -> Atlas
 cwd_closed a = Atlas {
   chat = crate::chat::closed_cwd (a.chat.clone ()),
@@ -592,25 +595,36 @@ cd_asked a card path =
     ...b
   }
 
--- A directory went to a running session (`/add-dir`): it is one of its
--- chip's, and the field closes.
-pub dir_added : Atlas -> &str -> &str -> Atlas
-dir_added a card path = Atlas {
-  chat = crate::chat::closed_cwd (crate::chat::with_added (a.chat.clone ()) (card.to_string ()) (path.to_string ())),
-  ...a
-}
-
 -- Enter in a session's directory field with a path: vpilot is asked to add
 -- it (src/ui.vlt, `dir_entered`), and until the graph answers the add is
--- pending: the field stays open and says it waits.
+-- pending: the field stays open and says it waits. The refusal the session
+-- has now is an older one (only a newer one is this add's).
 pub dir_asked : Atlas -> &str -> &str -> Atlas
-dir_asked a _card _path = a
+dir_asked a card path =
+  before = ((a.graph.nodes.get (card)).and_then (\n -> crate::model::node_prop n "dir_refused")).unwrap_or_default ()
+  Atlas {
+    chat = crate::chat::dir_pending (a.chat.clone ()) card path (&before),
+    ...a
+  }
 
 -- vpilot answered the add: a refusal (nothing was sent) keeps the field
 -- open with its words; taken, the add stays pending until the graph says
--- Claude Code has the directory, or refused it (`received`).
+-- Claude Code has the directory, or refused it (`received`; the graph may
+-- have said so before the answer came back).
 pub dir_answered : Atlas -> &str -> &Result () crate::common::CommandError -> Atlas
-dir_answered a _card _r = a
+dir_answered a card r =
+  | r is Err (crate::common::CommandError::Refused w) = dir_not_added a card "not added: {w}"
+  | r is Err (crate::common::CommandError::Offline w) = dir_not_added a card "not added: could not reach {w}"
+  | _ = Atlas {
+    chat = crate::chat::dirs_settled (a.chat.clone ()) (&a.graph),
+    ...a
+  }
+
+dir_not_added : Atlas -> &str -> String -> Atlas
+dir_not_added a card why = Atlas {
+  chat = crate::chat::dir_failed (a.chat.clone ()) card why,
+  ...a
+}
 
 -- The person's home directory, said as `~` in a directory chip (none
 -- known: paths stay whole).

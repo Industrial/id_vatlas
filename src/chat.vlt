@@ -49,7 +49,9 @@ pub data Chat
   -- the chat stays as small to hand on as it was.
   pub dirs     (std::sync::Arc Dirs)
 
--- What the window knows of sessions' directories beside the graph.
+-- What the window knows of sessions' directories beside the graph. The
+-- directories a session has are the graph's alone (`added_of`): the window
+-- never counts one because it asked for it.
 @derive Debug Clone PartialEq Default
 pub data Dirs
   -- The session whose directory field is open (a click on its directory
@@ -59,9 +61,6 @@ pub data Dirs
   -- before the text box, which holds only what is typed after it (a text
   -- box cannot be given its caret at the end of a text it starts with).
   pub kept  String
-  -- The directories added to each running session since this window opened
-  -- (`/add-dir PATH` sent to it), by card id: the chip's "+N".
-  pub added (BTreeMap String (Vec String))
   -- The directory each session was asked to add and Claude Code has not
   -- answered for yet, by card id: the host path as it was typed, and the
   -- session's `dir_refused` when it was asked (only a newer refusal fails it).
@@ -186,27 +185,12 @@ closed_cwd chat =
   | chat.dirs.cwd.is_none () = chat
   | _                        = with_field chat None (String::new ())
 
--- A directory was added to a running session (its `/add-dir` went): it is
--- one of the chip's "+N", once.
-pub with_added : Chat -> String -> String -> Chat
-with_added chat card path =
-  old = ((chat.dirs.added.get (&card)).cloned ()).unwrap_or_default ()
-  list = ((old.into_iter ().filter (\d -> *d != path)).chain ([path.clone ()])).collect () : Vec String
-  mut d = Dirs::clone (&chat.dirs)
-  d.added.insert card list
-  with_dirs chat d
-
 -- What `/cd` in a composer asks for: the path after it ("" for `/cd`
 -- alone); none for any other draft.
 pub cd_of : &str -> Option String
 cd_of draft =
   rest = (draft.trim ().strip_prefix "/cd").filter (\r -> r.is_empty () || r.starts_with ' ')
   rest.map (\r -> r.trim ().to_string ())
-
--- The line that adds a directory to a running session: Claude Code's own
--- command, typed into it as any prompt is.
-pub add_dir_line : &str -> String
-add_dir_line path = "/add-dir {path.trim ()}"
 
 -- A path as a chip says it: under the person's home, from `~`.
 pub tilde : &str -> &str -> String
@@ -240,41 +224,91 @@ test "a directory field: opened with a path, typed on after it, deleted back int
 -- line each, the host's path, a tab, the path the session knows it by):
 -- vpilot's facts, from its `list` and from its graph alike.
 pub added_of : &Node -> Vec (String, String)
-added_of _n = Vec::new ()
+added_of n = (((node_prop n "added_dirs").unwrap_or_default ()).lines ().filter_map (\l -> dir_pair l)).collect ()
+
+-- One line of `added_dirs`; a line with no tab is a path that is the same
+-- on both sides.
+dir_pair : &str -> Option (String, String)
+dir_pair line =
+  parts = (line.split_once '\t').unwrap_or ((line, line))
+  host = parts.0.trim ()
+  seen = parts.1.trim ()
+  | host.is_empty () = None
+  | seen.is_empty () = Some ((host.to_string (), host.to_string ()))
+  | _                = Some ((host.to_string (), seen.to_string ()))
 
 -- The latest add Claude Code refused, as a node's `dir_refused` says it
 -- (when, a tab, the host's path, a tab, why): the path and why.
 pub refusal_in : &str -> Option (String, String)
-refusal_in _v = None
+refusal_in v = (((v.split_once '\t').and_then (\p -> p.1.split_once '\t')).map (\p -> (p.0.to_string (), p.1.to_string ()))).filter (\p -> !p.0.is_empty ())
 
 -- `added_dirs` for these directories (host path, path in the session).
 pub dirs_prop : &[(String, String)] -> String
-dirs_prop _dirs = String::new ()
+dirs_prop dirs = ((dirs.iter ().map (\d -> "{d.0}\t{d.1}")).collect () : Vec String).join "\n"
 
 -- `dir_refused` for a refusal at `at` (ms) of the host path `dir`.
 pub refusal_prop : i64 -> &str -> &str -> String
-refusal_prop _at _dir _reason = String::new ()
+refusal_prop at dir reason = "{at}\t{dir}\t{reason}"
 
 -- Whether two paths name one directory: vpilot says a path whole, a person
 -- may have typed it from `~`.
 pub same_dir : &str -> &str -> &str -> bool
-same_dir a b _home = a == b
+same_dir a b home = from_home a home == from_home b home
+
+-- A path as it is compared: trimmed, no last slash, from `~` under the home.
+from_home : &str -> &str -> String
+from_home path home = tilde ((path.trim ()).trim_end_matches '/') home
 
 -- A session was asked to add a directory: it is pending until the graph
 -- says the session has it, or that Claude Code refused it.
 pub dir_pending : Chat -> &str -> &str -> &str -> Chat
-dir_pending chat _card _path _refused = chat
+dir_pending chat card path refused =
+  mut d = Dirs::clone (&chat.dirs)
+  d.pending.insert (card.to_string ()) ((path.trim ().to_string (), refused.to_string ()))
+  d.failed.remove card
+  with_dirs chat d
 
 -- An add failed (vpilot refused it, or Claude Code did): no longer
 -- pending, and why is kept for the field.
 pub dir_failed : Chat -> &str -> String -> Chat
-dir_failed chat _card _why = chat
+dir_failed chat card why =
+  mut d = Dirs::clone (&chat.dirs)
+  d.pending.remove card
+  d.failed.insert (card.to_string ()) why
+  with_dirs chat d
 
 -- The pending adds settled against the graph: confirmed once the session's
 -- node has the directory (its field closes), failed once the node says a
 -- newer refusal of it.
 pub dirs_settled : Chat -> &Graph -> Chat
-dirs_settled chat _g = chat
+dirs_settled chat g =
+  waiting = (chat.dirs.pending.iter ().map (\p -> (p.0.clone (), p.1.0.clone (), p.1.1.clone ()))).collect () : Vec (String, String, String)
+  waiting.iter ().fold chat (\c p -> settled_one c g (&p.0) (&p.1) (&p.2))
+
+-- One pending add (`path`, asked when the node's `dir_refused` was
+-- `before`) against what the session's node says now.
+settled_one : Chat -> &Graph -> &str -> &str -> &str -> Chat
+settled_one chat g card path before =
+  home = chat.dirs.home.clone ()
+  n = g.nodes.get (card)
+  has = n.is_some_and (\x -> (added_of x).iter ().any (\d -> same_dir (&d.0) path (&home)))
+  now = (n.and_then (\x -> node_prop x "dir_refused")).unwrap_or_default ()
+  why = ((refusal_in (&now)).filter (\r -> now != before && same_dir (&r.0) path (&home))).map (\r -> r.1)
+  | has           = dir_confirmed chat card
+  | why is Some w = dir_failed chat card "not added: {w}"
+  | _             = chat
+
+-- Claude Code has the directory: nothing pending or failed for the
+-- session, and its field, if it is the open one, closes.
+dir_confirmed : Chat -> &str -> Chat
+dir_confirmed chat card =
+  mut d = Dirs::clone (&chat.dirs)
+  d.pending.remove card
+  d.failed.remove card
+  | (d.cwd.as_ref ()).is_some_and (\c -> c.0 == card) =
+    d.cwd := None
+    d.kept := String::new ()
+  with_dirs chat d
 
 test "/cd in a composer names a path"
   assert_eq! \-> cd_of "/cd ~/src/thing " \-> Some ("~/src/thing".to_string ())

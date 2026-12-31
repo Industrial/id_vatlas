@@ -488,7 +488,8 @@ figures = numbered (figures_changes ()) 1
 -- hard to hold in a card: it has no title (its label is its number alone,
 -- "· 1"), a build whose output redrew one line with carriage returns, a
 -- Read that names nothing yet, and a request for a very long path under
--- its directory. It runs in a VM slot, so its paths are the guest's.
+-- its directory. It runs in a VM slot: a directory of this machine added to
+-- it is a clone in its guest (src/commands.vlt, `dir_added`).
 pub chat_path : &'static str
 chat_path = "/work/dotfiles/.tmp/vatlas-dev/target/debug/build/id_vatlas-d1637d03a2164ecf/out/generated/scene_before_the_overlap_fix.rs"
 
