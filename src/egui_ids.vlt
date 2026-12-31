@@ -1,1 +1,101 @@
--- (to come)
+-- How an element of the egui shell gets its id (spec/ids.md): `named` is
+-- the one helper. It writes the element into egui's AccessKit tree, where a
+-- screen reader and the test driver (src/egui_driver.vlt, over
+-- egui_kittest) find it:
+--
+--   the id        AccessKit's author id   (`#back`)
+--   the classes   its class name          (`btn icon off`)
+--   the tag       its HTML tag            (`span`)
+--   the text      its value               (what it shows)
+--   the box       its bounds, in pixels
+--
+-- The ids, classes and tags are the Dioxus shell's (src/ui.vlt), so a
+-- driver's selector means the same in both. Nothing else in the shell sets
+-- an author id.
+
+-- An element: what the dump says of it.
+@derive Debug Clone PartialEq Default
+pub data El
+  pub id      String
+  pub tag     String
+  pub classes String
+  pub text    String
+
+pub el : &str -> &str -> &str -> El
+el id tag classes = El {
+  id = id.to_string (),
+  tag = tag.to_string (),
+  classes = classes.to_string (),
+  text = String::new (),
+}
+
+-- The element saying `text`.
+pub saying : El -> &str -> El
+saying e text = El {
+  text = text.to_string (),
+  ...e
+}
+
+-- Whether the dump has it: the Dioxus driver lists every element with an
+-- id or a class.
+pub listed : &El -> bool
+listed e = !e.id.is_empty () || !e.classes.is_empty ()
+
+-- egui's own id for an element: its id; one with only classes is told
+-- apart by where it is.
+pub egui_id : &El -> egui::Rect -> egui::Id
+egui_id e rect =
+  | e.id.is_empty () = egui::Id::new (("vatlas", e.classes.as_str (), rect.min.x as i32, rect.min.y as i32))
+  | _                = egui::Id::new (("vatlas", e.id.as_str ()))
+
+-- The element at `rect`, named: the one way a widget gets its id.
+pub named : &egui::Ui -> egui::Rect -> &El -> ()
+named ui rect e =
+  ppp = f64::from (ui.ctx ().pixels_per_point ())
+  | listed e =
+    _ = ui.ctx ().accesskit_node_builder (egui_id e rect) (\node -> described node rect ppp e)
+  ()
+
+described : &mut egui::accesskit::Node -> egui::Rect -> f64 -> &El -> ()
+described node rect ppp e =
+  node.set_role egui::accesskit::Role::GenericContainer
+  node.set_bounds egui::accesskit::Rect {
+    x0 = f64::from rect.min.x * ppp,
+    y0 = f64::from rect.min.y * ppp,
+    x1 = f64::from rect.max.x * ppp,
+    y1 = f64::from rect.max.y * ppp,
+  }
+  node.set_author_id (e.id.clone ())
+  node.set_class_name (e.classes.clone ())
+  node.set_html_tag (e.tag.clone ())
+  node.set_value (e.text.clone ())
+  ()
+
+-- What a named node says of itself, read back: its element and its box in
+-- pixels. None for a node nobody named.
+pub read_back : &egui::accesskit::Node -> Option (El, (f64, f64, f64, f64))
+read_back node =
+  b = node.bounds ()
+  | node.author_id () is Some id && b is Some r = Some ((El {
+    id = id.to_string (),
+    tag = (node.html_tag ().unwrap_or "").to_string (),
+    classes = (node.class_name ().unwrap_or "").to_string (),
+    text = (node.value ().unwrap_or "").to_string (),
+  }, (r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0)))
+  | _ = None
+
+test "an element is listed when it has an id or a class; its egui id is its id, or where it is"
+  at = egui::Rect::from_min_size (egui::pos2 10.0 20.0) (egui::vec2 30.0 30.0)
+  off = egui::Rect::from_min_size (egui::pos2 50.0 20.0) (egui::vec2 30.0 30.0)
+  back = el "back" "span" "btn icon"
+  assert! \-> listed (&back) && listed (&el "" "span" "sep") && !(listed (&el "" "b" ""))
+  assert_eq! \-> egui_id (&back) at \-> egui_id (&back) off
+  assert! \-> egui_id (&el "" "span" "sep") at != egui_id (&el "" "span" "sep") off
+  assert_eq! \-> (saying back "Back").text \-> "Back"
+
+test "a named element reads back from its node: id, tag, classes, text, box"
+  mut node = egui::accesskit::Node::default ()
+  assert! \-> (read_back (&node)).is_none ()
+  e = saying (el "zoom-pct" "span" "pct") "57%"
+  described (&mut node) (egui::Rect::from_min_size (egui::pos2 10.0 20.0) (egui::vec2 30.0 40.0)) 2.0 (&e)
+  assert_eq! \-> read_back (&node) \-> Some ((e, (20.0, 40.0, 60.0, 80.0)))

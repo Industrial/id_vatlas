@@ -1,1 +1,581 @@
--- (to come)
+-- The egui shell: the window's frame. The top bar, the rail and the status
+-- bar are pieces (src/egui_box.vlt) written here with the Dioxus shell's
+-- ids, classes and numbers (src/ui.vlt, assets/atlas.css); the canvas is
+-- src/egui_canvas.vlt's. What a click or a key does is one of the state's
+-- transitions, named by the element's id (`clicked`) or the key (`keyed`):
+-- the same functions the Dioxus shell's handlers call.
+--
+-- A frame: time moves what is in motion, the canvas takes its size, keys
+-- and clicks change the state (through the hub, src/egui_edge.vlt), then
+-- everything is painted from the state as it is.
+
+import std::sync::{Arc, Mutex}
+
+import crate::egui_box::{Part, Piece, piece, shown, word}
+import crate::egui_edge::{Hub, changed, read}
+import crate::egui_ids::{El, el, named}
+import crate::egui_paint::{area, pos, stroke}
+import crate::icons::Icon
+import crate::lens::{Lens, lens_slug, lenses}
+import crate::scene::mono
+import crate::state::{Atlas, Drawer, ViewMode, fit, needing, picked_lens, toggled_drawer, zoomed}
+import crate::theme::{Rgba, accent, accentbg, accentline, amber, amberbg, amberink, faint, fg, green, line, line2, mute, panel, raised, red}
+import crate::wiring::{Shared, Shortcut, fresh_error, hint_for, is_error, published, shortcut, switched, zone_offset_ms}
+
+-- A button of the bar: its box (30 high, 7 round, raised), lit when `on`.
+button : El -> Vec Part -> bool -> Piece
+button e parts on = Piece {
+  high = Some 30.0,
+  pad = (10.0, 0.0, 10.0, 0.0),
+  gap = 6.0,
+  radius = 7.0,
+  fill = pick on (accentbg ()) (raised ()),
+  line = pick on (accentline ()) (line ()),
+  clicks = true,
+  ...piece e parts
+}
+
+pick : bool -> Rgba -> Rgba -> Rgba
+pick yes a b =
+  | yes = a
+  | _   = b
+
+-- A class list with `on` (or another state) added when it holds.
+classes : &str -> bool -> &str -> String
+classes base yes state =
+  | yes = "{base} {state}"
+  | _   = base.to_string ()
+
+-- A button that is only an icon (back, forward), 30 square.
+icon_button : &str -> Icon -> bool -> Piece
+icon_button id i can = Piece {
+  wide = Some 30.0,
+  pad = (0.0, 0.0, 0.0, 0.0),
+  ...button (el id "span" (&classes "btn icon" (!can) "off")) ([Part::Glyph i 16.0 (mute ())].to_vec ()) false
+}
+
+-- One choice of a segmented control (`.vb`): lit in the accent when chosen.
+choice : &str -> &str -> Option Icon -> &str -> bool -> Piece
+choice id kind i label on =
+  c = pick on (accent ()) (mute ())
+  mut parts = ((i.iter ()).map (\g -> Part::Glyph (*g) 14.0 c)).collect () : Vec Part
+  parts.push (word label 12.0 (weight_of on) c)
+  Piece {
+    high = Some 28.0,
+    pad = (10.0, 0.0, 10.0, 0.0),
+    gap = 6.0,
+    radius = 6.0,
+    fill = pick on (accentbg ()) (raised ()),
+    clicks = true,
+    ...piece (el id "span" (&classes (&"vb {kind}") on "on")) parts
+  }
+
+weight_of : bool -> u16
+weight_of strong =
+  | strong = 600
+  | _      = 400
+
+-- A segmented control (`.seg.pick`): its choices in one outlined box, a
+-- rule between two.
+segments : &str -> Vec Piece -> Piece
+segments id choices =
+  n = choices.len ()
+  parts = ((choices.into_iter ().enumerate ()).flat_map (\c -> seg_parts c.0 n c.1)).collect () : Vec Part
+  Piece {
+    pad = (1.0, 1.0, 1.0, 1.0),
+    radius = 7.0,
+    fill = raised (),
+    line = line (),
+    ...piece (el id "div" "seg pick") parts
+  }
+
+seg_parts : usize -> usize -> Piece -> Vec Part
+seg_parts i n c =
+  | i + 1 < n = [Part::Sub c, Part::Rule 1.0 28.0 (line ())].to_vec ()
+  | _         = [Part::Sub c].to_vec ()
+
+-- The view switch: the graph, or the columns (V).
+pub view_switch : &Atlas -> Piece
+view_switch a =
+  graph = a.mode == ViewMode::Graph
+  segments "view" ([choice "view-graph" "v-graph" (Some Icon::Mesh) "Graph" graph, choice "view-columns" "v-columns" (Some Icon::Todo) "Columns" (!graph)].to_vec ())
+
+-- The level of detail: Fleet, Host, Session.
+pub level_control : &Atlas -> Piece
+level_control a =
+  now = crate::nav::level_of a
+  segments "level" ([
+    choice "level-fleet" "l-fleet" None "Fleet" (now == crate::nav::Level::Fleet),
+    choice "level-host" "l-host" None "Host" (now == crate::nav::Level::Host),
+    choice "level-session" "l-session" None "Session" (now == crate::nav::Level::Session),
+  ].to_vec ())
+
+-- A button of the zoom control (`.zb`).
+zoom_button : &str -> Icon -> Piece
+zoom_button id i = Piece {
+  wide = Some 30.0,
+  high = Some 30.0,
+  clicks = true,
+  ...piece (el id "span" "zb") ([Part::Glyph i 14.0 (mute ())].to_vec ())
+}
+
+-- The zoom: out, the per cent, in, fit.
+pub zoom_control : &Atlas -> Piece
+zoom_control a =
+  pct = Piece {
+    pad = (8.0, 0.0, 10.0, 0.0),
+    high = Some 30.0,
+    ...piece (el "zoom-pct" "span" "pct") ([word (&"{(a.camera.zoom * 100.0).round ()}%") 12.0 400 (fg ())].to_vec ())
+  }
+  Piece {
+    pad = (1.0, 1.0, 1.0, 1.0),
+    radius = 7.0,
+    fill = raised (),
+    line = line (),
+    ...piece (el "zoom" "div" "zoom") ([Part::Sub (zoom_button "zoom-out" Icon::Minus), Part::Sub pct, Part::Sub (zoom_button "zoom-in" Icon::Plus), Part::Sub (zoom_button "zoom-fit" Icon::Fit)].to_vec ())
+  }
+
+-- The logo: its mark and its name.
+logo : Piece
+logo =
+  mark = Piece {
+    wide = Some 22.0,
+    high = Some 22.0,
+    radius = 6.0,
+    fill = accentbg (),
+    ...piece (el "" "span" "mark") ([Part::Glyph Icon::AtlasIcon 14.0 (accent ())].to_vec ())
+  }
+  Piece {
+    gap = 8.0,
+    ...piece (el "logo" "div" "logo") ([Part::Sub mark, word "Atlas" 15.0 700 (fg ())].to_vec ())
+  }
+
+-- The breadcrumbs: the lens, then the selection's ancestors; the last is said strongly.
+pub crumbs : &Atlas -> Piece
+crumbs a =
+  trail = crate::nav::crumb_steps a
+  last = trail.len ()
+  mut parts = [Part::Glyph (crate::nav::lens_icon a.lens) 14.0 (mute ()), said (&crate::nav::lens_title a a.lens) (trail.is_empty ())].to_vec ()
+  (trail.iter ().enumerate ()).for_each (\s -> parts.extend (crumb s.1 (s.0 + 1 == last)))
+  Piece {
+    gap = 5.75,
+    ...piece (el "crumbs" "div" "crumbs") parts
+  }
+
+-- A breadcrumb's text: the last one strong and bright, the others quiet.
+said : &str -> bool -> Part
+said t strong =
+  | strong = word t 13.0 600 (fg ())
+  | _      = word t 13.0 400 (mute ())
+
+crumb : &(String, String, Icon) -> bool -> Vec Part
+crumb step strong =
+  sep = piece (el "" "span" "sep") ([word "/" 13.0 400 (faint ())].to_vec ())
+  it = Piece {
+    gap = 5.75,
+    clicks = true,
+    ...piece (el (&"crumb-{step.0}") "span" "crumb") ([Part::Glyph step.2 14.0 (mute ()), said (step.1.as_str ()) strong].to_vec ())
+  }
+  [Part::Sub sep, Part::Sub it].to_vec ()
+
+-- The search box: opens the jump palette. As wide as the Dioxus bar's flex
+-- row would make it (src/nav.vlt, `search_box`), its hint cut to it.
+pub search : &Atlas -> Piece
+search a =
+  room = crate::nav::search_box a (crate::wiring::canvas_left () + a.camera.width) (needing a > 0)
+  hint = piece (el "search-hint" "span" "grow hint") ([word (room.1.as_str ()) 13.0 400 (faint ())].to_vec ())
+  kbd = Piece {
+    pad = (5.0, 1.0, 5.0, 1.0),
+    radius = 4.0,
+    line = line2 (),
+    ...piece (el "" "span" "kbd") ([word "⌘K" 11.0 (mono ()) (mute ())].to_vec ())
+  }
+  Piece {
+    wide = Some room.0,
+    high = Some 34.0,
+    pad = (10.0, 0.0, 10.0, 0.0),
+    gap = 8.0,
+    radius = 8.0,
+    fill = crate::theme::bg (),
+    line = line (),
+    clicks = true,
+    ...piece (el "search" "div" "search") ([Part::Glyph Icon::Search 14.0 (faint ()), Part::Sub hint, Part::Grow, Part::Sub kbd].to_vec ())
+  }
+
+-- "N need you": flies to the oldest of what needs the person.
+needs_pill : usize -> Piece
+needs_pill need =
+  text =
+    | need == 1 = "1 needs you".to_string ()
+    | _         = "{need} need you"
+  Piece {
+    high = Some 28.0,
+    pad = (10.0, 0.0, 10.0, 0.0),
+    gap = 6.0,
+    radius = 14.0,
+    fill = amberbg (),
+    clicks = true,
+    ...piece (el "needs" "span" "pill attn") ([Part::Glyph Icon::Bell 14.0 (amber ()), word (&text) 12.0 600 (amber ())].to_vec ())
+  }
+
+-- The top bar: the logo, back and forward, the breadcrumbs; then, at the
+-- right, the view switch just left of the search, what needs the person,
+-- and (the graph's) the level, the zoom and History.
+pub top_bar : &Atlas -> Piece
+top_bar a =
+  need = needing a
+  history = a.drawer == Some Drawer::History
+  tone = pick history (accent ()) (fg ())
+  mut parts = [
+    Part::Sub (logo ()),
+    Part::Sub (icon_button "back" Icon::Back (!a.back.is_empty ())),
+    Part::Sub (icon_button "forward" Icon::Forward (!a.forward.is_empty ())),
+    Part::Sub (crumbs a),
+    Part::Grow,
+    Part::Sub (view_switch a),
+    Part::Sub (search a),
+  ].to_vec ()
+  parts.extend (((Some (needs_pill need)).filter (\_p -> need > 0)).map Part::Sub)
+  -- The level of detail and the zoom are the graph's.
+  parts.extend ((([level_control a, zoom_control a].to_vec ()).into_iter ().filter (\_p -> a.mode == ViewMode::Graph)).map Part::Sub)
+  parts.push (Part::Sub (button (el "history-toggle" "span" (&classes "btn" history "on")) ([Part::Glyph Icon::History 14.0 tone, word "History" 12.5 400 tone].to_vec ()) history))
+  Piece {
+    pad = (14.0, 0.0, 14.0, 0.0),
+    gap = 10.0,
+    ...piece (el "" "div" "top") parts
+  }
+
+-- A button of the rail (`.rb`), 38 square, lit when `on`; a badge when it counts.
+rail_button : &str -> Icon -> bool -> usize -> Piece
+rail_button id i on count =
+  mut parts = [Part::Glyph i 16.0 (pick on (accent ()) (mute ()))].to_vec ()
+  | count > 0 =
+    parts.push (Part::Badge Piece {
+      high = Some 15.0,
+      pad = (4.0, 0.0, 4.0, 0.0),
+      radius = 8.0,
+      fill = amber (),
+      ...piece (el "" "span" "b") ([word (&"{count}") 10.0 700 (amberink ())].to_vec ())
+    })
+  Piece {
+    wide = Some 38.0,
+    high = Some 38.0,
+    radius = 9.0,
+    fill = pick on (accentbg ()) 0,
+    clicks = true,
+    ...piece (el id "span" (&classes "rb" on "on")) parts
+  }
+
+-- The rail's rule, 6 above and below it.
+rail_rule : Vec Part
+rail_rule = [Part::Space 2.0, Part::Sub (piece (el "" "span" "rsep") ([Part::Rule 22.0 1.0 (line ())].to_vec ())), Part::Space 2.0].to_vec ()
+
+-- The rail: the lens drawer's toggle, the lenses (the waiting one counts
+-- what needs the person), the saved lenses.
+pub rail : &Atlas -> Piece
+rail a =
+  open = a.drawer == Some Drawer::Lenses
+  need = needing a
+  mut parts = [Part::Sub (rail_button "rail-lenses" Icon::Sidebar open 0)].to_vec ()
+  parts.extend (rail_rule ())
+  -- While the drawer is open it shows the lens; the rail shows only its toggle.
+  (lenses ()).iter ().for_each (\l -> parts.push (Part::Sub (rail_button (&"rail-lens-{lens_slug (*l)}") (crate::nav::lens_icon (*l)) (*l == a.lens && !open) (badge_of (*l) need))))
+  parts.extend (rail_rule ())
+  parts.push (Part::Sub (rail_button "rail-saved" Icon::Star false 0))
+  parts.push Part::Grow
+  Piece {
+    down = true,
+    pad = (0.0, 10.0, 0.0, 10.0),
+    gap = 4.0,
+    ...piece (el "rail" "div" "rail") parts
+  }
+
+badge_of : Lens -> usize -> usize
+badge_of l need =
+  | l == Lens::WaitingOnMe = need
+  | _                      = 0
+
+-- One thing of the status bar's left: an icon or a dot, and a word.
+status_item : El -> Part -> &str -> u16 -> Rgba -> Piece
+status_item e lead text weight c = Piece {
+  gap = 5.0,
+  ...piece e ([lead, word text 11.5 weight c].to_vec ())
+}
+
+status_host : &(String, Icon, String) -> Piece
+status_host h =
+  -- Offline and reconnecting hosts look as their regions do: faint.
+  off = h.2 == "offline" || h.2 == "reconnecting"
+  kind =
+    | off            = "host off"
+    | h.2.is_empty () = "host"
+    | _              = "host wait"
+  text =
+    | h.2.is_empty () = h.0.clone ()
+    | _               = "{h.0} {h.2}"
+  c =
+    | off             = faint ()
+    | h.2.is_empty () = mute ()
+    | _               = amber ()
+  status_item (el "" "span" kind) (Part::Glyph h.1 14.0 (pick off (faint ()) (mute ()))) (&text) 400 c
+
+-- The status bar: live or the time shown, the fleet's hosts, then the
+-- view's keys, or in their place an error for as long as it shows.
+pub status_bar : &Atlas -> i64 -> Option String -> Piece
+status_bar a zone err =
+  live =
+    | a.as_of is Some at = status_item (el "status-live" "span" "host past") (Part::Dot 7.0 (amber ())) (&crate::history::as_of_label at zone) 600 (amber ())
+    | _                  = status_item (el "status-live" "span" "host") (Part::Dot 7.0 (green ())) "Live" 400 (mute ())
+  hint =
+    | err is Some e = piece (el "status-hint" "span" "hints err") ([word (e.as_str ()) 11.5 400 (red ())].to_vec ())
+    | _             = piece (el "status-hint" "span" "hints") ([word (hint_for a.mode) 11.5 400 (faint ())].to_vec ())
+  mut parts = [Part::Sub live, Part::Sub (status_item (el "" "span" "host") (Part::Glyph Icon::Mesh 14.0 (mute ())) "fleet" 400 (mute ()))].to_vec ()
+  (crate::nav::status_hosts a).iter ().for_each (\h -> parts.push (Part::Sub (status_host h)))
+  parts.push Part::Grow
+  parts.push (Part::Sub hint)
+  Piece {
+    pad = (14.0, 1.0, 14.0, 0.0),
+    gap = 15.25,
+    ...piece (el "status" "div" "status") parts
+  }
+
+-- What a click on an element of the bars does: the state's transition the
+-- Dioxus shell's `onclick` of that id calls. An id that is no bar's leaves
+-- the state as it is.
+pub clicked : &Arc (Mutex Shared) -> Atlas -> &str -> Atlas
+clicked shared a id =
+  | id == "view-graph"     = switched shared a ViewMode::Graph
+  | id == "view-columns"   = switched shared a ViewMode::Columns
+  | id == "back"           = crate::nav::went_back a
+  | id == "forward"        = crate::nav::went_forward a
+  | id == "search"         = crate::nav::opened_palette a
+  | id == "needs"          = crate::nav::to_oldest_need a
+  | id == "level-fleet"    = crate::nav::to_fleet a
+  | id == "level-host"     = crate::nav::to_host a
+  | id == "level-session"  = crate::nav::to_session a
+  | id == "zoom-out"       = zoomed a (1.0 / 1.25)
+  | id == "zoom-in"        = zoomed a 1.25
+  | id == "zoom-fit"       = fit a
+  | id == "history-toggle" = toggled_drawer a Drawer::History
+  | id == "rail-lenses" || id == "rail-saved" = toggled_drawer a Drawer::Lenses
+  | (id.strip_prefix "crumb-") is Some node = crate::nav::flown_to a (node.to_string ())
+  | (id.strip_prefix "rail-lens-") is Some slug && (lenses ()).into_iter ().find (\l -> lens_slug (*l) == slug) is Some l = picked_lens a l
+  | _                      = a
+
+-- What a key does while no text box has it: `name` is the character typed,
+-- or "Backspace" (src/wiring.vlt, `shortcut`).
+pub keyed : &Arc (Mutex Shared) -> Atlas -> &str -> Atlas
+keyed shared a name =
+  s = shortcut (&a) name
+  | s is Shortcut::Back      = crate::nav::went_back a
+  | s is Shortcut::Toggle d  = toggled_drawer a d
+  | s is Shortcut::Fitted    = fit a
+  | s is Shortcut::Viewed    = switched shared (a.clone ()) (crate::state::other_mode a.mode)
+  | s is Shortcut::Picked l  = picked_lens a l
+  | s is Shortcut::Queried q = crate::nav::with_query a q
+  | _                        = a
+
+-- The keys of a frame that are the shell's: what was typed and Backspace,
+-- none of them while a text box has the keyboard or Ctrl, Alt or ⌘ is held.
+pub keys_of : &egui::Ui -> Vec String
+keys_of ui =
+  | ui.ctx ().text_edit_focused () = Vec::new ()
+  | _ = ui.input (\i -> (i.events.iter ().filter_map (\e -> key_name e)).collect ())
+
+key_name : &egui::Event -> Option String
+key_name e =
+  | e is egui::Event::Text t = Some (t.clone ())
+  | e is egui::Event::Key { key, pressed, modifiers, .. } && *pressed && *key == egui::Key::Backspace && !modifiers.ctrl && !modifiers.alt && !modifiers.command = Some ("Backspace".to_string ())
+  | _ = None
+
+-- The window's frame state beside the hub: the status last seen, and the
+-- error on show with the clock's time it goes at.
+pub data Shell
+  pub hub  Hub
+  pub seen (u64, String)
+  pub err  (Option (String, f64))
+
+pub shell_of : Hub -> Shell
+shell_of hub = Shell {
+  hub,
+  seen = (0, String::new ()),
+  err = None,
+}
+
+-- The error the status bar shows now: a status that is an error and was
+-- not seen yet shows for 6 s of the wiring's clock; a state that is given
+-- (a screenshot) shows its own.
+pub error_now : &mut Shell -> &Atlas -> f64 -> Option String
+error_now shell a now =
+  fresh = fresh_error (&shell.seen) a.said (&a.status)
+  shell.seen := (a.said, a.status.clone ())
+  | fresh is Some e =
+    shell.err := Some ((e, now + 6000.0))
+  | shell.err.as_ref ().is_some_and (\e -> now >= e.1) =
+    shell.err := None
+  its_own = (Some (a.status.clone ())).filter (\s -> !shell.hub.wiring.live && is_error s)
+  (shell.err.as_ref ().map (\e -> e.0.clone ())).or its_own
+
+-- The window's four parts in a rectangle: the top bar, the rail, the
+-- canvas, the status bar (src/theme.vlt's sizes, which the CSS reads too).
+pub parts_of : egui::Rect -> (egui::Rect, egui::Rect, egui::Rect, egui::Rect)
+parts_of full =
+  x = f64::from full.min.x
+  y = f64::from full.min.y
+  w = f64::from (full.width ())
+  h = f64::from (full.height ())
+  top = crate::theme::top_h ()
+  status = crate::theme::status_h ()
+  rail_w = crate::theme::rail_w ()
+  (area x y w top, area x (y + top) rail_w (h - top - status), area (x + rail_w) (y + top) (w - rail_w) (h - top - status), area x (y + h - status) w status)
+
+-- A bar's ground and the rule on one of its sides.
+ground : &egui::Ui -> egui::Rect -> (egui::Pos2, egui::Pos2) -> ()
+ground ui rect rule =
+  _ = ui.painter ().add (egui::Shape::rect_filled rect 0.0 (crate::egui_look::colour (panel ())))
+  _ = ui.painter ().add (egui::Shape::line_segment ([rule.0, rule.1]) (stroke 1.0 (line ())))
+  ()
+
+-- One frame of the window.
+pub frame : &mut Shell -> &mut egui::Ui -> ()
+frame shell ui =
+  hub = shell.hub.clone ()
+  shared = hub.wiring.shared.clone ()
+  now = hub.wiring.clock.0.now_ms ()
+  full = ui.max_rect ()
+  (top, side, middle, bottom) = parts_of full
+  -- Time moves what is in motion, and asks for the next frame.
+  | crate::state::in_motion (&read (&hub)) =
+    changed (&hub) (\a -> crate::state::framed a now)
+    ui.ctx ().request_repaint ()
+  -- The camera is the size of the canvas.
+  size = (f64::from (middle.width ()), f64::from (middle.height ()))
+  | crate::wiring::size_of (&shared) != size || (read (&hub)).camera.width != size.0 || (read (&hub)).camera.height != size.1 =
+    sized_to (&shared) size
+    changed (&hub) (\a -> crate::state::sized a size.0 size.1)
+  (keys_of ui).iter ().for_each (\k -> changed (&hub) (\a -> keyed (&shared) a (k.as_str ())))
+  crate::egui_canvas::handled ui (&hub) middle
+  a = read (&hub)
+  err = error_now shell (&a) now
+  zone =
+    | hub.wiring.live && !hub.wiring.driven = zone_offset_ms (a.as_of.unwrap_or a.latest)
+    | _                                    = 0
+  -- The root: everything is in it.
+  named ui full (&el "app" "div" "app")
+  crate::egui_canvas::shown ui (&a) middle
+  ground ui top ((pos (f64::from top.min.x) (f64::from top.max.y - 0.5), pos (f64::from top.max.x) (f64::from top.max.y - 0.5)))
+  ground ui side ((pos (f64::from side.max.x - 0.5) (f64::from side.min.y), pos (f64::from side.max.x - 0.5) (f64::from side.max.y)))
+  ground ui bottom ((pos (f64::from bottom.min.x) (f64::from bottom.min.y + 0.5), pos (f64::from bottom.max.x) (f64::from bottom.min.y + 0.5)))
+  hit = ((shown ui (&top_bar (&a)) top).or (shown ui (&rail (&a)) side)).or (shown ui (&status_bar (&a) zone err) bottom)
+  | hit is Some id =
+    changed (&hub) (\s -> clicked (&shared) s (id.as_str ()))
+  _ = published (&shared) (&read (&hub))
+  ()
+
+-- The canvas's size, said to what shares it (the driver aims by it).
+sized_to : &Arc (Mutex Shared) -> (f64, f64) -> ()
+sized_to shared size =
+  | shared.lock () is Ok held =
+    mut s = held
+    s.size := size
+  ()
+
+@cfg test
+evening : Atlas
+evening = (crate::picture::demo_wiring Lens::Everything None 1344.0 818.0).initial
+
+@cfg test
+ids : &Piece -> Vec String
+ids p = (((crate::egui_box::elements p).into_iter ().map (\e -> e.id)).filter (\i -> !i.is_empty ())).collect ()
+
+test "the top bar: the logo, back, forward and the breadcrumbs; then the view switch left of the search, what needs the person, the level, the zoom, History"
+  a = evening ()
+  assert_eq! \-> ids (&top_bar (&a)) \-> ["logo", "back", "forward", "crumbs", "view", "view-graph", "view-columns", "search", "search-hint", "needs", "level", "level-fleet", "level-host", "level-session", "zoom", "zoom-out", "zoom-pct", "zoom-in", "zoom-fit", "history-toggle"].to_vec ()
+  els = crate::egui_box::elements (&top_bar (&a))
+  class_of = \id: &str -> ((els.iter ().find (\e -> e.id == id)).map (\e -> e.classes.clone ())).unwrap_or_default ()
+  text_of = \id: &str -> ((els.iter ().find (\e -> e.id == id)).map (\e -> e.text.clone ())).unwrap_or_default ()
+  assert_eq! \-> (class_of "view-graph", class_of "view-columns", class_of "back", class_of "history-toggle") \-> ("vb v-graph on".to_string (), "vb v-columns".to_string (), "btn icon off".to_string (), ("btn".to_string ()))
+  assert_eq! \-> (text_of "needs", text_of "crumbs", text_of "view", text_of "level") \-> ("1 needs you".to_string (), "Everything".to_string (), "Graph Columns".to_string (), "Fleet Host Session".to_string ())
+  pct = "{(a.camera.zoom * 100.0).round ()}%"
+  assert_eq! \-> text_of "zoom-pct" \-> pct
+  -- The columns have no level and no zoom; History open is lit.
+  cols = toggled_drawer (crate::state::with_mode (a.clone ()) ViewMode::Columns) Drawer::History
+  assert_eq! \-> ids (&top_bar (&cols)) \-> ["logo", "back", "forward", "crumbs", "view", "view-graph", "view-columns", "search", "search-hint", "needs", "history-toggle"].to_vec ()
+  assert! \-> (crate::egui_box::elements (&top_bar (&cols))).iter ().any (\e -> e.id == "history-toggle" && e.classes == "btn on")
+  -- A selection is in the breadcrumbs, the last step strong.
+  picked = crate::state::select (a.clone ()) ("agent:s2".to_string ())
+  assert! \-> (ids (&crumbs (&picked))).iter ().any (\i -> i == "crumb-agent:s2")
+  -- Nothing needing the person: no pill; several: "N need you".
+  assert_eq! \-> crate::egui_box::words_of (&needs_pill 3) \-> "3 need you"
+
+test "the rail: the drawer's toggle, the six lenses, the saved ones; the waiting lens counts what needs the person"
+  a = evening ()
+  r = rail (&a)
+  assert_eq! \-> (ids (&r)).len () \-> 1 + 1 + (lenses ()).len () + 1
+  assert_eq! \-> (ids (&r))[0..2].to_vec () \-> ["rail", "rail-lenses"].to_vec ()
+  els = crate::egui_box::elements (&r)
+  assert! \-> els.iter ().any (\e -> e.id == "rail-lens-{lens_slug a.lens}" && e.classes == "rb on")
+  assert! \-> els.iter ().any (\e -> e.id == "rail-lens-{lens_slug Lens::WaitingOnMe}" && e.text == "1")
+  -- With the drawer open only its toggle is lit.
+  open = crate::egui_box::elements (&rail (&toggled_drawer (a.clone ()) Drawer::Lenses))
+  lit = ((open.iter ().filter (\e -> e.classes == "rb on")).map (\e -> e.id.clone ())).collect () : Vec String
+  assert_eq! \-> lit \-> ["rail-lenses".to_string ()].to_vec ()
+
+test "the status bar: live or the time shown, the hosts, the view's keys or an error"
+  a = evening ()
+  live = crate::egui_box::elements (&status_bar (&a) 0 None)
+  assert! \-> live.iter ().any (\e -> e.id == "status-live" && e.classes == "host" && e.text == "Live")
+  assert! \-> live.iter ().any (\e -> e.id == "status-hint" && e.classes == "hints" && e.text == hint_for ViewMode::Graph)
+  assert! \-> live.iter ().any (\e -> e.classes == "host" && e.text == "fleet")
+  assert! \-> live.iter ().any (\e -> e.text == "drakkar")
+  past = crate::egui_box::elements (&status_bar (&crate::state::rewound (a.clone ()) (a.latest - 60000) (a.graph.clone ())) 0 (Some "no source".to_string ()))
+  assert! \-> past.iter ().any (\e -> e.id == "status-live" && e.classes == "host past" && e.text != "Live")
+  assert! \-> past.iter ().any (\e -> e.id == "status-hint" && e.classes == "hints err" && e.text == "no source")
+  hosts = [status_host (&("mimir".to_string (), Icon::Server, "offline".to_string ())), status_host (&("muninn".to_string (), Icon::Server, "connecting".to_string ()))].to_vec ()
+  assert_eq! \-> (hosts[0].el.classes.as_str (), crate::egui_box::words_of (&hosts[0]), hosts[1].el.classes.as_str ()) \-> ("host off", "mimir offline".to_string (), "host wait")
+
+test "a click on an element of the bars is its transition; any other id changes nothing"
+  shared = Arc::new $ Mutex::new $ Shared::default ()
+  a = evening ()
+  go = \id: &str -> clicked (&shared) (a.clone ()) id
+  assert_eq! \-> ((go "view-columns").mode, (go "view-graph").mode) \-> (ViewMode::Columns, ViewMode::Graph)
+  assert_eq! \-> ((go "history-toggle").drawer, (go "rail-lenses").drawer, (go "rail-saved").drawer) \-> (Some Drawer::History, Some Drawer::Lenses, Some Drawer::Lenses)
+  assert! \-> (go "zoom-in").camera.zoom > a.camera.zoom && (go "zoom-out").camera.zoom < a.camera.zoom
+  assert_eq! \-> (go "zoom-fit").camera \-> (fit (a.clone ())).camera
+  assert! \-> (go "search").palette.is_some ()
+  assert_eq! \-> (go (&"rail-lens-{lens_slug Lens::WaitingOnMe}")).lens \-> Lens::WaitingOnMe
+  assert_eq! \-> (go "needs").selected \-> (crate::nav::to_oldest_need (a.clone ())).selected
+  assert_eq! \-> (go "crumb-agent:s2").selected \-> (crate::nav::flown_to (a.clone ()) ("agent:s2".to_string ())).selected
+  assert_eq! \-> ((go "level-fleet").camera, (go "level-host").camera, (go "level-session").camera) \-> ((crate::nav::to_fleet (a.clone ())).camera, (crate::nav::to_host (a.clone ())).camera, (crate::nav::to_session (a.clone ())).camera)
+  moved = go "level-session"
+  assert_eq! \-> (clicked (&shared) (clicked (&shared) (moved.clone ()) "back") "forward").camera \-> (crate::nav::went_forward (crate::nav::went_back moved)).camera
+  assert! \-> go "nothing" == a && go "rail-lens-nope" == a
+
+test "a key is its shortcut: V the other view, H and [ the drawers, F fits, 1 to 6 the lenses, typing fills the open palette"
+  shared = Arc::new $ Mutex::new $ Shared::default ()
+  a = evening ()
+  key = \k: &str -> keyed (&shared) (a.clone ()) k
+  assert_eq! \-> ((key "v").mode, (keyed (&shared) (key "v") "V").mode) \-> (ViewMode::Columns, ViewMode::Graph)
+  assert_eq! \-> ((key "h").drawer, (key "[").drawer) \-> (Some Drawer::History, Some Drawer::Lenses)
+  assert_eq! \-> (key "f").camera \-> (fit (a.clone ())).camera
+  assert_eq! \-> (key "2").lens \-> (lenses ())[1]
+  assert_eq! \-> (keyed (&shared) (crate::nav::opened_palette (a.clone ())) "p").palette \-> Some "p".to_string ()
+  assert_eq! \-> (key "Backspace").camera \-> (crate::nav::went_back (a.clone ())).camera
+  assert! \-> key "x" == a
+
+test "an error is on show for 6 s of the clock, then the hint is back; a given state shows its own"
+  mut shell = shell_of (crate::egui_edge::quiet_hub "evening")
+  a = read (&shell.hub)
+  assert_eq! \-> error_now (&mut shell) (&a) 0.0 \-> None
+  failed = crate::state::with_status (a.clone ()) ("subscription failed: gone".to_string ())
+  assert_eq! \-> error_now (&mut shell) (&failed) 100.0 \-> Some "subscription failed: gone".to_string ()
+  assert_eq! \-> error_now (&mut shell) (&failed) 6000.0 \-> Some "subscription failed: gone".to_string ()
+  -- The hub's wiring is a given state: its own error stays said.
+  assert_eq! \-> error_now (&mut shell) (&failed) 6100.0 \-> Some "subscription failed: gone".to_string ()
+  assert_eq! \-> shell.err \-> None
+  assert_eq! \-> error_now (&mut shell) (&a) 6200.0 \-> None
+
+test "the window's parts: the top bar across, the rail and the canvas between it and the status bar"
+  (top, side, middle, bottom) = parts_of (area 0.0 0.0 1400.0 900.0)
+  assert_eq! \-> (top, side) \-> (area 0.0 0.0 1400.0 52.0, area 0.0 52.0 56.0 818.0)
+  assert_eq! \-> (middle, bottom) \-> (area 56.0 52.0 1344.0 818.0, area 0.0 870.0 1400.0 30.0)

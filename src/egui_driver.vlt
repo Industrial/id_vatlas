@@ -1,1 +1,6 @@
 -- (to come)
+
+pub run_headless : crate::probe::Ctx -> u32 -> u32 -> std::process::ExitCode
+run_headless ctx width height =
+  _ = (ctx, width, height)
+  std::process::ExitCode::from 2

@@ -1,14 +1,75 @@
--- The egui shell's ways in (to come).
+-- The egui shell's ways in, from the program (src/app.vlt): its window, and
+-- the test driver. The window is eframe's on glow (OpenGL): never wgpu,
+-- never Vello (docs/decisions/0003-egui.md). eframe owns the event loop;
+-- the effects run beside it and wake it (src/egui_edge.vlt).
+
+import std::sync::Arc
 
 import crate::cli::Options
+import crate::egui_edge::{EguiWaker, WakerTool, hub_of, started}
+import crate::egui_shell::{Shell, frame, shell_of}
 import crate::wiring::Wiring
 
-pub window : &Options -> Wiring -> bool
-window o w =
-  _ = (o, w)
-  false
+-- A frame of the window is the shell's.
+instance eframe::App Shell
+  ui : &mut Self -> &mut egui::Ui -> &mut eframe::Frame -> ()
+  ui it u _frame = frame it u
 
+-- The window's options: glow, the size asked, the program's name.
+pub native_options : &Options -> eframe::NativeOptions
+native_options o = eframe::NativeOptions {
+  viewport = (((egui::ViewportBuilder::default ()).with_title (crate::app::app_name ())).with_app_id (crate::app::app_name ())).with_inner_size ([o.width as f32, o.height as f32]),
+  renderer = eframe::Renderer::Glow,
+  ...eframe::NativeOptions::default ()
+}
+
+-- The shell on a wiring in an egui context: the look installed, the
+-- effects started, the window woken when the state changes.
+pub shell_in : &egui::Context -> Wiring -> Shell
+shell_in ctx wiring =
+  crate::egui_look::install ctx
+  hub = hub_of wiring (WakerTool $ Arc::new $ EguiWaker {
+    ctx = ctx.clone (),
+  }) true
+  started (&hub)
+  shell_of hub
+
+created : &eframe::CreationContext -> Wiring -> Result (Box (dyn eframe::App)) (Box (dyn std::error::Error + Send + Sync))
+created cc wiring = Ok (Box::new (shell_in (&cc.egui_ctx) wiring))
+
+-- The window, until it closes: whether it opened.
+pub window : &Options -> Wiring -> bool
+window o wiring =
+  made = eframe::run_native (crate::app::app_name ()) (native_options o) (Box::new (move \cc -> created cc (wiring.clone ())))
+  | (&made) is Err why =
+    eprintln! \-> "vatlas: the egui window did not open: {why}"
+  made.is_ok ()
+
+-- `--test-driver`: headless over egui_kittest. The real window driven
+-- (`--window`) is not the egui shell's yet.
 pub driven : crate::probe::Ctx -> bool -> u32 -> u32 -> std::process::ExitCode
 driven ctx window width height =
-  _ = (ctx, window, width, height)
-  std::process::ExitCode::from 2
+  | window =
+    eprintln! \-> "vatlas: --test-driver --window is not in the egui shell yet (docs/decisions/0003-egui.md)"
+    std::process::ExitCode::from 2
+  | _ = crate::egui_driver::run_headless ctx width height
+
+test "the window's options: glow, the size asked"
+  o = native_options (&crate::cli::defaults ())
+  assert! \-> matches!(o.renderer, eframe::Renderer::Glow)
+  assert_eq! \-> o.viewport.inner_size \-> Some (egui::vec2 1400.0 900.0)
+
+test "the shell in a context has the look and its state; --window is refused for now"
+  ctx = egui::Context::default ()
+  shell = shell_in (&ctx) (crate::picture::demo_wiring crate::lens::Lens::Everything None 1344.0 818.0)
+  assert! \-> !(crate::egui_edge::read (&shell.hub)).graph.nodes.is_empty ()
+  assert_eq! \-> (ctx.style_of egui::Theme::Dark).visuals.panel_fill \-> crate::egui_look::colour (crate::theme::bg ())
+  clock = crate::clock::test_clock ()
+  refused = driven (crate::probe::Ctx {
+    wiring = shell.hub.wiring.clone (),
+    clock,
+  }) true 1400 900
+  two = std::process::ExitCode::from 2
+  got = "{refused:?}"
+  want = "{two:?}"
+  assert_eq! \-> got \-> want

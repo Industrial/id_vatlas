@@ -69,6 +69,8 @@ voltaic!(egui_edge);
 #[cfg(feature = "egui")]
 voltaic!(egui_ids);
 #[cfg(feature = "egui")]
+voltaic!(egui_box);
+#[cfg(feature = "egui")]
 voltaic!(egui_paint);
 #[cfg(feature = "egui")]
 voltaic!(egui_canvas);

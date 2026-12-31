@@ -137,7 +137,7 @@ eframe = { version = "=0.36.2", optional = true, default-features = false, featu
 egui = { version = "=0.36.2", optional = true, default-features = false }
 # The egui shell without a window (`--shell egui --test-driver`, `--screenshot`, the tests):
 # egui's own harness over the AccessKit tree, with no renderer of its own.
-egui_kittest = { version = "=0.36.2", optional = true, default-features = false }
+egui_kittest = { version = "=0.36.2", optional = true, default-features = false, features = ["eframe"] }
 
 # Voltaic as a library: build.rs compiles src/*.vlt to Rust. Pinned exactly.
 # The graph source test serves a Graph service on loopback.

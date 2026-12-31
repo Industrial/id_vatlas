@@ -1,9 +1,45 @@
--- The egui shell's picture (to come).
+-- A picture of the egui shell without a window (`--screenshot` with
+-- `--shell egui`): the shell's frame run in an egui context of the size
+-- asked, its shapes tessellated by egui and filled on the CPU
+-- (src/egui_raster.vlt). No display, no GL context, no GPU: the same on a
+-- machine with none (a Nix build, CI). What glow draws in the window are
+-- the same meshes.
 
+import crate::egui_edge::{counted, hub_of, read}
+import crate::egui_raster::{Textures, pictured, with_delta}
+import crate::egui_shell::{Shell, frame, parts_of, shell_of}
 import crate::picture::Shot
 import crate::wiring::Wiring
 
+-- A window's input at a size: nothing pointed at, nothing typed.
+pub input_at : u32 -> u32 -> egui::RawInput
+input_at width height = egui::RawInput {
+  screen_rect = Some (egui::Rect::from_min_size egui::Pos2::ZERO (egui::vec2 (width as f32) (height as f32))),
+  ...egui::RawInput::default ()
+}
+
+-- One frame of the shell on `input`: the textures after it, and what egui
+-- has to draw.
+pub frame_of : &egui::Context -> &mut Shell -> egui::RawInput -> Textures -> (Textures, egui::FullOutput)
+frame_of ctx shell input tex =
+  mut out = ctx.run_ui input (\ui -> frame (&mut *shell) ui)
+  next = with_delta tex (&mut out.textures_delta)
+  (next, out)
+
+-- The shell on `wiring` at width × height, everything where it ends.
 pub shot : Wiring -> u32 -> u32 -> Result Shot String
 shot wiring width height =
-  _ = (wiring, width, height)
-  Err "to come".to_string ()
+  ctx = egui::Context::default ()
+  crate::egui_look::install (&ctx)
+  mut shell = shell_of (hub_of wiring (counted ()) false)
+  -- Twice: the first frame gives the canvas its size and makes the font atlas.
+  first = frame_of (&ctx) (&mut shell) (input_at width height) (Textures::default ())
+  second = frame_of (&ctx) (&mut shell) (input_at width height) first.0
+  canvas = (parts_of (egui::Rect::from_min_size egui::Pos2::ZERO (egui::vec2 (width as f32) (height as f32)))).2
+  Ok Shot {
+    width,
+    height,
+    pixels = pictured (&ctx) (&second.0) second.1.shapes width height 1.0,
+    canvas = (f64::from canvas.min.x, f64::from canvas.min.y, f64::from (canvas.width ()), f64::from (canvas.height ())),
+    atlas = read (&shell.hub),
+  }
