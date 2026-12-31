@@ -476,8 +476,9 @@ bound p args out = rust
   }
   let id = serde_json::from_str::<serde_json::Value>(out.trim()).ok().and_then(|v| v["id"].as_str().map(str::to_string));
   if let (Some(id), Ok(mut lab)) = (id, p.lab.lock()) {
-      let n = lab.vars.keys().filter(|k| k.starts_with('S')).count();
-      lab.vars.insert(format!("S{}", n.max(1)), id.clone());
+      // Only $S1, $S2, … count ($SPEC is no session).
+      let n = lab.vars.keys().filter(|k| k.strip_prefix('S').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))).count();
+      lab.vars.insert(format!("S{}", n + 1), id.clone());
       lab.vars.insert("S".to_string(), id);
   }
 

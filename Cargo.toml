@@ -26,7 +26,7 @@ build = "build.rs"
 
 [dependencies]
 # One id_effect version per build (types do not unify across versions): pinned exactly.
-id_effect = "=0.13.0"
+id_effect = "=0.14.0"
 
 # The shell: Dioxus components rendered by Blitz (Dioxus Native), on the CPU (wgpu with --gpu). No webview,
 # no JavaScript. Pinned exactly: Dioxus Native is young and moves between patches.
@@ -56,22 +56,23 @@ peniko = "0.5"
 png = "0.17"
 serde_json = "1"
 # The graph source (src/graph.vlt): id_effect_graph's RPC client over WebSocket, on a tokio
-# runtime of its own. A git dependency until id_effect 0.14 is on crates.io; the patch at the
-# end makes every id_effect in the build this revision (types must unify).
-id_effect_graph = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = ["rpc"] }
-id_effect_rpc = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", default-features = false, features = ["ws", "mesh"] }
-id_effect_tokio = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
+# runtime of its own. A git dependency until id_effect_graph's remote surface is on crates.io;
+# the patch at the end makes every id_effect in the build this revision (v0.14.0, id_vpilot's
+# own; types must unify).
+id_effect_graph = { git = "https://github.com/Industrial/id_effect", rev = "5b883f71e2eb7acc7f61222bb306c1541d20489e", features = ["rpc"] }
+id_effect_rpc = { git = "https://github.com/Industrial/id_effect", rev = "5b883f71e2eb7acc7f61222bb306c1541d20489e", default-features = false, features = ["ws", "mesh"] }
+id_effect_tokio = { git = "https://github.com/Industrial/id_effect", rev = "5b883f71e2eb7acc7f61222bb306c1541d20489e" }
 # vpilot's blobs (long texts beside the graph): one GET with the bearer, through
 # id_effect_platform's HttpClient (reqwest); its TLS for the mesh's node certificate.
-id_effect_platform = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = ["tls"] }
+id_effect_platform = { git = "https://github.com/Industrial/id_effect", rev = "5b883f71e2eb7acc7f61222bb306c1541d20489e", features = ["tls"] }
 # The fleet (src/mesh.vlt): other hosts' vpilot daemons over id_effect's process mesh, as
 # vpilot 0.8 serves them (`Pilot.watch`, `Pilot.query`, `Pilot.act`). Acts go through
 # id_vpilot's own client (`mesh::remote_requested`, signed by ssh-keygen); the watch keeps one
 # node of Atlas's own (QUIC with mutual TLS, pinned peers, the cluster cookie) dialled to each
 # remote. id_vpilot is a git dependency for its mesh (its feature `graph` is not on crates.io).
-id_vpilot = { git = "https://github.com/Industrial/id_vpilot", tag = "v0.9.0" }
-id_effect_node = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = ["quic"] }
-id_effect_process = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
+id_vpilot = { git = "https://github.com/Industrial/id_vpilot", tag = "v0.10.2" }
+id_effect_node = { git = "https://github.com/Industrial/id_effect", rev = "5b883f71e2eb7acc7f61222bb306c1541d20489e", features = ["quic"] }
+id_effect_process = { git = "https://github.com/Industrial/id_effect", rev = "5b883f71e2eb7acc7f61222bb306c1541d20489e" }
 # The clipboard (a code block's Copy).
 arboard = { version = "=3.7.0", default-features = false }
 # The local time zone (History's clock).
@@ -85,12 +86,12 @@ tokio-tungstenite = { version = "=0.29.0", default-features = false, features = 
 # The graph source test serves a Graph service on loopback.
 [dev-dependencies]
 axum = "0.8.9"
-id_effect_axum = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
-id_effect_authz = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = ["axum"] }
+id_effect_axum = { git = "https://github.com/Industrial/id_effect", rev = "5b883f71e2eb7acc7f61222bb306c1541d20489e" }
+id_effect_authz = { git = "https://github.com/Industrial/id_effect", rev = "5b883f71e2eb7acc7f61222bb306c1541d20489e", features = ["axum"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
 # The BDD tree (spec/, changes/, tests/spec.rs, tests/vbdd.rs): id_vbdd's model, tree, Driver
-# capability and runner. Its id_effect is the patched one below. 0.2.0 (a factory's patience).
-id_vbdd = { git = "https://github.com/Industrial/id_vbdd", tag = "v0.2.0" }
+# capability and runner. Its id_effect is the patched one below. 0.2.0+: a factory's patience.
+id_vbdd = { git = "https://github.com/Industrial/id_vbdd", tag = "v0.4.0" }
 # The Driver signals the throwaway vpilot daemon and waits on vatlas's answers (spec/driver.vlt).
 libc = "0.2"
 
@@ -120,6 +121,6 @@ required-features = ["bdd"]
 bdd = []
 
 [patch.crates-io]
-id_effect = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
+id_effect = { git = "https://github.com/Industrial/id_effect", rev = "5b883f71e2eb7acc7f61222bb306c1541d20489e" }
 # id_vpilot's own patch of id_effect_cli does not apply in a dependency: the same one here.
-id_effect_cli = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
+id_effect_cli = { git = "https://github.com/Industrial/id_effect", rev = "5b883f71e2eb7acc7f61222bb306c1541d20489e" }
