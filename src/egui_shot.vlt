@@ -1,0 +1,9 @@
+-- The egui shell's picture (to come).
+
+import crate::picture::Shot
+import crate::wiring::Wiring
+
+pub shot : Wiring -> u32 -> u32 -> Result Shot String
+shot wiring width height =
+  _ = (wiring, width, height)
+  Err "to come".to_string ()

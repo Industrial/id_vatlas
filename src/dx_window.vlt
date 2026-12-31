@@ -1,0 +1,441 @@
+-- The Dioxus shell's window: Blitz's application on the CPU renderer
+-- (softbuffer, no GPU device) or, with `--gpu`, Dioxus Native's own; the
+-- wheel and the pinch taken from winit; the window driven by the lines of
+-- stdin (`--test-driver --window`). What the program does around it
+-- (options, wiring, files kept between runs) is src/app.vlt's.
+
+import std::any::Any
+import std::sync::Arc
+
+import dioxus_native::{Config, LogicalSize, WindowAttributes}
+import id_effect::{HNil, Never}
+
+import crate::app::{app_name, line_does, paints, zoom_clamped, zoom_file, zoom_keep_in, zoom_kept_in}
+import crate::app::LineDoes
+import crate::ui::app
+import crate::wiring::Wiring
+
+-- winit's event loop, or why there is none (no display): Blitz's own
+-- `create_default_event_loop` panics then.
+rust
+  fn event_loop() -> Result<winit::event_loop::EventLoop<blitz_shell::BlitzShellEvent>, String> {
+      let event_loop = winit::event_loop::EventLoop::<blitz_shell::BlitzShellEvent>::with_user_event()
+          .build()
+          .map_err(|e| format!("vatlas: the window: {e}"))?;
+      event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
+      Ok(event_loop)
+  }
+
+-- Open the window (returns when it closes): on the CPU (softbuffer, no GPU
+-- device) unless `--gpu`. Whether it opened.
+pub window : crate::cpu::Renderer -> Wiring -> bool
+window how w = rust
+  let attrs = WindowAttributes::default()
+      .with_title(app_name())
+      .with_inner_size(LogicalSize::new(1400.0, 900.0));
+  // The app id: Wayland's app_id, X11's WM_CLASS.
+  let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, app_name(), app_name());
+  let attrs = winit::platform::x11::WindowAttributesExtX11::with_name(attrs, app_name(), app_name());
+  crate::cpu::set_window_renderer(how);
+  if how == crate::cpu::Renderer::Gpu {
+      let context: Box<dyn Fn() -> Box<dyn Any> + Send + Sync> = Box::new(move || Box::new(w.clone()) as Box<dyn Any>);
+      dioxus_native::launch_cfg(app, vec![context], vec![Box::new(Config::new().with_window_attributes(attrs))]);
+      return true;
+  }
+  let event_loop = match event_loop() {
+      Ok(l) => l,
+      Err(why) => {
+          eprintln!("{why}");
+          return false;
+      }
+  };
+  let mut vdom = dioxus::prelude::VirtualDom::new(app);
+  vdom.insert_any_root_context(Box::new(w));
+  let doc = dioxus_native::DioxusDocument::new(
+      vdom,
+      blitz_dom::DocumentConfig { font_ctx: Some(crate::paint::font_context()), ..Default::default() },
+  );
+  let renderer = softbuffer_window_renderer::SoftbufferWindowRenderer::<crate::cpu::AtlasCpu>::new();
+  let config = blitz_shell::WindowConfig::with_attributes(Box::new(doc) as _, renderer, attrs);
+  let proxy = event_loop.create_proxy();
+  // Hot Module Reloading (docs/decisions/0002-hmr.md): under `dx serve` the
+  // devserver's messages (a patch, new templates) come to the event loop.
+  // Nothing without the feature.
+  #[cfg(feature = "hmr")]
+  {
+      let to_loop = proxy.clone();
+      dioxus_devtools::connect(move |m| {
+          let _ = to_loop.send_event(blitz_shell::BlitzShellEvent::Embedder(Arc::new(Devserver(m))));
+      });
+  }
+  let mut application = CpuWindow {
+      pending: Some(config),
+      inner: blitz_shell::BlitzApplication::new(proxy.clone()),
+      proxy,
+      echo: false,
+      touched: false,
+      painted: 0,
+      driver: None,
+  };
+  if let Err(e) = event_loop.run_app(&mut application) {
+      eprintln!("vatlas: the window: {e}");
+      return false;
+  }
+  true
+
+-- `--test-driver --window`: the CPU window, driven by the lines of stdin as
+-- the headless driver is (src/driver.vlt). Each line reaches the event loop
+-- as an event of its own (read on id_effect's runtime); its answer goes to
+-- stdout. The window closes when stdin ends.
+pub driven_window : crate::probe::Ctx -> u32 -> u32 -> std::process::ExitCode
+driven_window ctx width height = rust
+  let attrs = WindowAttributes::default()
+      .with_title(app_name())
+      .with_inner_size(LogicalSize::new(f64::from(width), f64::from(height)));
+  let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, app_name(), app_name());
+  let attrs = winit::platform::x11::WindowAttributesExtX11::with_name(attrs, app_name(), app_name());
+  crate::cpu::set_window_renderer(crate::cpu::Renderer::Cpu);
+  let event_loop = match event_loop() {
+      Ok(l) => l,
+      Err(why) => {
+          eprintln!("{why}");
+          return std::process::ExitCode::FAILURE;
+      }
+  };
+  let mut vdom = dioxus::prelude::VirtualDom::new(app);
+  vdom.insert_any_root_context(Box::new(ctx.wiring.clone()));
+  let doc = dioxus_native::DioxusDocument::new(
+      vdom,
+      blitz_dom::DocumentConfig { font_ctx: Some(crate::paint::font_context()), ..Default::default() },
+  );
+  let renderer = softbuffer_window_renderer::SoftbufferWindowRenderer::<crate::cpu::AtlasCpu>::new();
+  let config = blitz_shell::WindowConfig::with_attributes(Box::new(doc) as _, renderer, attrs);
+  let proxy = event_loop.create_proxy();
+  let lines: id_effect::Queue<Option<String>> = id_effect::Queue::unbounded();
+  let _reader = id_effect::Runtime::global().fork(crate::driver::lines_to(crate::driver::stdin_lines(), lines.clone()));
+  let to_loop = proxy.clone();
+  let forward: id_effect::Stream<Option<String>, Never, HNil> = id_effect::Stream::from_queue(lines);
+  let _forward = id_effect::Runtime::global().fork(forward.run_for_each(move |l| {
+      let _ = to_loop.send_event(blitz_shell::BlitzShellEvent::Embedder(Arc::new(DriverLine(l))));
+      id_effect::succeed::<(), Never, HNil>(())
+  }));
+  let mut application = CpuWindow {
+      pending: Some(config),
+      inner: blitz_shell::BlitzApplication::new(proxy.clone()),
+      proxy,
+      echo: false,
+      touched: false,
+      painted: 0,
+      driver: Some(ctx),
+  };
+  if let Err(e) = event_loop.run_app(&mut application) {
+      eprintln!("vatlas: the window: {e}");
+      return std::process::ExitCode::FAILURE;
+  }
+  std::process::ExitCode::SUCCESS
+
+rust
+  use winit::application::ApplicationHandler;
+  use winit::event::{StartCause, WindowEvent};
+  use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+  use winit::window::WindowId;
+
+  type CpuRenderer = softbuffer_window_renderer::SoftbufferWindowRenderer<crate::cpu::AtlasCpu>;
+
+  /// Blitz's application with our document, on the CPU renderer (Dioxus
+  /// Native's own application is fixed to its wgpu renderer).
+  struct CpuWindow {
+      pending: Option<blitz_shell::WindowConfig<CpuRenderer>>,
+      inner: blitz_shell::BlitzApplication<CpuRenderer>,
+      proxy: EventLoopProxy<blitz_shell::BlitzShellEvent>,
+      /// The next redraw request may be the echo of the frame just painted
+      /// (see `paints`).
+      echo: bool,
+      /// A window event other than a redraw came since the last frame.
+      touched: bool,
+      /// The app's render count (`Shared.frame`) at the last frame.
+      painted: u64,
+      /// Driven by stdin (`--test-driver --window`).
+      driver: Option<crate::driver::Ctx>,
+  }
+
+  /// A line of stdin for the driven window (`None`: stdin ended).
+  struct DriverLine(Option<String>);
+
+
+  /// A message from `dx serve`'s devserver (Hot Module Reloading).
+  #[cfg(feature = "hmr")]
+  struct Devserver(dioxus_devtools::DevserverMsg);
+
+  /// A text input (or text in one) that is still in the document.
+  pub fn text_input_in(doc: &blitz_dom::BaseDocument, id: usize) -> bool {
+      let input = |n: usize| doc.get_node(n).and_then(|n| n.element_data()).is_some_and(|e| e.text_input_data().is_some());
+      let parent = doc.get_node(id).and_then(|n| n.parent);
+      if !(input(id) || parent.is_some_and(input)) {
+          return false;
+      }
+      let root = doc.root_node().id;
+      let mut at = Some(id);
+      while let Some(n) = at {
+          if n == root {
+              return true;
+          }
+          at = doc.get_node(n).and_then(|n| n.parent);
+      }
+      false
+  }
+
+  /// Focus the app root (`#app`) when no live text input has focus, or
+  /// on a press that is not on a text input.
+  pub fn focus_kept(doc: &mut blitz_dom::BaseDocument, press: bool) {
+      let Some(app) = doc.get_element_by_id("app") else {
+          return;
+      };
+      let keep = if press {
+          doc.get_hover_node_id().is_some_and(|h| text_input_in(doc, h))
+      } else {
+          doc.get_focussed_node_id().is_some_and(|f| f == app || text_input_in(doc, f))
+      };
+      if !keep && doc.get_focussed_node_id() != Some(app) {
+          doc.set_focus_to(app);
+      }
+  }
+
+  /// What a window event turns the graph by: a wheel's notches (lines as
+  /// they are, pixels at `scale` as notches) zooming only with Ctrl held, a
+  /// pinch always zooming; `None` for any other event.
+  pub fn wheel_of(event: &WindowEvent, ctrl: bool, scale: f64) -> Option<(f64, bool)> {
+      match event {
+          WindowEvent::MouseWheel { delta: winit::event::MouseScrollDelta::LineDelta(_, y), .. } => Some((*y as f64, ctrl)),
+          WindowEvent::MouseWheel { delta: winit::event::MouseScrollDelta::PixelDelta(p), .. } => {
+              Some((crate::state::pixel_notches(p.to_logical::<f64>(scale).y), ctrl))
+          }
+          WindowEvent::PinchGesture { delta, .. } => Some((crate::state::pinch_notches(*delta), true)),
+          _ => None,
+      }
+  }
+
+  /// A turn at the pointer (window pixels), as a `Wheel` in canvas pixels.
+  pub fn wheel_at(pointer: (f64, f64), turn: (f64, bool)) -> crate::ui::Wheel {
+      crate::ui::Wheel {
+          x: pointer.0 - crate::ui::canvas_left(),
+          y: pointer.1 - crate::ui::canvas_top(),
+          notches: turn.0,
+          zoom: turn.1,
+      }
+  }
+
+  /// Whether the canvas is what the pointer is over (the canvas or its box).
+  /// With no canvas in the document (the Columns view) nothing is: its box
+  /// then holds the columns, and a wheel there scrolls the page.
+  pub fn over_canvas(hover: Option<usize>, canvas: Option<usize>, canvas_box: Option<usize>) -> bool {
+      hover.is_some() && canvas.is_some() && (hover == canvas || hover == canvas_box)
+  }
+
+  /// The pointer (window pixels) at the document's zoom. Blitz (0.2.3)
+  /// draws at hidpi × zoom but turns cursor positions into CSS pixels at
+  /// hidpi only, so under Ctrl+/− every click and hover landed where it
+  /// would be at 100%. A zoom that is no zoom leaves the pointer as it is.
+  pub fn unzoomed(p: (f64, f64), zoom: f64) -> (f64, f64) {
+      if zoom > 0.0 && zoom.is_finite() { (p.0 / zoom, p.1 / zoom) } else { p }
+  }
+
+  /// A wheel turned or a pinch with the pointer over the canvas, as a
+  /// `Wheel` in canvas pixels; `None` for any other event or place.
+  fn on_canvas(view: &mut blitz_shell::View<CpuRenderer>, event: &WindowEvent) -> Option<crate::ui::Wheel> {
+      let turn = wheel_of(event, view.keyboard_modifiers.state().control_key(), view.window.scale_factor())?;
+      let (x, y) = view.mouse_pos;
+      let doc = view.downcast_doc_mut::<dioxus_native::DioxusDocument>();
+      if !over_canvas(doc.get_hover_node_id(), doc.get_element_by_id("canvas"), doc.get_element_by_id("canvas-box")) {
+          return None;
+      }
+      Some(wheel_at((x as f64, y as f64), turn))
+  }
+
+  impl ApplicationHandler<blitz_shell::BlitzShellEvent> for CpuWindow {
+      fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+          if let Some(config) = self.pending.take() {
+              let mut view = blitz_shell::View::init(config, event_loop, &self.proxy);
+              let id = view.window_id();
+              view.downcast_doc_mut::<dioxus_native::DioxusDocument>().initial_build();
+              // The zoom the operator left the window at (Ctrl+/−), back.
+              if self.driver.is_none() {
+                  if let Some(z) = zoom_file().and_then(|f| zoom_kept_in(&f)) {
+                      view.downcast_doc_mut::<dioxus_native::DioxusDocument>().viewport_mut().set_zoom(z as f32);
+                  }
+              }
+              view.request_redraw();
+              self.inner.windows.insert(id, view);
+          }
+          self.inner.resumed(event_loop);
+      }
+
+      fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+          self.inner.suspended(event_loop);
+      }
+
+      fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+          self.inner.new_events(event_loop, cause);
+      }
+
+      fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+          // Blitz sends keys to the focused node only, and focuses nothing
+          // but text inputs: keep the app root focused (src/ui.vlt's shortcuts
+          // live there) unless a text input that is still in the document has
+          // focus, and give it back on a press outside text inputs (a click on
+          // the canvas).
+          let key = matches!(event, WindowEvent::KeyboardInput { .. });
+          let press = matches!(event, WindowEvent::MouseInput { state: winit::event::ElementState::Pressed, .. });
+          if key || press {
+              if let Some(view) = self.inner.windows.get_mut(&id) {
+                  focus_kept(view.downcast_doc_mut::<dioxus_native::DioxusDocument>(), press);
+              }
+          }
+          // The pointer at the page's zoom (see `unzoomed`), so what is under
+          // it after Ctrl+/− is what Blitz hits, hovers and hands the canvas.
+          let zoom = self.inner.windows.get_mut(&id)
+              .map_or(1.0, |view| f64::from(view.downcast_doc_mut::<dioxus_native::DioxusDocument>().viewport().zoom()));
+          let event = match event {
+              WindowEvent::CursorMoved { device_id, position } => {
+                  let (x, y) = unzoomed((position.x, position.y), zoom);
+                  WindowEvent::CursorMoved { device_id, position: winit::dpi::PhysicalPosition::new(x, y) }
+              }
+              other => other,
+          };
+          // A wheel or a pinch over the canvas zooms or scrolls the graph
+          // (src/ui.vlt's `Wheel`); over anything else (a drawer, the
+          // palette) Blitz scrolls the page as before.
+          if let Some(w) = self.inner.windows.get_mut(&id).and_then(|view| on_canvas(view, &event)) {
+              crate::ui::wheel_turned(w);
+              self.touched = true;
+              return;
+          }
+          if matches!(event, WindowEvent::RedrawRequested) {
+              let frame = crate::cpu::shared_frame();
+              if !paints(self.echo, self.touched, frame != self.painted) {
+                  self.echo = false;
+                  return;
+              }
+              self.echo = true;
+              self.touched = false;
+              self.painted = frame;
+          } else {
+              self.touched = true;
+          }
+          self.inner.window_event(event_loop, id, event);
+          // Ctrl+/−/0 (Blitz's own keys): kept within bounds, and kept for the
+          // next run of the window (a driven window keeps nothing).
+          if key {
+              if let Some(view) = self.inner.windows.get_mut(&id) {
+                  let doc = view.downcast_doc_mut::<dioxus_native::DioxusDocument>();
+                  let now = f64::from(doc.viewport().zoom());
+                  if now != zoom {
+                      let kept = zoom_clamped(now);
+                      if kept != now {
+                          doc.viewport_mut().set_zoom(kept as f32);
+                      }
+                      if self.driver.is_none() {
+                          if let Some(file) = zoom_file() {
+                              zoom_keep_in(&file, kept);
+                          }
+                      }
+                      view.request_redraw();
+                  }
+              }
+          }
+      }
+
+      fn user_event(&mut self, event_loop: &ActiveEventLoop, event: blitz_shell::BlitzShellEvent) {
+          // A hot patch or new templates: apply them to the document (Dioxus
+          // renders every component again), then paint, as Dioxus Native's
+          // own application does.
+          #[cfg(feature = "hmr")]
+          if let blitz_shell::BlitzShellEvent::Embedder(data) = &event {
+              if let Some(Devserver(m)) = data.downcast_ref::<Devserver>() {
+                  match m {
+                      dioxus_devtools::DevserverMsg::HotReload(msg) => {
+                          for view in self.inner.windows.values_mut() {
+                              let doc = view.downcast_doc_mut::<dioxus_native::DioxusDocument>();
+                              if let Err(e) = dioxus_devtools::try_apply_changes(&doc.vdom, msg) {
+                                  eprintln!("vatlas hmr: the patch did not apply ({e:?}); dx rebuilds");
+                              }
+                              view.poll();
+                              view.request_redraw();
+                          }
+                          self.touched = true;
+                          if msg.jump_table.is_some() {
+                              eprintln!("vatlas hmr: patched");
+                          }
+                      }
+                      dioxus_devtools::DevserverMsg::Shutdown => event_loop.exit(),
+                      _ => {}
+                  }
+                  return;
+              }
+          }
+          if let blitz_shell::BlitzShellEvent::Embedder(data) = &event {
+              if let (Some(ctx), Some(line)) = (self.driver.as_ref(), data.downcast_ref::<DriverLine>()) {
+                  match (line_does(line.0.as_deref()), &line.0) {
+                      (LineDoes::Close, _) => event_loop.exit(),
+                      (LineDoes::Nothing, _) | (_, None) => {}
+                      (LineDoes::Step, Some(l)) => {
+                          use std::io::Write as _;
+                          if let Some(view) = self.inner.windows.values_mut().next() {
+                              let answer = crate::driver::step(view.downcast_doc_mut::<dioxus_native::DioxusDocument>(), ctx, l);
+                              let mut out = std::io::stdout().lock();
+                              let _ = writeln!(out, "{answer}");
+                              let _ = out.flush();
+                              self.touched = true;
+                              view.request_redraw();
+                          }
+                      }
+                  }
+              }
+              return;
+          }
+          self.inner.user_event(event_loop, event);
+      }
+  }
+
+test "under Ctrl+/− the pointer is taken at the page's zoom; a zoom that is no zoom leaves it"
+  assert_eq! \-> unzoomed (300.0, 120.0) 1.5 \-> (200.0, 80.0)
+  assert_eq! \-> unzoomed (300.0, 120.0) 1.0 \-> (300.0, 120.0)
+  assert_eq! \-> unzoomed (300.0, 120.0) 0.0 \-> (300.0, 120.0)
+  assert_eq! \-> unzoomed (300.0, 120.0) f64::NAN \-> (300.0, 120.0)
+
+-- A window event: a wheel in lines or pixels, a pinch, or something else.
+@cfg test
+turned : &str -> f64 -> winit::event::WindowEvent
+turned how by = rust
+  let device_id = winit::event::DeviceId::dummy();
+  let phase = winit::event::TouchPhase::Moved;
+  match how {
+      "lines" => WindowEvent::MouseWheel { device_id, delta: winit::event::MouseScrollDelta::LineDelta(0.0, by as f32), phase },
+      "pixels" => WindowEvent::MouseWheel { device_id, delta: winit::event::MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, by)), phase },
+      "pinch" => WindowEvent::PinchGesture { device_id, delta: by, phase },
+      _ => WindowEvent::Focused(true),
+  }
+
+test "a wheel turns the graph by its notches, zooming only with Ctrl; a pinch always zooms; any other event is no turn"
+  assert_eq! \-> wheel_of (&turned "lines" 2.0) false 1.0 \-> Some ((2.0, false))
+  assert_eq! \-> wheel_of (&turned "lines" (-1.0)) true 1.0 \-> Some ((-1.0, true))
+  -- 80 physical pixels at scale 2 are 40 logical ones: a notch.
+  assert_eq! \-> wheel_of (&turned "pixels" 80.0) false 2.0 \-> Some ((1.0, false))
+  assert_eq! \-> wheel_of (&turned "pixels" 80.0) true 1.0 \-> Some ((2.0, true))
+  assert_eq! \-> wheel_of (&turned "pinch" 0.25) false 1.0 \-> Some ((crate::state::pinch_notches 0.25, true))
+  assert_eq! \-> wheel_of (&turned "focus" 1.0) true 1.0 \-> None
+
+test "a turn at the pointer is a wheel in canvas pixels"
+  wh = wheel_at (crate::ui::canvas_left () + 30.0, crate::ui::canvas_top () + 12.0) (1.5, true)
+  assert_eq! \-> (wh.x, wh.y, wh.notches, wh.zoom) \-> (30.0, 12.0, 1.5, true)
+  still = wheel_at (0.0, 0.0) (-2.0, false)
+  assert_eq! \-> (still.x, still.y, still.notches, still.zoom) \-> (0.0 - crate::ui::canvas_left (), 0.0 - crate::ui::canvas_top (), 0.0 - 2.0, false)
+
+test "the pointer is over the canvas when it hovers the canvas or its box, and nothing else"
+  assert! \-> over_canvas (Some 7) (Some 7) (Some 9)
+  assert! \-> over_canvas (Some 9) (Some 7) (Some 9)
+  assert! \-> !(over_canvas (Some 3) (Some 7) (Some 9))
+  assert! \-> !(over_canvas None None None)
+  assert! \-> !(over_canvas None (Some 7) (Some 9))
+  -- The Columns view has no canvas: over its box a wheel is the page's.
+  assert! \-> !(over_canvas (Some 9) None (Some 9))

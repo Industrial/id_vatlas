@@ -1,0 +1,14 @@
+-- The egui shell's ways in (to come).
+
+import crate::cli::Options
+import crate::wiring::Wiring
+
+pub window : &Options -> Wiring -> bool
+window o w =
+  _ = (o, w)
+  false
+
+pub driven : crate::probe::Ctx -> bool -> u32 -> u32 -> std::process::ExitCode
+driven ctx window width height =
+  _ = (ctx, window, width, height)
+  std::process::ExitCode::from 2

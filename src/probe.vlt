@@ -1,0 +1,656 @@
+-- The test driver's own, whichever shell it drives (the Dioxus document,
+-- src/driver.vlt; egui's harness, src/egui_driver.vlt): its commands and
+-- their JSON, a dump's nodes (`Probe`) and selectors, what the canvas draws
+-- as nodes (`canvas_probes`), the hold on the source (`Cut`, `Rewinds`),
+-- the lines of stdin, and the wiring of a driven app (`driven`).
+--
+-- Edge (verbatim Rust): JSON, reading the lines (id_effect's runtime, the
+-- graph runtime's blocking pool), the forwarder of a held subscription.
+
+import std::sync::{Arc, Mutex}
+
+import id_effect::{Effect, HNil, Never, Queue, Runtime, Stream, fail, succeed}
+
+import crate::clock::{ClockTool, TestClock}
+import crate::common::SourceError
+import crate::layout::{Body, Role}
+import crate::model::{Delta, Graph, kind_name, state_of}
+import crate::source::{AtlasSource, SourceTool}
+import crate::scene::Mark
+import crate::state::Atlas
+import crate::wiring::{Shared, Wiring}
+import crate::view::{Camera, to_screen}
+
+-- A node of the dump.
+@derive Debug Clone PartialEq
+pub data Probe
+  pub id      String
+  pub tag     String
+  pub classes (Vec String)
+  pub text    String
+  -- x, y, width, height, in client pixels.
+  pub area    (f64, f64, f64, f64)
+  pub visible bool
+  -- What animates on it, and how far (`camera:0.5`); empty when nothing does.
+  pub anim    String
+  -- More of its attributes, by name: a DOM element's `style` and `data-anim`
+  -- as written (present though empty), and on `#canvas` the camera on
+  -- screen (`camera_line`).
+  pub attrs   (Vec (String, String))
+
+-- The camera on screen, as the dump shows it on `#canvas` (`camera`): its
+-- centre and its zoom in per cent, to a tenth: `-20.0 -18.0 112.5%`.
+pub camera_line : &Camera -> String
+camera_line c = "{tenth c.x} {tenth c.y} {tenth (c.zoom * 100.0)}%"
+
+tenth : f64 -> String
+tenth v =
+  n = (v * 10.0).round () as i64
+  sign =
+    | n < 0 = "-"
+    | _     = ""
+  "{sign}{n.abs () / 10}.{n.abs () % 10}"
+
+test "the camera on screen as a line: centre and zoom, to a tenth"
+  c = Camera {
+    x = -20.04,
+    y = -0.01,
+    zoom = 1.12459,
+    width = 10.0,
+    height = 10.0,
+  }
+  assert_eq! \-> camera_line (&c) \-> "-20.0 0.0 112.5%"
+
+-- A command.
+@derive Debug Clone PartialEq
+pub data Cmd
+  = Dump
+  | Click String (Vec String)
+  | Key String (Vec String)
+  | Type String
+  | Wheel String f64 bool
+  -- A touchpad's scroll in pixels (dy < 0: up), and whether Ctrl is held.
+  | Touchpad String f64 bool
+  -- The pointer moved over an element, no button held (a hover).
+  | Move String
+  -- A pinch: how much the fingers spread (> 0) or closed (< 0).
+  | Pinch String f64
+  -- From, to, and whether the button comes up at `to` (else outside the window: never seen).
+  | Drag String String bool
+  | Advance u64
+  | Snapshot String
+  -- The source's subscription ends (None) or fails (Some why).
+  | Cut (Option String)
+  -- How the source's as_of answers from now on.
+  | Rewinding Rewinds
+
+-- How the held source's as_of answers (`{"rewinds":…}`): as the source
+-- does, with a failure, or as the source does once the test clock has moved
+-- on by this many ms (an answer that comes late).
+@derive Debug Clone PartialEq
+pub data Rewinds
+  = Answered
+  | Failing String
+  | Waiting u64
+
+-- What the test driver's hold on the subscription passes on (`Cut`).
+@derive Debug Clone PartialEq
+pub data Cutting
+  = Batch (Vec Delta)
+  | Ended
+  | Failed String
+
+-- A source whose subscription the test driver can end or fail: what the
+-- source sends, until `{"cut":…}` (how the window takes a source's end or
+-- failure). The rest is the source's own.
+@derive Clone
+pub data Cut
+  pub inner SourceTool
+  pub cuts  (Queue Cutting)
+  pub rewinds (Arc (Mutex Rewinds))
+  pub clock ClockTool
+
+instance AtlasSource Cut
+  name : &Self -> String
+  name it = it.inner.0.name ()
+  subscribe : &Self -> String -> Stream (Vec Delta) SourceError HNil
+  subscribe it query = cut_stream (it.inner.0.subscribe query) (it.cuts.clone ())
+  as_of : &Self -> i64 -> Effect Graph SourceError HNil
+  as_of it t = held_as_of (it.inner.clone ()) (it.rewinds.clone ()) (it.clock.clone ()) t
+  blob : &Self -> String -> Effect String SourceError HNil
+  blob it hex = it.inner.0.blob hex
+  partials : &Self -> String -> Stream String SourceError HNil
+  partials it id = it.inner.0.partials id
+
+-- The held source's as_of, as `rewinds` says now.
+pub held_as_of : SourceTool -> Arc (Mutex Rewinds) -> ClockTool -> i64 -> Effect Graph SourceError HNil
+held_as_of inner rewinds clock t = rust
+  let mode = rewinds.lock().map(|r| r.clone()).unwrap_or(Rewinds::Answered);
+  match mode {
+      Rewinds::Answered => inner.0.as_of(t),
+      Rewinds::Failing(why) => fail(SourceError::Unreachable(why)),
+      Rewinds::Waiting(ms) => clock.0.sleep(ms).map_err(|n: Never| match n {}).flat_map(move |()| inner.0.as_of(t)),
+  }
+
+-- The source's batches forwarded into `cuts` (on id_effect's runtime), and
+-- the stream of what comes out: each batch, until an end or a failure.
+pub cut_stream : Stream (Vec Delta) SourceError HNil -> Queue Cutting -> Stream (Vec Delta) SourceError HNil
+cut_stream inner cuts = rust
+  let each = cuts.clone();
+  let end = cuts.clone();
+  let last = cuts.clone();
+  let forward: Effect<(), Never, HNil> = inner
+      .run_for_each_effect(move |b| each.offer::<SourceError, HNil>(Cutting::Batch(b)).map(|_| ()))
+      .flat_map(move |()| end.offer::<SourceError, HNil>(Cutting::Ended).map(|_| ()))
+      .catch(move |e| last.offer::<Never, HNil>(Cutting::Failed(format!("{e:?}"))).map(|_| ()));
+  let _ = Runtime::global().fork(forward);
+  Stream::unfold_effect((), move |()| {
+      cuts.take::<HNil>().map_err(|e| SourceError::Unreachable(format!("{e:?}"))).flat_map(|c| match c {
+          Cutting::Batch(b) => succeed(Some((b, ()))),
+          Cutting::Ended => succeed(None),
+          Cutting::Failed(why) => fail(SourceError::Unreachable(why)),
+      })
+  })
+
+-- What the canvas draws, as nodes: its laid-out bodies, then its hotspots,
+-- placed in client pixels (the canvas's origin at `left`, `top`). In the
+-- Columns view the canvas is the pane's chat: its hotspots and its text,
+-- and no body or link of the graph.
+pub canvas_probes : &Atlas -> f64 -> f64 -> Vec Probe
+canvas_probes a left top =
+  | a.mode == crate::state::ViewMode::Columns = pane_drawn a left top
+  | _ = canvas_drawn a left top
+
+pane_drawn : &Atlas -> f64 -> f64 -> Vec Probe
+pane_drawn a left top =
+  cam = crate::state::camera_now a
+  ms = crate::state::marks_of a
+  mut out = (ms.iter ().filter_map (\m -> hot_probe m (&cam) left top)).collect () : Vec Probe
+  out.push (text_probe (&ms) (&cam) left top)
+  out
+
+canvas_drawn : &Atlas -> f64 -> f64 -> Vec Probe
+canvas_drawn a left top =
+  cam = crate::state::camera_now a
+  g = crate::state::shown a
+  bodies = (a.layout.bodies.iter ().map (\p -> body_probe a g (&cam) p.0 p.1 left top)).collect () : Vec Probe
+  ms = crate::state::marks_of a
+  hots = (ms.iter ().filter_map (\m -> hot_probe m (&cam) left top)).collect () : Vec Probe
+  mut out = (((bodies.into_iter ()).chain hots).chain (link_probes a (&cam) left top)).collect () : Vec Probe
+  out.push (text_probe (&ms) (&cam) left top)
+  out
+
+-- The chain's arrows as nodes, `link:{from}>{to}` (tag `link`), one per
+-- arrow the canvas draws: none far out (the fleet level), where a host is
+-- its summary. Class `lit` and the text "selected" while it is one of the
+-- selection's (drawn in the accent). Its box spans from where it leaves
+-- to where its head is. Vello draws them; they are no DOM and no hotspot.
+pub link_probes : &Atlas -> &Camera -> f64 -> f64 -> Vec Probe
+link_probes a cam left top =
+  picked = crate::scene::chain_pick (&a.layout) (&a.selected)
+  | crate::scene::detail_at cam.zoom == crate::scene::Detail::Fleet = Vec::new ()
+  | _ = (a.layout.chain.iter ().filter_map (\k -> link_probe a (&picked) cam k left top)).collect ()
+
+link_probe : &Atlas -> &Option String -> &Camera -> &crate::layout::Link -> f64 -> f64 -> Option Probe
+link_probe a picked cam k left top =
+  on = crate::scene::lit picked k
+  word =
+    | on = "selected"
+    | _  = ""
+  | (a.layout.bodies.get (k.from.as_str ()), a.layout.bodies.get (k.to.as_str ())) is (Some f, Some t) =
+    p = to_screen cam (f.x + f.w) (f.y.min t.y)
+    q = to_screen cam t.x ((f.y + f.h).max (t.y + t.h))
+    Some Probe {
+      id = "link:{k.from}>{k.to}",
+      tag = "link".to_string (),
+      classes = (((["lit"].into_iter ()).filter (\_c -> on)).map (\c -> c.to_string ())).collect (),
+      text = word.to_string (),
+      area = (p.0 + left, p.1 + top, q.0 - p.0, q.1 - p.1),
+      visible = overlaps (p.0, p.1, q.0 - p.0, q.1 - p.1) cam.width cam.height,
+      anim = String::new (),
+      attrs = Vec::new (),
+    }
+  | _ = None
+
+-- What the app would have notified the desktop of (src/ui.vlt, noticed),
+-- as nodes: `notice:{node id}`, tag `notice`, its text the summary and the
+-- body, a line each; stacked at the window's top right, `width` wide. A
+-- click on one is the notification's Show.
+pub notice_probes : &[(String, String, String)] -> f64 -> Vec Probe
+notice_probes kept width = ((kept.iter ().enumerate ()).map (\k -> Probe {
+  id = "notice:{k.1.0}",
+  tag = "notice".to_string (),
+  classes = Vec::new (),
+  text = "{k.1.1}\n{k.1.2}",
+  area = (width - 332.0, 12.0 + 56.0 * (k.0 as f64), 320.0, 48.0),
+  visible = true,
+  anim = String::new (),
+  attrs = Vec::new (),
+})).collect ()
+
+test "a kept notice is a node named by what needs the person, saying what the desktop would"
+  got = notice_probes (&[("perm:s2/2".to_string (), "Bash wants to run".to_string (), "git push".to_string ()), ("agent:s1".to_string (), "s1 waits on you".to_string (), String::new ())]) 1440.0
+  ids = (got.iter ().map (\p -> (p.id.clone (), p.tag.clone (), p.visible))).collect () : Vec (String, String, bool)
+  assert_eq! \-> ids \-> [("notice:perm:s2/2".to_string (), "notice".to_string (), true), ("notice:agent:s1".to_string (), "notice".to_string (), true)].to_vec ()
+  assert_eq! \-> got[0].text \-> "Bash wants to run\ngit push"
+  assert! \-> got[1].area.1 > got[0].area.1 + got[0].area.3
+  assert! \-> (picked (&got) "#notice:agent:s1").is_some () && (picked (&got) "notice").is_some ()
+
+-- Every line of text the canvas draws (on screen: the marks are culled), one
+-- a line, as one node `canvas-text` (tag `text`): what a chat says, a card's
+-- title, a fold's label, so a test can ask for it (Vello draws it, no DOM).
+pub text_probe : &[Mark] -> &Camera -> f64 -> f64 -> Probe
+text_probe ms cam left top =
+  lines = (ms.iter ().filter_map (\m -> mark_text m)).collect () : Vec String
+  Probe {
+    id = "canvas-text".to_string (),
+    tag = "text".to_string (),
+    classes = Vec::new (),
+    text = lines.join "\n",
+    area = (left, top, cam.width, cam.height),
+    visible = true,
+    anim = String::new (),
+    attrs = Vec::new (),
+  }
+
+mark_text : &Mark -> Option String
+mark_text m =
+  | m is Mark::Text _ _ _ _ t _ _ = Some t.clone ()
+  | m is Mark::Spans _ _ _ _ runs _ = Some (crate::scene::joined runs)
+  | m is Mark::Label _ _ _ _ t _ = Some t.clone ()
+  | _ = None
+
+body_probe : &Atlas -> &Graph -> &Camera -> &String -> &Body -> f64 -> f64 -> Probe
+body_probe a g cam id b left top =
+  at = to_screen cam b.x b.y
+  w = b.w * cam.zoom
+  h = b.h * cam.zoom
+  node = g.nodes.get (id.as_str ())
+  kind = (node.map (\n -> (kind_name (&n.kind)).to_lowercase ())).unwrap_or_default ()
+  st = (node.map (\n -> state_of n)).unwrap_or_default ()
+  sel =
+    | a.selected.as_ref () == Some id = "selected".to_string ()
+    | _                               = String::new ()
+  open =
+    | a.opened.contains (id) = "open".to_string ()
+    | _                      = String::new ()
+  classes = (([role_name (&b.role), kind, st, sel, open].into_iter ()).filter (\c -> !c.is_empty ())).collect () : Vec String
+  Probe {
+    id = "node:{id}",
+    tag = "node".to_string (),
+    classes,
+    text = b.label.clone (),
+    area = (at.0 + left, at.1 + top, w, h),
+    visible = overlaps (at.0, at.1, w, h) cam.width cam.height,
+    anim = String::new (),
+    attrs = Vec::new (),
+  }
+
+role_name : &Role -> String
+role_name r =
+  | *r == Role::Region    = "region".to_string ()
+  | *r == Role::Container = "container".to_string ()
+  | *r == Role::Card      = "card".to_string ()
+  | *r == Role::Chip      = "chip".to_string ()
+  | *r == Role::Folder    = "folder".to_string ()
+  | _                     = "content".to_string ()
+
+hot_probe : &Mark -> &Camera -> f64 -> f64 -> Option Probe
+hot_probe m cam left top =
+  | m is Mark::Hot x y w h action = Some Probe {
+    id = "hot:{probe_id action}",
+    tag = "hot".to_string (),
+    classes = [verb_of action].to_vec (),
+    text = String::new (),
+    area = (*x + left, *y + top, *w, *h),
+    visible = overlaps (*x, *y, *w, *h) cam.width cam.height,
+    anim = String::new (),
+    attrs = Vec::new (),
+  }
+  | _ = None
+
+-- A hotspot's id: its action, but a code block's Copy (whose action holds
+-- the code) by a hash of the code.
+pub probe_id : &str -> String
+probe_id action =
+  | (action.strip_prefix "copy:") is Some body = "copy:{fnv body}"
+  | _                                          = action.to_string ()
+
+verb_of : &str -> String
+verb_of action = ((action.split_once ':').map (\p -> p.0.to_string ())).unwrap_or (action.to_string ())
+
+-- FNV-1a, 32 bits, as hex: a stable short name for a text.
+fnv : &str -> String
+fnv s = rust
+  let h = s.bytes().fold(0x811c_9dc5_u32, |acc, b| (acc ^ u32::from(b)).wrapping_mul(0x0100_0193));
+  format!("{h:08x}")
+
+-- Whether a box (canvas pixels) is on a canvas of this size at all.
+overlaps : (f64, f64, f64, f64) -> f64 -> f64 -> bool
+overlaps r width height = r.2 > 0.0 && r.3 > 0.0 && r.0 < width && r.1 < height && r.0 + r.2 > 0.0 && r.1 + r.3 > 0.0
+
+-- Whether a node matches a selector: `#id`, `.class` (`.a.b` both), or a tag.
+pub matches : &Probe -> &str -> bool
+matches p sel =
+  | (sel.strip_prefix '#') is Some id = p.id == id
+  | (sel.strip_prefix '.') is Some cs = (cs.split '.').all (\c -> p.classes.iter ().any (\k -> k == c))
+  | _ = p.tag == sel
+
+-- The node a selector names: the first visible match, else the first.
+pub picked : &[Probe] -> &str -> Option Probe
+picked ps sel =
+  shown = ps.iter ().find (\p -> matches p sel && p.visible)
+  any = ps.iter ().find (\p -> matches p sel)
+  (shown.or any).cloned ()
+
+pub centre : &Probe -> (f64, f64)
+centre p = (p.area.0 + p.area.2 / 2.0, p.area.1 + p.area.3 / 2.0)
+
+-- Where to point at a node: the centre of the part of it inside `clip` (the
+-- canvas for what it draws, else the window), or its centre when none is.
+pub aim : &Probe -> (f64, f64, f64, f64) -> (f64, f64)
+aim p clip =
+  x0 = p.area.0.max clip.0
+  y0 = p.area.1.max clip.1
+  x1 = (p.area.0 + p.area.2).min (clip.0 + clip.2)
+  y1 = (p.area.1 + p.area.3).min (clip.1 + clip.3)
+  | x1 > x0 && y1 > y0 = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+  | _                  = centre p
+
+test "a node half off the canvas is pointed at where it shows"
+  p = Probe {
+    area = (1418.0, 400.0, 236.0, 32.0),
+    ...probe_of "c" "node" (&[]) true
+  }
+  assert_eq! \-> aim (&p) (56.0, 52.0, 1384.0, 818.0) \-> (1429.0, 416.0)
+  assert_eq! \-> aim (&p) (0.0, 0.0, 100.0, 100.0) \-> centre (&p)
+
+-- The pointer's way from one point to another, in `n` moves (the last at `to`).
+pub drag_path : (f64, f64) -> (f64, f64) -> usize -> Vec (f64, f64)
+drag_path from to n =
+  k = n.max 1
+  ((1..=k).map (\i -> (from.0 + (to.0 - from.0) * (i as f64) / (k as f64), from.1 + (to.1 - from.1) * (i as f64) / (k as f64)))).collect ()
+
+-- An advance in frames: whole frames of the frame clock, then the rest.
+pub frame_steps : u64 -> Vec u64
+frame_steps ms =
+  f = crate::motion::frame_ms ()
+  mut out = ((0..(ms / f)).map (\_i -> f)).collect () : Vec u64
+  | !(ms.is_multiple_of f) = out.push (ms % f)
+  out
+
+-- A command from its line.
+pub command_of : &str -> Result Cmd String
+command_of line = rust
+  let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("not JSON: {e}"))?;
+  let Some((name, arg)) = v.as_object().filter(|o| o.len() == 1).and_then(|o| o.iter().next()) else {
+      return Err("a command is an object with one key: dump, click, key, type, wheel, move, touchpad, pinch, drag, advance, snapshot, cut or rewinds".to_string());
+  };
+  let text = |k: &str| arg.get(k).and_then(|s| s.as_str()).map(|s| s.to_string()).ok_or_else(|| format!("{name}: no \"{k}\""));
+  let mods = || -> Vec<String> {
+      arg.get("mods").and_then(|m| m.as_array()).map(|m| m.iter().filter_map(|s| s.as_str().map(|s| s.to_lowercase())).collect()).unwrap_or_default()
+  };
+  match name.as_str() {
+      "dump" => Ok(Cmd::Dump),
+      "click" => Ok(Cmd::Click(text("sel")?, mods())),
+      "key" => Ok(Cmd::Key(text("key")?, mods())),
+      "type" => Ok(Cmd::Type(text("text")?)),
+      "wheel" => Ok(Cmd::Wheel(
+          text("sel")?,
+          arg.get("dy").and_then(|d| d.as_f64()).ok_or_else(|| "wheel: no \"dy\"".to_string())?,
+          arg.get("ctrl").and_then(|c| c.as_bool()).unwrap_or(false),
+      )),
+      "move" => Ok(Cmd::Move(text("sel")?)),
+      "touchpad" => Ok(Cmd::Touchpad(
+          text("sel")?,
+          arg.get("dy").and_then(|d| d.as_f64()).ok_or_else(|| "touchpad: no \"dy\"".to_string())?,
+          arg.get("ctrl").and_then(|c| c.as_bool()).unwrap_or(false),
+      )),
+      "pinch" => Ok(Cmd::Pinch(text("sel")?, arg.get("delta").and_then(|d| d.as_f64()).ok_or_else(|| "pinch: no \"delta\"".to_string())?)),
+      "drag" => Ok(Cmd::Drag(text("from")?, text("to")?, arg.get("up").and_then(|u| u.as_bool()).unwrap_or(true))),
+      "rewinds" => Ok(Cmd::Rewinding(match (arg.get("fail").and_then(|f| f.as_str()), arg.get("wait").and_then(|w| w.as_u64())) {
+          (Some(why), _) => Rewinds::Failing(why.to_string()),
+          (None, Some(ms)) => Rewinds::Waiting(ms),
+          (None, None) => Rewinds::Answered,
+      })),
+      "advance" => arg.get("ms").and_then(|m| m.as_u64()).map(Cmd::Advance).ok_or_else(|| "advance: \"ms\" is a whole number".to_string()),
+      "snapshot" => Ok(Cmd::Snapshot(text("path")?)),
+      "cut" => Ok(Cmd::Cut(arg.get("fail").and_then(|f| f.as_str()).map(|s| s.to_string()))),
+      other => Err(format!("{other}: not a command (dump, click, key, type, wheel, move, touchpad, pinch, drag, advance, snapshot, cut, rewinds)")),
+  }
+
+-- The answer to a dump.
+pub dump_json : &[Probe] -> f64 -> String
+dump_json ps now = rust
+  let nodes: Vec<serde_json::Value> = ps
+      .iter()
+      .map(|p| {
+          let mut o = serde_json::json!({
+              "id": p.id,
+              "tag": p.tag,
+              "classes": p.classes,
+              "text": p.text,
+              "box": [p.area.0, p.area.1, p.area.2, p.area.3],
+              "visible": p.visible,
+          });
+          if !p.anim.is_empty() {
+              o["anim"] = serde_json::Value::String(p.anim.clone());
+          }
+          if !p.attrs.is_empty() {
+              o["attrs"] = serde_json::Value::Object(p.attrs.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect());
+          }
+          o
+      })
+      .collect();
+  serde_json::json!({ "ok": true, "now": now, "nodes": nodes }).to_string()
+
+pub ok_json : serde_json::Value -> String
+ok_json extra = rust
+  let mut o = serde_json::json!({ "ok": true });
+  if let (Some(m), serde_json::Value::Object(e)) = (o.as_object_mut(), extra) {
+      m.extend(e);
+  }
+  o.to_string()
+
+pub error_json : &str -> String
+error_json why = rust
+  serde_json::json!({ "ok": false, "error": why }).to_string()
+
+-- What a driven app keeps beside its document.
+@derive Clone
+pub data Ctx
+  pub wiring Wiring
+  pub clock  TestClock
+
+rust
+  /// Where a driver's lines come from: stdin, or any reader a test hands it.
+  pub type Lines = Arc<Mutex<Box<dyn std::io::BufRead + Send>>>;
+
+  /// Where its answers go: stdout, or any writer.
+  pub type Answers = Box<dyn std::io::Write>;
+
+  /// The lines of a reader.
+  pub fn lines_of(reader: impl std::io::BufRead + Send + 'static) -> Lines {
+      Arc::new(Mutex::new(Box::new(reader)))
+  }
+
+  /// The process's stdin, as lines.
+  pub fn stdin_lines() -> Lines {
+      lines_of(std::io::BufReader::new(std::io::stdin()))
+  }
+
+-- The lines of `from` (stdin), each offered to `queue` as it is read (`None`
+-- at the end), on id_effect's runtime: each read waits on the graph
+-- runtime's blocking pool.
+pub lines_to : Lines -> Queue (Option String) -> Effect () Never HNil
+lines_to from queue = rust
+  let read = move || -> Effect<Option<(String, ())>, Never, HNil> {
+      let from = from.clone();
+      id_effect::from_async(move || async move {
+          let line = crate::graph::tokio_runtime()
+              .handle()
+              .spawn_blocking(move || {
+                  let mut s = String::new();
+                  let got = from.lock().map_err(|_| ()).and_then(|mut r| r.read_line(&mut s).map_err(|_| ()));
+                  match got {
+                      Ok(0) | Err(()) => None,
+                      Ok(_) => Some(s.trim_end_matches(['\n', '\r']).to_string()),
+                  }
+              })
+              .await
+              .ok()
+              .flatten();
+          Ok(line.map(|l| (l, ())))
+      })
+  };
+  let lines: Stream<String, Never, HNil> = Stream::unfold_effect((), move |()| read());
+  let each = queue.clone();
+  lines
+      .run_for_each_effect(move |l| each.offer::<Never, HNil>(Some(l)).map(|_| ()))
+      .flat_map(move |()| queue.offer::<Never, HNil>(None).map(|_| ()))
+
+-- The test-driver wiring: the test clock, driven, its canvas the size a
+-- window of `width` × `height` gives it.
+pub driven : Wiring -> &TestClock -> u32 -> u32 -> Wiring
+driven w clock width height =
+  cw = f64::from width - crate::theme::rail_w ()
+  ch = f64::from height - crate::theme::top_h () - crate::theme::status_h ()
+  cuts = Queue::unbounded ()
+  rewinds = Arc::new $ Mutex::new $ Rewinds::Answered
+  -- The machine itself is never sampled here: only a scripted meter (the
+  -- demo's) is kept, and it ticks on the test clock.
+  meter = (crate::wiring::meter_of (&w.shared)).filter (\m -> !m.real)
+  shared = Arc::new $ Mutex::new $ Shared {
+    size = (cw, ch),
+    wheels = Some (Queue::unbounded ()),
+    shows = Some (Queue::unbounded ()),
+    cuts = Some (cuts.clone ()),
+    rewinds = Some (rewinds.clone ()),
+    meter,
+    ...Shared::default ()
+  }
+  -- One tick at 0 already seen: what is on screen is where it is.
+  Wiring {
+    source = SourceTool $ Arc::new $ Cut {
+      inner = w.source.clone (),
+      cuts,
+      rewinds,
+      clock = crate::clock::test_tool clock,
+    },
+    clock = crate::clock::test_tool clock,
+    driven = true,
+    initial = crate::state::framed (crate::state::animated (crate::state::sized (w.initial.clone ()) cw ch)) 0.0,
+    shared,
+    ...w
+  }
+
+test "commands are parsed from their lines, and a bad line is refused with a reason"
+  assert_eq! \-> command_of "{{\"dump\":{{}}}}" \-> Ok Cmd::Dump
+  assert_eq! \-> command_of "{{\"click\":{{\"sel\":\"#back\"}}}}" \-> Ok (Cmd::Click ("#back".to_string ()) (Vec::new ()))
+  assert_eq! \-> command_of "{{\"click\":{{\"sel\":\"#x\",\"mods\":[\"Shift\"]}}}}" \-> Ok (Cmd::Click ("#x".to_string ()) (["shift".to_string ()].to_vec ()))
+  assert_eq! \-> command_of "{{\"key\":{{\"key\":\"Escape\",\"mods\":[]}}}}" \-> Ok (Cmd::Key ("Escape".to_string ()) (Vec::new ()))
+  assert_eq! \-> command_of "{{\"type\":{{\"text\":\"hi\"}}}}" \-> Ok (Cmd::Type ("hi".to_string ()))
+  assert_eq! \-> command_of "{{\"wheel\":{{\"sel\":\"#canvas\",\"dy\":-1,\"ctrl\":true}}}}" \-> Ok (Cmd::Wheel ("#canvas".to_string ()) (-1.0) true)
+  assert_eq! \-> command_of "{{\"touchpad\":{{\"sel\":\"#canvas\",\"dy\":-80}}}}" \-> Ok (Cmd::Touchpad ("#canvas".to_string ()) (-80.0) false)
+  assert_eq! \-> command_of "{{\"pinch\":{{\"sel\":\"#canvas\",\"delta\":0.25}}}}" \-> Ok (Cmd::Pinch ("#canvas".to_string ()) 0.25)
+  assert_eq! \-> command_of "{{\"move\":{{\"sel\":\"#a\"}}}}" \-> Ok (Cmd::Move ("#a".to_string ()))
+  assert_eq! \-> command_of "{{\"cut\":{{}}}}" \-> Ok (Cmd::Cut None)
+  assert_eq! \-> command_of "{{\"cut\":{{\"fail\":\"gone\"}}}}" \-> Ok (Cmd::Cut (Some ("gone".to_string ())))
+  assert! \-> (command_of "{{\"pinch\":{{\"sel\":\"#canvas\"}}}}").is_err ()
+  assert_eq! \-> command_of "{{\"drag\":{{\"from\":\"#a\",\"to\":\"#b\"}}}}" \-> Ok (Cmd::Drag ("#a".to_string ()) ("#b".to_string ()) true)
+  assert_eq! \-> command_of "{{\"drag\":{{\"from\":\"#a\",\"to\":\"#b\",\"up\":false}}}}" \-> Ok (Cmd::Drag ("#a".to_string ()) ("#b".to_string ()) false)
+  assert_eq! \-> command_of "{{\"rewinds\":{{}}}}" \-> Ok (Cmd::Rewinding Rewinds::Answered)
+  assert_eq! \-> command_of "{{\"rewinds\":{{\"fail\":\"gone\"}}}}" \-> Ok (Cmd::Rewinding (Rewinds::Failing ("gone".to_string ())))
+  assert_eq! \-> command_of "{{\"rewinds\":{{\"wait\":500}}}}" \-> Ok (Cmd::Rewinding (Rewinds::Waiting 500))
+  assert_eq! \-> command_of "{{\"advance\":{{\"ms\":16}}}}" \-> Ok (Cmd::Advance 16)
+  assert_eq! \-> command_of "{{\"snapshot\":{{\"path\":\"/t/a.png\"}}}}" \-> Ok (Cmd::Snapshot ("/t/a.png".to_string ()))
+  assert! \-> (command_of "{{\"fly\":{{}}}}").is_err ()
+  assert! \-> (command_of "{{\"click\":{{}}}}").is_err ()
+  assert! \-> (command_of "{{\"advance\":{{\"ms\":-3}}}}").is_err ()
+  assert! \-> (command_of "nope").is_err ()
+  assert! \-> (command_of "{{\"dump\":{{}},\"click\":{{}}}}").is_err ()
+
+test "the canvas's text is one node, a line for each text mark, spans joined"
+  ms = [
+    Mark::Text 1.0 2.0 12.0 0 ("Created probe.txt.".to_string ()) 400 crate::scene::Align::Start,
+    Mark::Hot 0.0 0.0 5.0 5.0 ("think:t".to_string ()),
+    Mark::Spans 1.0 2.0 12.0 0 ([("run".to_string (), false), ("ls".to_string (), true)].to_vec ()) true,
+    Mark::Label 1.0 2.0 12.0 0 ("drakkar".to_string ()) false,
+  ].to_vec ()
+  p = text_probe (&ms) (&crate::view::camera 800.0 600.0) 56.0 52.0
+  assert_eq! \-> p.id \-> "canvas-text"
+  assert_eq! \-> p.text \-> "Created probe.txt.\nrun ls\ndrakkar"
+  assert_eq! \-> p.area \-> (56.0, 52.0, 800.0, 600.0)
+
+@cfg test
+pub probe_of : &str -> &str -> &[&str] -> bool -> Probe
+probe_of id tag cs vis = Probe {
+  id = id.to_string (),
+  tag = tag.to_string (),
+  classes = (cs.iter ().map (\c -> c.to_string ())).collect (),
+  text = String::new (),
+  area = (0.0, 0.0, 10.0, 10.0),
+  visible = vis,
+  anim = String::new (),
+  attrs = Vec::new (),
+}
+
+test "selectors: an id, classes, a tag; the first visible match wins"
+  ps = [probe_of "a" "span" (&["btn", "icon"]) false, probe_of "b" "span" (&["btn"]) true, probe_of "c" "div" (&["btn", "icon"]) true].to_vec ()
+  assert_eq! \-> ((picked (&ps) "#a").map (\q -> q.id)) \-> Some ("a".to_string ())
+  assert_eq! \-> ((picked (&ps) ".btn").map (\q -> q.id)) \-> Some ("b".to_string ())
+  assert_eq! \-> ((picked (&ps) ".btn.icon").map (\q -> q.id)) \-> Some ("c".to_string ())
+  assert_eq! \-> ((picked (&ps) "div").map (\q -> q.id)) \-> Some ("c".to_string ())
+  assert_eq! \-> picked (&ps) "#zz" \-> None
+  assert_eq! \-> centre (&ps[0]) \-> (5.0, 5.0)
+
+test "a drag moves in steps to its end; an advance goes frame by frame"
+  assert_eq! \-> drag_path (0.0, 0.0) (80.0, 8.0) 4 \-> [(20.0, 2.0), (40.0, 4.0), (60.0, 6.0), (80.0, 8.0)].to_vec ()
+  assert_eq! \-> frame_steps 40 \-> [16, 16, 8].to_vec ()
+  assert_eq! \-> frame_steps 16 \-> [16].to_vec ()
+  assert! \-> (frame_steps 0).is_empty ()
+
+test "a hotspot's id is its action; a Copy's is a hash of its code"
+  assert_eq! \-> probe_id "allow:perm:s2/2" \-> "allow:perm:s2/2"
+  assert_eq! \-> probe_id "copy:fn main() {{}}" \-> probe_id "copy:fn main() {{}}"
+  assert! \-> (probe_id "copy:fn main() {{}}").len () == 13
+  assert! \-> probe_id "copy:a" != probe_id "copy:b"
+  assert_eq! \-> verb_of "stop!:agent:s2" \-> "stop!"
+
+test "the chain's arrows are nodes: one per arrow, lit while it is the selection's, none far out"
+  a = crate::state::received (crate::state::atlas (crate::demo::t0 ()) (crate::demo::now ()) 1344.0 818.0) (crate::demo::crowded ())
+  near = Camera {
+    zoom = 1.0,
+    ...crate::state::camera_now (&a)
+  }
+  plain = link_probes (&a) (&near) 56.0 52.0
+  assert_eq! \-> (plain.len (), (plain.iter ().filter (\p -> p.tag == "link" && p.classes.is_empty () && p.text.is_empty ())).count ()) \-> (21, 21)
+  first = (picked (&plain) "#link:agent:c1>repo:id_vatlas").expect "c1's arrow to its repository"
+  card = &a.layout.bodies["agent:c1"]
+  repo = &a.layout.bodies["repo:id_vatlas"]
+  from = to_screen (&near) (card.x + card.w) card.y
+  assert! \-> (first.area.0 - from.0 - 56.0).abs () < 0.01 && (first.area.2 - (repo.x - card.x - card.w)).abs () < 0.01 && first.area.3 > 0.0
+  -- c1 selected: its eight arrows are lit, and say so.
+  on = Atlas {
+    selected = Some ("agent:c1".to_string ()),
+    ...a.clone ()
+  }
+  lit = link_probes (&on) (&near) 56.0 52.0
+  assert_eq! \-> (lit.iter ().filter (\p -> p.classes == ["lit".to_string ()].to_vec () && p.text == "selected")).count () \-> 8
+  assert! \-> (picked (&lit) "#link:agent:c3>repo:id_vbdd").is_some_and (\p -> p.classes.is_empty ())
+  -- Far out no arrow is drawn, so none is a node; nor is one whose box is not laid out.
+  far = Camera {
+    zoom = 0.2,
+    ...near
+  }
+  assert! \-> (link_probes (&a) (&far) 56.0 52.0).is_empty ()
+  gone = crate::layout::Link {
+    from = "agent:c1".to_string (),
+    to = "nope".to_string (),
+    users = std::collections::BTreeSet::new (),
+    lane = None,
+  }
+  assert! \-> (link_probe (&a) (&None) (&near) (&gone) 0.0 0.0).is_none ()
+test "a body's role is its class in the dump"
+  assert_eq! \-> [role_name (&Role::Region), role_name (&Role::Container), role_name (&Role::Card), role_name (&Role::Chip), role_name (&Role::Content)].to_vec () \-> ["region".to_string (), "container".to_string (), "card".to_string (), "chip".to_string (), "content".to_string ()].to_vec ()
+  assert_eq! \-> role_name (&Role::Folder) \-> "folder"

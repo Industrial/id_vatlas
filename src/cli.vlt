@@ -12,6 +12,7 @@ usage:
   vatlas --screenshot FILE [options] render to a PNG without a window (same source as the window)
   vatlas --act ACTION --on ID [--text T]  one action through the same sources, then exit (the result on stdout)
   vatlas --gpu                       the window on the GPU (wgpu); may hang some AMD/radv GPUs
+  vatlas --shell dioxus|egui         the toolkit the window is made of (default dioxus; egui: OpenGL through glow, being ported)
   vatlas --test-driver [--window] [options]  driven over JSON lines on stdin/stdout (tests; see below)
   vatlas --help
 
@@ -57,6 +58,46 @@ The fleet file, one setting per line (# comments):
   mesh-dir DIR
   key FILE"""
 
+-- The toolkit the window, the test driver and a screenshot are made of
+-- (docs/decisions/0003-egui.md): Dioxus Native on Blitz, or egui on glow.
+@derive Debug Clone Copy PartialEq Eq
+pub data Shell
+  = Dioxus
+  | Egui
+
+-- The shell that runs when `--shell` names none: Dioxus, until egui has
+-- taken over.
+pub default_shell : Shell
+default_shell = Shell::Dioxus
+
+pub shell_named : &str -> Result Shell String
+shell_named s =
+  | s == "dioxus" = Ok Shell::Dioxus
+  | s == "egui"   = Ok Shell::Egui
+  | _             = Err "--shell {s}: dioxus or egui"
+
+pub shell_name : Shell -> &'static str
+shell_name s =
+  | s == Shell::Egui = "egui"
+  | _                = "dioxus"
+
+-- Whether this binary was built with a shell (the cargo features `dioxus`
+-- and `egui`; both by default).
+pub built : Shell -> bool
+built s = rust
+  match s {
+      Shell::Dioxus => cfg!(feature = "dioxus"),
+      Shell::Egui => cfg!(feature = "egui"),
+  }
+
+-- The shell the options ask for: the one `--shell` names; else the default
+-- one, or the other where this binary was built without it.
+pub shell_of : &Options -> Shell
+shell_of o =
+  | o.shell is Some s            = s
+  | built (default_shell ())     = default_shell ()
+  | _                            = Shell::Egui
+
 @derive Debug Clone PartialEq
 pub data Options
   pub demo       bool
@@ -98,6 +139,8 @@ pub data Options
   -- Driven over JSON lines (`--test-driver`), headless unless `--window`.
   pub test_driver bool
   pub window     bool
+  -- The shell `--shell` names (none: `shell_of`).
+  pub shell      (Option Shell)
 
 @derive Debug Clone PartialEq
 pub data Command
@@ -132,6 +175,7 @@ defaults = Options {
   text = None,
   test_driver = false,
   window = false,
+  shell = None,
 }
 
 pub lens_named : &str -> Result Lens String
@@ -287,6 +331,10 @@ parsed args o =
     })
     | flag == "--text"       = parsed rest (Options {
       text = Some v,
+      ...o
+    })
+    | flag == "--shell"      = parsed rest (Options {
+      shell = Some ((shell_named (&v))?),
       ...o
     })
     | _                      = Err "{flag}: unknown option"
