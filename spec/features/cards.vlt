@@ -331,7 +331,7 @@ hard_chat =
     -- The request for a long path, said from the session's directory, its answers each there.
     shows (contains "Read wants to run"),
     shows (contains "scene_before_the_overlap_fix.rs"),
-    shows (lacks "/work/dotfiles/.tmp"),
+    shows (lacks ".dotfiles/.tmp"),
     sees "#hot:allow:perm:stig/1",
     sees "#hot:always:perm:stig/1",
     sees "#hot:deny:perm:stig/1",
@@ -342,7 +342,9 @@ hard_chat =
     shows (contains "Compiling 212/212"),
     shows (lacks "Compiling 104/212"),
     -- It runs in a VM: the field says to type this machine's path, which vpilot clones into the guest.
-    shows (contains "/work/dotfiles"),
+    -- Its own directory is this machine's too: the folder the guest's clone came from.
+    shows (contains "~/.dotfiles"),
+    shows (lacks "/work/dotfiles"),
     given_act (click "#hot:cwd:agent:stig"),
     settle 50,
     shows (contains "type this machine's path"),
@@ -372,7 +374,7 @@ chat_dirs =
     act (&["cwd.enter@=typed"]) (key "Enter"),
     settle 50,
     lacks_node "#cwd-agent:stig",
-    shows (contains "/work/dotfiles · /data/Code/rust/voltaic"),
+    shows (contains "~/.dotfiles · /data/Code/rust/voltaic"),
     shows (lacks " +1"),
     shows (lacks "/work/dirs/voltaic"),
     given_act (click "#hot:cwd:agent:stig"),

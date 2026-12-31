@@ -489,13 +489,15 @@ figures = numbered (figures_changes ()) 1
 -- "· 1"), a build whose output redrew one line with carriage returns, a
 -- Read that names nothing yet, and a request for a very long path under
 -- its directory. It runs in a VM slot: a directory of this machine added to
--- it is a clone in its guest (src/commands.vlt, `dir_added`).
+-- it is a clone in its guest (src/commands.vlt, `dir_added`). Its own
+-- directory is this machine's too, the folder its guest's clone came from
+-- (`~/.dotfiles`, as vpilot says it): never where the guest has it.
 pub chat_path : &'static str
-chat_path = "/work/dotfiles/.tmp/vatlas-dev/target/debug/build/id_vatlas-d1637d03a2164ecf/out/generated/scene_before_the_overlap_fix.rs"
+chat_path = "~/.dotfiles/.tmp/vatlas-dev/target/debug/build/id_vatlas-d1637d03a2164ecf/out/generated/scene_before_the_overlap_fix.rs"
 
 chat_changes : Vec (i64, Change)
 chat_changes =
-  more = [ (at 66 10, n "agent:stig" Agent "· 1" (&[("state", "waiting"), ("turns", "2"), ("model", "sonnet"), ("session", "v1-4"), ("dir", "/work/dotfiles")]) (at 4 0))
+  more = [ (at 66 10, n "agent:stig" Agent "· 1" (&[("state", "waiting"), ("turns", "2"), ("model", "sonnet"), ("session", "v1-4"), ("dir", "~/.dotfiles")]) (at 4 0))
   , (at 66 11, n "turn:stig/1" (kind_of "Turn") "turn 1" (&[("prompt", "Check the agent VM against the STIG profile and list what fails."), ("reply", "Building the checker first, then reading what it generated.")]) (at 66 11))
   , (at 66 11, r "turn:stig/1" "part_of" "agent:stig" (at 66 11))
   , (at 66 12, n "tool:stig/1" (kind_of "ToolCall") "Bash" (&[("tool", "Bash"), ("target", "cargo build --release"), ("note", "41s"), ("output", "   Compiling 1/212\r   Compiling 104/212\r   Compiling 212/212\n    Finished release in 41s")]) (at 66 12))

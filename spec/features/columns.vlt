@@ -365,13 +365,13 @@ dir = scenario "dir" "the pane's directory chip opens the directory field; Start
     shows (contains "/work/dirs/NAME"),
     shows (lacks "guest's"),
     given_act (click "#cwd-agent:stig"),
-    -- Backspace in the empty box takes from the path: /work/dotfile, then typed on.
+    -- Backspace in the empty box takes from the path: ~/.dotfile, then typed on.
     presses (&["cwd.backspace"]) "Backspace",
     given_act (type_text "s/sub"),
     shows (text "#cwd-agent:stig" "s/sub"),
     clicks (&["chat.dir-new"]) "#hot:newhere:agent:stig",
     shows (text "#cols-new-title" "New session on muninn"),
-    shows (text "#cols-new-dir" "/work/dotfiles/sub"),
+    shows (text "#cols-new-dir" "~/.dotfiles/sub"),
     sees "#cols-new-from",
     lacks_node "#cwd-agent:stig",
   ].to_vec ()))
