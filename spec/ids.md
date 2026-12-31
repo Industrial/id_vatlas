@@ -170,3 +170,16 @@ vatlas --test-driver --demo evening            # the scripted demo, still
 e2e/driver-smoke.sh target/debug/vatlas         # open a card, Allow, Stop (in `check`)
 e2e/vpilot-smoke.sh target/debug/vatlas vpilot  # the same against a throwaway vpilot
 ```
+
+## The egui shell
+
+The same ids, classes and tags (`--shell egui`, docs/decisions/0003-egui.md).
+An element gets them from one helper, `egui_ids::named` (src/egui_ids.vlt):
+the id is AccessKit's author id, the classes its class name, the tag its HTML
+tag, the text its value, the box its bounds. The driver (src/egui_driver.vlt,
+over egui_kittest) reads the dump from that tree, then adds what the canvas
+draws, as the Dioxus driver does. An element's text is what it shows (its own
+words and those of the elements inside it).
+
+`VATLAS_BDD_SHELL=egui` runs the scenarios on it (`devenv shell -- bdd-egui`:
+the ones it passes already).
