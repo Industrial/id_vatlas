@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.2
+
+### Fixes and other changes
+
+- fix(chat): a directory is added by vpilot, by its host path, and on the chip once Claude Code has it (#80) (a7203ec)
+
 ## 0.12.1
 
 ### Fixes and other changes
