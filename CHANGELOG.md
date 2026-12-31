@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.0
+
+### Features
+
+- feat(egui): phase 1, the foundation: the shells side by side, the egui shell in Voltaic on glow (#84) (0773612)
+
 ## 0.12.2
 
 ### Fixes and other changes
