@@ -62,6 +62,12 @@ pub data Dirs
   -- The directories added to each running session since this window opened
   -- (`/add-dir PATH` sent to it), by card id: the chip's "+N".
   pub added (BTreeMap String (Vec String))
+  -- The directory each session was asked to add and Claude Code has not
+  -- answered for yet, by card id: the host path as it was typed, and the
+  -- session's `dir_refused` when it was asked (only a newer refusal fails it).
+  pub pending (BTreeMap String (String, String))
+  -- Why a session's last add failed, by card id: its field says it.
+  pub failed (BTreeMap String String)
   -- The person's home directory, said as `~` in a directory chip ("" when
   -- it is not known: paths are said whole).
   pub home  String
@@ -230,15 +236,111 @@ test "a directory field: opened with a path, typed on after it, deleted back int
   assert_eq! \-> (with_cwd (Chat::default ()) ("x".to_string ())).dirs.cwd \-> None
   assert_eq! \-> (with_home (Chat::default ()) ("/home/x".to_string ())).dirs.home \-> "/home/x"
 
-test "/cd in a composer names a path; /add-dir is the line a running session gets; an added directory counts once"
+-- A session's added directories as its node says them (`added_dirs`: a
+-- line each, the host's path, a tab, the path the session knows it by):
+-- vpilot's facts, from its `list` and from its graph alike.
+pub added_of : &Node -> Vec (String, String)
+added_of _n = Vec::new ()
+
+-- The latest add Claude Code refused, as a node's `dir_refused` says it
+-- (when, a tab, the host's path, a tab, why): the path and why.
+pub refusal_in : &str -> Option (String, String)
+refusal_in _v = None
+
+-- `added_dirs` for these directories (host path, path in the session).
+pub dirs_prop : &[(String, String)] -> String
+dirs_prop _dirs = String::new ()
+
+-- `dir_refused` for a refusal at `at` (ms) of the host path `dir`.
+pub refusal_prop : i64 -> &str -> &str -> String
+refusal_prop _at _dir _reason = String::new ()
+
+-- Whether two paths name one directory: vpilot says a path whole, a person
+-- may have typed it from `~`.
+pub same_dir : &str -> &str -> &str -> bool
+same_dir a b _home = a == b
+
+-- A session was asked to add a directory: it is pending until the graph
+-- says the session has it, or that Claude Code refused it.
+pub dir_pending : Chat -> &str -> &str -> &str -> Chat
+dir_pending chat _card _path _refused = chat
+
+-- An add failed (vpilot refused it, or Claude Code did): no longer
+-- pending, and why is kept for the field.
+pub dir_failed : Chat -> &str -> String -> Chat
+dir_failed chat _card _why = chat
+
+-- The pending adds settled against the graph: confirmed once the session's
+-- node has the directory (its field closes), failed once the node says a
+-- newer refusal of it.
+pub dirs_settled : Chat -> &Graph -> Chat
+dirs_settled chat _g = chat
+
+test "/cd in a composer names a path"
   assert_eq! \-> cd_of "/cd ~/src/thing " \-> Some ("~/src/thing".to_string ())
   assert_eq! \-> cd_of "/cd" \-> Some (String::new ())
   assert_eq! \-> cd_of "/cdx" \-> None
   assert_eq! \-> cd_of "cd /x" \-> None
-  assert_eq! \-> add_dir_line " /work/docs " \-> "/add-dir /work/docs"
-  once = with_added (Chat::default ()) ("agent:s2".to_string ()) ("/work/docs".to_string ())
-  twice = with_added (with_added once ("agent:s2".to_string ()) ("/work/b".to_string ())) ("agent:s2".to_string ()) ("/work/docs".to_string ())
-  assert_eq! \-> twice.dirs.added.get "agent:s2" \-> Some (&["/work/b".to_string (), "/work/docs".to_string ()].to_vec ())
+
+@cfg test
+session_with : &[(&str, &str)] -> Graph
+session_with props =
+  n = Node { props = (props.iter ().map (\p -> (p.0.to_string (), p.1.to_string ()))).collect (), ...crate::model::node "agent:s2" Kind::Agent 0 }
+  crate::model::apply_all (crate::model::empty ()) (&[crate::model::delta 1 0 (crate::model::Change::NodeUp n)])
+
+test "a session's added directories and its last refusal are its node's facts: the host's path and the session's; an odd line is left out"
+  g = session_with (&[("added_dirs", "/data/Code/rust/voltaic\t/work/dirs/voltaic\n/srv/notes\t/srv/notes\n\n/bare"), ("dir_refused", "1798\t/data/x\tPath /work/dirs/x was not found.")])
+  n = &g.nodes["agent:s2"]
+  assert_eq! \-> added_of n \-> [("/data/Code/rust/voltaic".to_string (), "/work/dirs/voltaic".to_string ()), ("/srv/notes".to_string (), "/srv/notes".to_string ()), ("/bare".to_string (), "/bare".to_string ())].to_vec ()
+  assert_eq! \-> refusal_in "1798\t/data/x\tPath /work/dirs/x was not found." \-> Some (("/data/x".to_string (), "Path /work/dirs/x was not found.".to_string ()))
+  assert_eq! \-> refusal_in "" \-> None
+  assert_eq! \-> refusal_in "1798\t/data/x" \-> None
+  assert! \-> (added_of (&crate::model::node "agent:x" Kind::Agent 0)).is_empty ()
+  -- What vpilot's list says becomes the same two facts.
+  assert_eq! \-> dirs_prop (&[("/a".to_string (), "/work/dirs/a".to_string ()), ("/b".to_string (), "/b".to_string ())]) \-> "/a\t/work/dirs/a\n/b\t/b"
+  assert_eq! \-> refusal_prop 1798 "/data/x" "Path /work/dirs/x was not found." \-> "1798\t/data/x\tPath /work/dirs/x was not found."
+
+test "two paths name one directory whether typed from ~ or whole, with or without a last slash"
+  assert! \-> same_dir "~/src/x" "/home/tom/src/x" "/home/tom"
+  assert! \-> same_dir "/home/tom/src/x/" "~/src/x" "/home/tom"
+  assert! \-> same_dir " /data/x " "/data/x" ""
+  assert! \-> !same_dir "/data/x" "/data/xy" "/home/tom"
+  assert! \-> !same_dir "~/x" "/home/tom/x" ""
+
+test "an asked add is pending until the graph has the directory: then it is gone and its field closes; never because it was asked"
+  open = toggled_cwd (with_home (Chat::default ()) ("/home/tom".to_string ())) ("agent:s2".to_string ()) ("~/src/x".to_string ())
+  asked = dir_pending (open.clone ()) "agent:s2" "~/src/x" ""
+  assert_eq! \-> asked.dirs.pending.get "agent:s2" \-> Some (&("~/src/x".to_string (), String::new ()))
+  assert! \-> asked.dirs.cwd.is_some ()
+  -- The graph says nothing of it yet: still pending, the field still open.
+  quiet = dirs_settled (asked.clone ()) (&session_with (&[("added_dirs", "/data/other\t/work/dirs/other")]))
+  assert_eq! \-> quiet \-> asked
+  -- vpilot says the whole path; the person typed it from ~.
+  done = dirs_settled (asked.clone ()) (&session_with (&[("added_dirs", "/home/tom/src/x\t/work/dirs/x")]))
+  assert! \-> done.dirs.pending.is_empty () && done.dirs.cwd.is_none () && done.dirs.failed.is_empty ()
+  -- Another session's field stays open when this one's add is confirmed.
+  other = toggled_cwd (asked.clone ()) ("agent:s1".to_string ()) ("/y".to_string ())
+  assert_eq! \-> (dirs_settled other (&session_with (&[("added_dirs", "/home/tom/src/x\t/work/dirs/x")]))).dirs.cwd \-> Some (("agent:s1".to_string (), "/y".to_string ()))
+  -- Nothing pending: nothing to settle.
+  assert_eq! \-> dirs_settled (open.clone ()) (&session_with (&[("added_dirs", "/home/tom/src/x\t/work/dirs/x")])) \-> open
+
+test "a refused add is not pending and keeps why for its field, which stays open: vpilot's refusal, or a newer refusal by Claude Code of that path"
+  open = toggled_cwd (Chat::default ()) ("agent:s2".to_string ()) ("/data/x".to_string ())
+  old = "5\t/data/x\tPath /work/dirs/x was not found."
+  asked = dir_pending (open.clone ()) "agent:s2" "/data/x" old
+  -- vpilot refused the command: nothing was sent.
+  no = dir_failed (asked.clone ()) "agent:s2" ("/data/x is not a git repository with a remote the guest can clone".to_string ())
+  assert! \-> no.dirs.pending.is_empty () && no.dirs.cwd.is_some ()
+  assert_eq! \-> (no.dirs.failed.get "agent:s2").cloned () \-> Some ("/data/x is not a git repository with a remote the guest can clone".to_string ())
+  -- Asking again forgets the last failure.
+  assert! \-> (dir_pending no "agent:s2" "/data/x" old).dirs.failed.is_empty ()
+  -- The refusal the node had when it was asked is an older one.
+  assert_eq! \-> dirs_settled (asked.clone ()) (&session_with (&[("dir_refused", old)])) \-> asked
+  -- A newer one of another path is not this add's.
+  assert_eq! \-> dirs_settled (asked.clone ()) (&session_with (&[("dir_refused", "9\t/data/y\tPath /work/dirs/y was not found.")])) \-> asked
+  failed = dirs_settled (asked.clone ()) (&session_with (&[("dir_refused", "9\t/data/x\tPath /work/dirs/x was not found.")]))
+  assert! \-> failed.dirs.pending.is_empty () && failed.dirs.cwd.is_some ()
+  assert_eq! \-> (failed.dirs.failed.get "agent:s2").cloned () \-> Some ("not added: Path /work/dirs/x was not found.".to_string ())
 
 test "a path under the person's home is said from ~; any other, and with no home known, whole"
   assert_eq! \-> tilde "/home/tom/src/x" "/home/tom" \-> "~/src/x"

@@ -159,7 +159,7 @@ handlers = [
   handler "reason.deny" "src/ui.vlt:reason_input" "key Enter" (&["=typed", "=empty", "=failed"]) "Enter denies with the reason (empty: a plain deny); the field closes once it went",
   handler "cwd.type" "src/ui.vlt:cwd_input" "oninput" (&[]) "typing the path in a session's directory field",
   handler "cwd.key" "src/ui.vlt:cwd_input" "onkeydown" (&[]) "a key in the directory field (Esc closes it; shortcuts are off)",
-  handler "cwd.enter" "src/ui.vlt:cwd_input" "key Enter" (&["=typed", "=empty"]) "Enter sends the session /add-dir PATH (queued while a turn runs): the directory is one of the chip's +N and the field closes; empty, it only closes",
+  handler "cwd.enter" "src/ui.vlt:cwd_input" "key Enter" (&["=typed", "=empty", "=refused", "=not-found"]) "Enter asks vpilot to add the directory, a path of this machine, to the session (add-dir: in a VM vpilot clones the repository into the guest): the field says it waits, and closes once the graph says Claude Code has it (its chip then says the path); refused by vpilot (no repository the guest can clone) nothing is sent and the field says why; not found by Claude Code the field says not added and why; empty, it only closes",
   handler "cwd.backspace" "src/ui.vlt:cwd_input" "key Backspace" (&[]) "Backspace in the directory field: with nothing typed it takes the last character of the path the field opened with (the text box holds only what is typed after it); it never goes back",
   -- The jump palette.
   handler "palette.type" "src/ui.vlt:palette" "oninput" (&["palette"]) "the palette's query",
@@ -249,7 +249,7 @@ hotspots = [
   handler "chat.reason-box" "src/scene.vlt:reason_field" "hot reason" (&["reason"]) "the reason field's box (the shell lays its text box there)",
   handler "composer.box" "src/scene.vlt:composer_marks" "hot compose" (&["open"]) "the composer's box (the shell lays its text box there)",
   handler "composer.send-button" "src/scene.vlt:composer_marks" "hot send" (&["running", "waiting-prompt"]) "the composer's send button sends the draft",
-  handler "chat.dir" "src/scene.vlt:dir_chip" "hot cwd" (&["=closed", "=open"]) "an open chat's directory chip (after its tags; its icon beside Fork where they leave no room): a click opens the directory field with the session's directory in it, again closes it",
+  handler "chat.dir" "src/scene.vlt:dir_chip" "hot cwd" (&["=closed", "=open"]) "an open chat's directory chip (after its tags; its icon beside Fork where they leave no room): the session's directory and each directory Claude Code has since been given, this machine's paths; a click opens the directory field with the session's directory in it, again closes it",
   handler "chat.dir-box" "src/scene.vlt:dir_panel" "hot cwdfield" (&[]) "the directory field's box (the shell lays its text box there)",
   handler "chat.dir-new" "src/scene.vlt:dir_panel" "hot newhere" (&[]) "Start a new session here: the New session form for the session's host, its directory the one typed",
 ].to_vec ()

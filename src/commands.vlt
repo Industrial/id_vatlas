@@ -94,6 +94,7 @@ sent : CommandsTool -> String -> Action -> String -> Effect () CommandError HNil
 sent c s a text =
   | a == Action::Stop         = c.0.stop s
   | a == Action::Interrupt    = c.0.interrupt s
+  | a == Action::AddDir       = c.0.send_prompt s (crate::chat::add_dir_line (&text))
   | text.trim ().is_empty () = fail $ CommandError::Refused $ "an empty prompt".to_string ()
   | _                         = c.0.send_prompt s text
 
@@ -250,6 +251,22 @@ started g slot serial at =
     }
     Ok $ [Change::NodeUp agent, Change::EdgeUp runs, Change::NodeUp (with_prop s "state" "busy")].to_vec ()
   | _ = Err "{slot}: not an idle slot"
+
+-- The host directories the scripted world has as git repositories a guest
+-- can clone (the scripted vpilot says a path as it was typed: it has no
+-- home to say `~` from).
+pub scripted_repos : Vec (&'static str)
+scripted_repos = ["/data/Code/rust/voltaic", "~/.dotfiles", "~/src/id_vgateway"].to_vec ()
+
+-- The facts adding a host directory to a session produces, or vpilot's
+-- refusal (nothing was sent then). A session in a VM slot sees no host
+-- path: vpilot clones the repository there into the guest
+-- (`/work/dirs/NAME`), so only a repository the guest can clone is added;
+-- a session on the host gets the path as it is. The scripted Claude Code
+-- finds no directory named `missing`: that add is taken, and comes back as
+-- the session's `dir_refused` in Claude Code's words, with nothing added.
+pub dir_added : &Graph -> &str -> &str -> i64 -> Result (Vec Change) String
+dir_added g session path _at = prompted g session (&crate::chat::add_dir_line path)
 
 -- vpilot, scripted: commands become facts in the scripted source, one second
 -- of demo time after the latest fact.
@@ -574,3 +591,59 @@ test "after a retry the next fork is numbered on from the forks, not from the re
   second = (later.nodes.get ("agent:s2~f2")).expect "the second fork"
   assert! \-> second.label.ends_with "fork 2"
   assert! \-> !later.nodes.contains_key ("agent:s2~f3")
+
+-- The facts of adding `path` to a session, applied: the session's node after them.
+@cfg test
+after_add : &Graph -> &str -> &str -> Result Node String
+after_add g session path = (dir_added g session path 7000).map (\cs -> (with_changes g (&cs)).nodes[session].clone ())
+
+test "scripted vpilot: a session in a VM gets a host repository as a clone in the guest, and only a repository; nothing else is sent"
+  g = demo_graph ()
+  -- s1 runs in a slot: the host's path is not the guest's.
+  s1 = (after_add (&g) "agent:s1" " /data/Code/rust/voltaic ").expect "a repository the guest can clone"
+  assert_eq! \-> node_prop (&s1) "added_dirs" \-> Some ("/data/Code/rust/voltaic\t/work/dirs/voltaic".to_string ())
+  -- It is no prompt: no turn more, nothing typed as one.
+  assert_eq! \-> (node_prop (&s1) "turns", node_prop (&s1) "last prompt", node_prop (&s1) "dir_refused") \-> (Some ("6".to_string ()), None, None)
+  -- A second one is after the first, and the same one counts once.
+  both = with_changes (&g) (&[Change::NodeUp (s1.clone ())])
+  two = (after_add (&both) "agent:s1" "~/.dotfiles").expect "another repository"
+  assert_eq! \-> node_prop (&two) "added_dirs" \-> Some ("/data/Code/rust/voltaic\t/work/dirs/voltaic\n~/.dotfiles\t/work/dirs/.dotfiles".to_string ())
+  again = (after_add (&both) "agent:s1" "/data/Code/rust/voltaic").expect "the same repository"
+  assert_eq! \-> node_prop (&again) "added_dirs" \-> node_prop (&s1) "added_dirs"
+  -- A directory that is no repository the guest can clone: refused, no fact.
+  assert_eq! \-> (dir_added (&g) "agent:s1" "/tmp/scratch" 7000).err () \-> Some ("/tmp/scratch is not a git repository with a remote the guest can clone".to_string ())
+  assert_eq! \-> (dir_added (&g) "agent:s1" "scratch" 7000).err () \-> Some ("scratch is not an absolute path".to_string ())
+  assert_eq! \-> (dir_added (&g) "agent:nobody" "/data/Code/rust/voltaic" 7000).err () \-> Some ("agent:nobody: no such session".to_string ())
+
+test "scripted vpilot: a session on the host gets any absolute path as it is"
+  g = demo_graph ()
+  host = (after_add (&g) "agent:dotfiles" "/srv/notes").expect "any directory"
+  assert_eq! \-> node_prop (&host) "added_dirs" \-> Some ("/srv/notes\t/srv/notes".to_string ())
+  home = (after_add (&g) "agent:dotfiles" "~/notes").expect "a path from ~"
+  assert_eq! \-> node_prop (&home) "added_dirs" \-> Some ("~/notes\t~/notes".to_string ())
+  assert! \-> (dir_added (&g) "agent:dotfiles" "notes" 7000).is_err ()
+
+test "scripted Claude Code: a directory it does not find is taken as a command and comes back refused, in its words, with nothing added"
+  g = demo_graph ()
+  vm = (after_add (&g) "agent:s1" "/data/Code/rust/missing").expect "taken"
+  assert_eq! \-> (node_prop (&vm) "added_dirs", node_prop (&vm) "dir_refused") \-> (None, Some ("7000\t/data/Code/rust/missing\tPath /work/dirs/missing was not found.".to_string ()))
+  host = (after_add (&g) "agent:dotfiles" "/srv/missing/").expect "taken"
+  assert_eq! \-> (node_prop (&host) "added_dirs", node_prop (&host) "dir_refused") \-> (None, Some ("7000\t/srv/missing/\tPath /srv/missing/ was not found.".to_string ()))
+
+test "a host path typed for a VM session is vpilot's add-dir, never a /add-dir prompt; its outcome arrives as the session's facts"
+  s = demo_source ()
+  g = demo_graph ()
+  s1 = g.nodes["agent:s1"].clone ()
+  assert_eq! \-> told (&s) (&s1) Action::AddDir " /data/Code/rust/voltaic " \-> "it: sent to vpilot"
+  assert_eq! \-> prop_in (&s) "agent:s1" "last prompt" \-> None
+  assert_eq! \-> prop_in (&s) "agent:s1" "added_dirs" \-> Some ("/data/Code/rust/voltaic\t/work/dirs/voltaic".to_string ())
+  -- What vpilot refuses adds nothing, and says why.
+  assert_eq! \-> told (&s) (&s1) Action::AddDir "/tmp/scratch" \-> "it refused: /tmp/scratch is not a git repository with a remote the guest can clone"
+  assert_eq! \-> prop_in (&s) "agent:s1" "added_dirs" \-> Some ("/data/Code/rust/voltaic\t/work/dirs/voltaic".to_string ())
+  -- What Claude Code refuses was sent: the refusal is a fact, and nothing is added.
+  assert_eq! \-> told (&s) (&s1) Action::AddDir "/data/Code/rust/missing" \-> "it: sent to vpilot"
+  assert! \-> (prop_in (&s) "agent:s1" "dir_refused").is_some_and (\r -> r.ends_with "\t/data/Code/rust/missing\tPath /work/dirs/missing was not found.")
+  assert_eq! \-> prop_in (&s) "agent:s1" "added_dirs" \-> Some ("/data/Code/rust/voltaic\t/work/dirs/voltaic".to_string ())
+  assert_eq! \-> told (&s) (&s1) Action::AddDir "  " \-> "it refused: no directory to add"
+  h = node "host:x" Kind::Host 1
+  assert_eq! \-> told (&s) (&h) Action::AddDir "/x" \-> "it refused: host:x: no session to send to"

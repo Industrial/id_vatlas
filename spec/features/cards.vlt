@@ -12,7 +12,7 @@
 -- classes (`.card.agent`, `.row`, `.copy`); the canvas's text is the node
 -- `canvas-text` (spec/ids.md), which `contains` reads.
 
-import id_vbdd::tree::{Feature, Scenario, Step, advance, click, contains, count, dump, exit_code, feature, given_act, given_fixture, lacks, output, rule, run_cli, scenario, text, then, wheel}
+import id_vbdd::tree::{Feature, Scenario, Step, advance, click, contains, count, dump, exit_code, feature, given_act, given_fixture, key, lacks, output, rule, run_cli, scenario, text, then, type_text, wheel}
 
 import crate::spec::steps::{act, clicks, has, lacks_node, sees, settle, shows, vpilot_act}
 
@@ -341,13 +341,46 @@ hard_chat =
     given_act (click "#hot:row:tool:stig/1"),
     shows (contains "Compiling 212/212"),
     shows (lacks "Compiling 104/212"),
-    -- It runs in a VM: its directory is the guest's, and the field says so.
+    -- It runs in a VM: the field says to type this machine's path, which vpilot clones into the guest.
     shows (contains "/work/dotfiles"),
     given_act (click "#hot:cwd:agent:stig"),
     settle 50,
-    shows (contains "a path here is the guest's"),
+    shows (contains "type this machine's path"),
+    shows (contains "/work/dirs/NAME"),
+    shows (lacks "guest's"),
   ].to_vec ()
   scenario "hard" "a chat with no title, a redrawn output line, a Read that names nothing yet and a request for a very long path: the card says each, one line each" steps
+
+-- A directory added to that session (changes/0706-dir-host-paths): its
+-- chip is after the session's own, this machine's path; where it is in the
+-- VM is said in the field alone.
+chat_dirs : Scenario
+chat_dirs =
+  steps = [
+    given_fixture "chat",
+    settle 300,
+    clicks (&["canvas.click@live"]) "#node:agent:stig",
+    clicks (&["canvas.open@selected"]) "#node:agent:stig",
+    settle 400,
+    sees "#composer-agent:stig",
+    given_act (click "#composer-agent:stig"),
+    given_act (type_text "/cd /data/Code/rust/voltaic"),
+    act (&["composer.send@=cd"]) (key "Enter"),
+    settle 50,
+    sees "#cwd-agent:stig",
+    given_act (click "#cwd-agent:stig"),
+    act (&["cwd.enter@=typed"]) (key "Enter"),
+    settle 50,
+    lacks_node "#cwd-agent:stig",
+    shows (contains "/work/dotfiles · /data/Code/rust/voltaic"),
+    shows (lacks " +1"),
+    shows (lacks "/work/dirs/voltaic"),
+    given_act (click "#hot:cwd:agent:stig"),
+    settle 50,
+    shows (contains "added  /data/Code/rust/voltaic"),
+    shows (contains "in the VM: /work/dirs/voltaic"),
+  ].to_vec ()
+  scenario "dirs" "a directory added to a VM session: a chip of its own after the session's, this machine's path and no count; its place in the VM in the field alone" steps
 
 chat_shot : Scenario
 chat_shot = scenario "shot" "--demo chat: a screenshot of the chat scene" ([
@@ -364,6 +397,6 @@ area =
     rule "demo" "The demo's live script plays by itself" ([demo_step ()].to_vec ()),
     rule "graph" "vpilot's graph, as a card shows it" ([graph_waiting (), graph_answer (), graph_turn (), graph_todo (), graph_slot ()].to_vec ()),
     rule "vpilot" "vpilot's socket, as a card shows it" ([vpilot_running (), vpilot_dialog (), vpilot_io ()].to_vec ()),
-    rule "holds" "An open card holds what its chat says: nothing is drawn over anything else, or outside it" ([hard_chat (), chat_shot ()].to_vec ()),
+    rule "holds" "An open card holds what its chat says: nothing is drawn over anything else, or outside it" ([hard_chat (), chat_shot (), chat_dirs ()].to_vec ()),
   ].to_vec ()
   feature "cards" "Session cards and an open card's chat" rules

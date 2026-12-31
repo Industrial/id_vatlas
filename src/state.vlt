@@ -600,6 +600,18 @@ dir_added a card path = Atlas {
   ...a
 }
 
+-- Enter in a session's directory field with a path: vpilot is asked to add
+-- it (src/ui.vlt, `dir_entered`), and until the graph answers the add is
+-- pending: the field stays open and says it waits.
+pub dir_asked : Atlas -> &str -> &str -> Atlas
+dir_asked a _card _path = a
+
+-- vpilot answered the add: a refusal (nothing was sent) keeps the field
+-- open with its words; taken, the add stays pending until the graph says
+-- Claude Code has the directory, or refused it (`received`).
+pub dir_answered : Atlas -> &str -> &Result () crate::common::CommandError -> Atlas
+dir_answered a _card _r = a
+
 -- The person's home directory, said as `~` in a directory chip (none
 -- known: paths stay whole).
 pub at_home : Atlas -> Option String -> Atlas
@@ -1572,9 +1584,6 @@ test "a session's directory field: its chip opens it with the directory, again c
   assert_eq! \-> cd_wanted (&typed) (&typed.graph.nodes["agent:s2"]) Action::SendPrompt \-> Some ("~/src/x".to_string ())
   assert_eq! \-> cd_wanted (&typed) (&typed.graph.nodes["agent:s2"]) Action::Stop \-> None
   assert_eq! \-> cd_wanted (&a) (&a.graph.nodes["agent:s2"]) Action::SendPrompt \-> None
-  -- The directory went to the session: it is one of the chip's, and the field closes.
-  done = dir_added (t.clone ()) "agent:s2" "/work/docs"
-  assert_eq! \-> (done.chat.dirs.cwd.clone (), (done.chat.dirs.added.get ("agent:s2")).cloned ()) \-> (None, Some (["/work/docs".to_string ()].to_vec ()))
   -- Start a new session here: the New session form, in the Columns view.
   new = hotted (t.clone ()) "newhere:agent:s2" 0.0 0.0
   assert_eq! \-> (new.mode, new.cols.pane, new.cols.form.dir.clone ()) \-> (ViewMode::Columns, crate::columns::Pane::New, Some ("/work/docs".to_string ()))
@@ -1583,6 +1592,47 @@ test "a session's directory field: its chip opens it with the directory, again c
   now = crate::demo::now ()
   r = rewound a now (crate::model::as_of (&crate::demo::history ()) now)
   assert_eq! \-> (hotted (r.clone ()) "cwd:agent:s2" 0.0 0.0).chat.dirs.cwd \-> None
+
+-- A session's node saying one more fact, as a batch from the subscription.
+@cfg test
+saying : &Atlas -> &str -> &str -> &str -> Vec Delta
+saying a id key value = [crate::model::delta (a.graph.cursor + 1) a.latest (crate::model::Change::NodeUp (crate::commands::with_prop (&a.graph.nodes[id]) key value))].to_vec ()
+
+test "a directory is added by asking vpilot: pending while Claude Code has not answered, settled only by the graph; a refusal by vpilot or by Claude Code keeps the field open and says why"
+  a = at_home (toggled_open (demo ()) ("agent:s2".to_string ())) (Some ("/home/tom".to_string ()))
+  open = with_cwd_text (hotted (a.clone ()) "cwd:agent:s2" 0.0 0.0) ("~/src/x".to_string ())
+  asked = dir_asked (open.clone ()) "agent:s2" "~/src/x"
+  assert_eq! \-> (asked.chat.dirs.pending.get "agent:s2").cloned () \-> Some (("~/src/x".to_string (), String::new ()))
+  assert! \-> asked.chat.dirs.cwd.is_some ()
+  -- vpilot took it: that adds nothing, the add waits for Claude Code.
+  sent = dir_answered (asked.clone ()) "agent:s2" (&Ok (()))
+  assert_eq! \-> sent.chat \-> asked.chat
+  -- A batch that says nothing of it changes nothing of it.
+  other = received (sent.clone ()) (saying (&sent) "agent:s1" "turns" "7")
+  assert_eq! \-> other.chat.dirs \-> asked.chat.dirs
+  -- The graph says the session has it (vpilot says the path whole): the field closes.
+  got = received (sent.clone ()) (saying (&sent) "agent:s2" "added_dirs" "/home/tom/src/x\t/work/dirs/x")
+  assert! \-> got.chat.dirs.pending.is_empty () && got.chat.dirs.cwd.is_none () && got.chat.dirs.failed.is_empty ()
+  -- It was confirmed before vpilot's answer came back: the same.
+  early = dir_answered (received (asked.clone ()) (saying (&asked) "agent:s2" "added_dirs" "/home/tom/src/x\t/work/dirs/x")) "agent:s2" (&Ok (()))
+  assert! \-> early.chat.dirs.pending.is_empty () && early.chat.dirs.cwd.is_none ()
+  -- vpilot refuses (no repository the guest can clone): nothing was sent.
+  no = dir_answered (asked.clone ()) "agent:s2" (&Err (crate::common::CommandError::Refused ("~/src/x is not a git repository with a remote the guest can clone".to_string ())))
+  assert! \-> no.chat.dirs.pending.is_empty () && no.chat.dirs.cwd.is_some ()
+  assert_eq! \-> (no.chat.dirs.failed.get "agent:s2").cloned () \-> Some ("not added: ~/src/x is not a git repository with a remote the guest can clone".to_string ())
+  off = dir_answered (asked.clone ()) "agent:s2" (&Err (crate::common::CommandError::Offline ("vpilot: no reply".to_string ())))
+  assert_eq! \-> (off.chat.dirs.failed.get "agent:s2").cloned () \-> Some ("not added: could not reach vpilot: no reply".to_string ())
+  -- Claude Code refuses: a fact of the session's; no directory is added.
+  words = "9\t/home/tom/src/x\tPath /work/dirs/x was not found."
+  bad = received (sent.clone ()) (saying (&sent) "agent:s2" "dir_refused" words)
+  assert! \-> bad.chat.dirs.pending.is_empty () && bad.chat.dirs.cwd.is_some ()
+  assert_eq! \-> (bad.chat.dirs.failed.get "agent:s2").cloned () \-> Some ("not added: Path /work/dirs/x was not found.".to_string ())
+  assert! \-> (crate::chat::added_of (&bad.graph.nodes["agent:s2"])).is_empty ()
+  -- Asked again, that refusal is the old one: only a newer one fails the new add.
+  again = dir_asked (bad.clone ()) "agent:s2" "~/src/x"
+  assert_eq! \-> (again.chat.dirs.pending.get "agent:s2").cloned () \-> Some (("~/src/x".to_string (), words.to_string ()))
+  assert! \-> again.chat.dirs.failed.is_empty ()
+  assert_eq! \-> (received (again.clone ()) (saying (&again) "agent:s2" "turns" "7")).chat.dirs \-> again.chat.dirs
 
 
 -- A host of the state saying figures: its node as it is, with these `sys.*`.

@@ -35,6 +35,11 @@ pub data Session
   pub slot       (Option u64)
   pub state      String
   pub permission (Option String)
+  -- The directories added to it and its last refused add, as its node
+  -- says them (`added_dirs`, `dir_refused`: src/chat.vlt); "" for none,
+  -- and from a vpilot that does not say them (before 0.12).
+  pub added_dirs  String
+  pub dir_refused String
 
 -- The default socket: `$XDG_RUNTIME_DIR/vpilot/api.sock`.
 pub default_socket : Option String
@@ -100,6 +105,8 @@ sessions_of reply = rust
               Some(serde_json::Value::String(p)) => Some(p.clone()),
               Some(other) => Some(other.to_string()),
           },
+          added_dirs: String::new(),
+          dir_refused: String::new(),
       })
       .filter(|s| !s.id.is_empty())
       .collect())
@@ -158,6 +165,13 @@ watch_line id = rust
 pub stop_line : &str -> String
 stop_line id = rust
   serde_json::json!({"op": "stop", "id": id}).to_string()
+
+-- A directory of the daemon's host added to a session (vpilot 0.12): it
+-- makes it available to the session (in a VM, a clone in the guest), tells
+-- Claude Code and answers its dialog. The path goes as it was typed (`~` is
+-- vpilot's to expand).
+pub add_dir_line : &str -> &str -> String
+add_dir_line id path = send_line id (&crate::chat::add_dir_line path)
 
 -- A start in a slot on a branch; with `dir`, for the repository at that
 -- directory on the daemon's host (vpilot 0.9: the guest clones its origin),
@@ -370,6 +384,8 @@ as_session g n =
     slot,
     state = (p "vpilot state").unwrap_or_default (),
     permission,
+    added_dirs = String::new (),
+    dir_refused = String::new (),
   }
 
 -- Poll for as long as the window is open, a second apart.
@@ -899,3 +915,28 @@ test "a slot whose session went is made idle once"
     assert_eq! \-> n.since \-> 9
     assert! \-> (idled (&n) 10).is_none ()
   | _ = panic! \-> "a busy slot is made idle"
+
+@cfg test
+pub with_dirs : &'static str
+with_dirs = """{{"ok":true,"sessions":[{{"id":"v1-1","dir":"/home/tom/.dotfiles","backend":"vm","branch":"fix-it","slot":1,"state":"idle","permission":null,"added_dirs":[{{"dir":"/data/Code/rust/voltaic","path":"/work/dirs/voltaic"}},{{"dir":"/srv/notes"}}],"dir_refused":{{"at_ms":1798,"dir":"/data/x","reason":"Path /work/dirs/x was not found."}}}},{{"id":"v1-2","dir":"/home/tom/src/atlas","backend":"host","state":"idle","added_dirs":[],"dir_refused":null}}]}}"""
+
+test "adding a directory is vpilot's add-dir with the host's path as typed, not a prompt"
+  assert_eq! \-> add_dir_line "v1-2" " ~/src/x " \-> "{{\"id\":\"v1-2\",\"op\":\"add-dir\",\"path\":\"~/src/x\"}}"
+
+test "a list's added directories and refused add are the session's facts; a vpilot that says neither leaves them out"
+  ss = listed (with_dirs ())
+  assert_eq! \-> ss[0].added_dirs \-> "/data/Code/rust/voltaic\t/work/dirs/voltaic\n/srv/notes\t/srv/notes"
+  assert_eq! \-> ss[0].dir_refused \-> "1798\t/data/x\tPath /work/dirs/x was not found."
+  assert_eq! \-> (ss[1].added_dirs.as_str (), ss[1].dir_refused.as_str ()) \-> ("", "")
+  old = listed (two ())
+  assert_eq! \-> (old[0].added_dirs.as_str (), old[0].dir_refused.as_str ()) \-> ("", "")
+  g = graph_of (&changes_for (&empty ()) "drakkar" (&ss) None 5)
+  vm = &g.nodes["agent:v1-1"]
+  assert_eq! \-> crate::chat::added_of vm \-> [("/data/Code/rust/voltaic".to_string (), "/work/dirs/voltaic".to_string ()), ("/srv/notes".to_string (), "/srv/notes".to_string ())].to_vec ()
+  assert_eq! \-> (node_prop vm "dir_refused").and_then (\r -> crate::chat::refusal_in (&r)) \-> Some (("/data/x".to_string (), "Path /work/dirs/x was not found.".to_string ()))
+  assert_eq! \-> (node_prop (&g.nodes["agent:v1-2"]) "added_dirs", node_prop (&g.nodes["agent:v1-2"]) "dir_refused") \-> (None, None)
+  -- While vpilot is unreachable, what it last said of them is kept.
+  held = kept (&g)
+  assert_eq! \-> ((held.iter ().find (\s -> s.id == "v1-1")).map (\s -> (s.added_dirs.clone (), s.dir_refused.clone ()))) \-> Some ((ss[0].added_dirs.clone (), ss[0].dir_refused.clone ()))
+  -- The same list again says nothing new; one directory more is the session's node again.
+  assert! \-> (changes_for (&g) "drakkar" (&ss) None 6).is_empty ()
