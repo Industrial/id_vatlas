@@ -298,6 +298,10 @@ events = [
   event "change.gone" "src/model.vlt:Change" "change Gone" (&["live", "rewound", "selected"]) "a node or edge retracted",
   -- The shell's answers from its source.
   event "source.subscribe" "src/ui.vlt:feed" "source subscribe" (&["=batch", "=closed", "=failed"]) "the subscription: each batch into the state (and a notification for what newly needs the person); its end or failure in the status bar",
+  -- The egui shell's (docs/decisions/0003-egui.md): each of its ways in is
+  -- named here as it is ported, `egui.` before the Dioxus entry's id; at
+  -- the take-over the Dioxus entries go and these take their ids and states.
+  event "egui.source.subscribe" "src/egui_edge.vlt:feeding" "source subscribe" (&["driven"]) "the egui shell's subscription: each batch into the state; its end or failure in the status bar",
   event "source.as-of" "src/ui.vlt:rewind" "source as_of" (&["=answer", "=failed", "=superseded"]) "a rewind's answer: shown unless a newer rewind or live came since",
   event "source.blob" "src/ui.vlt:fetch_blob" "source blob" (&["=text", "=failed"]) "a long text an open chat needs",
   event "source.partials" "src/ui.vlt:follow_partials" "source partials" (&["=text", "=ended"]) "what the assistant is writing, until the stream ends",

@@ -259,10 +259,17 @@ pub const PARALLEL : usize = 4
 -- The window's size, as for `--screenshot`.
 pub const SIZE : &str = "1400x900"
 
+-- The shell the scenarios run on: vatlas's default, or the one
+-- $VATLAS_BDD_SHELL names (`egui`, `dioxus`): the same scenarios, the same
+-- lines and ids, on either (docs/decisions/0003-egui.md).
+pub shell_args : Option std::ffi::OsString -> Vec String
+shell_args named = (named.map (\s -> ["--shell".to_string (), s.to_string_lossy ().to_string ()].to_vec ())).unwrap_or_default ()
+
 -- vatlas's command line for a setup.
 pub vatlas_args : &Setup -> &str -> &str -> bool -> Vec String
 vatlas_args s root graph window =
   mut args = ["--test-driver".to_string (), "--size".to_string (), SIZE.to_string ()].to_vec ()
+  args.extend (shell_args (std::env::var_os "VATLAS_BDD_SHELL"))
   | window = args.push ("--window".to_string ())
   args.extend (s.source.iter ().cloned ())
   | s.play.is_some () && s.graph =
@@ -1013,6 +1020,10 @@ test "a fixture named NAME+window runs NAME in the window, whatever the run's mo
     mode = Mode::Headless,
   }
   assert_eq! \-> windowed (&h) \-> ("target".to_string (), Mode::Headless)
+
+test "the scenarios run on vatlas's default shell, or on the one $VATLAS_BDD_SHELL names"
+  assert_eq! \-> shell_args None \-> (Vec::new () : Vec String)
+  assert_eq! \-> shell_args (Some (std::ffi::OsString::from "egui")) \-> ["--shell".to_string (), "egui".to_string ()].to_vec ()
 
 test "vatlas's arguments follow the fixture"
   ev = (setup_of "evening").unwrap ()

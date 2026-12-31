@@ -10,13 +10,12 @@
 -- hotspot runs, hover, marks and the text boxes over the canvas are the
 -- graph package's (docs/decisions/0003-egui.md, package b).
 --
--- In the Columns view the canvas's box holds the columns (package a);
--- until they are ported it says so.
+-- In the Columns view the canvas's box holds the columns
+-- (src/egui_columns.vlt, package a).
 
 import crate::egui_edge::{Hub, changed, read}
 import crate::egui_ids::{el, named}
-import crate::egui_paint::{area, shapes, text_on}
-import crate::scene::Align
+import crate::egui_paint::shapes
 import crate::state::{Atlas, ViewMode, dragged, pressed, released, wheeled}
 
 -- What the pointer did this frame, in window pixels: where it is, whether
@@ -71,25 +70,18 @@ handled ui hub rect =
         (ui.input (\i -> (i.events.iter ().filter_map (\e -> turn_of e)).collect () : Vec (f64, bool))).iter ().for_each (\t -> changed hub (\s -> wheeled s x y t.0 t.1))
   ()
 
--- The canvas painted from the state, and its elements named.
-pub shown : &mut egui::Ui -> &Atlas -> egui::Rect -> ()
-shown ui a rect =
-  w = f64::from (rect.width ())
-  h = f64::from (rect.height ())
-  origin = (f64::from rect.min.x, f64::from rect.min.y)
+-- The canvas's box painted from the state, and its elements named: the
+-- graph's marks, or the Columns view (src/egui_columns.vlt).
+pub shown : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
+shown ui hub a rect =
   named ui rect (&el "canvas-box" "div" "canvas")
   | a.mode == ViewMode::Graph =
     named ui rect (&el "canvas" "canvas" "")
-    (ui.painter ().with_clip_rect rect).extend (shapes (ui.ctx ()) (&crate::state::marks_of a) w h origin (crate::scene::canvas_bg ()))
+    (ui.painter ().with_clip_rect rect).extend (shapes (ui.ctx ()) (&crate::state::marks_of a) (f64::from (rect.width ())) (f64::from (rect.height ())) ((f64::from rect.min.x, f64::from rect.min.y)) (crate::scene::canvas_bg ()))
+    crate::egui_overlays::shown ui hub a rect
   | _ =
-    named ui rect (&el "columns" "div" "columns")
-    _ = ui.painter ().add (egui::Shape::rect_filled (area origin.0 origin.1 w h) 0.0 (crate::egui_look::colour (crate::theme::bg ())))
-    _ = ui.painter ().add (text_on (ui.ctx ()) (columns_note ()) (origin.0 + w / 2.0) (origin.1 + h / 2.0) 13.0 (crate::theme::faint ()) 400 Align::Centre false)
+    crate::egui_columns::shown ui hub a rect
   ()
-
--- What the canvas's box says in the Columns view until they are ported.
-pub columns_note : &'static str
-columns_note = "The Columns view is not in the egui shell yet · V goes back to the graph · --shell dioxus has it"
 
 @cfg test
 evening : Atlas

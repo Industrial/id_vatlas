@@ -55,6 +55,10 @@ pub data Piece
   pub radius f64
   -- Whether a click on it is its own.
   pub clicks bool
+  -- Whether it gives way when its row is too long for its room: it gets
+  -- what is left and cuts what it shows there (CSS's `min-width: 0;
+  -- overflow: hidden`: the breadcrumbs).
+  pub gives  bool
 
 -- A row of parts with no box.
 pub piece : El -> Vec Part -> Piece
@@ -70,6 +74,7 @@ piece e parts = Piece {
   line = 0,
   radius = 0.0,
   clicks = false,
+  gives = false,
 }
 
 pub word : &str -> f64 -> u16 -> Rgba -> Part
@@ -161,11 +166,13 @@ shown ui p rect =
   spare =
     | grows > 0 = (along / (grows as f64)).max 0.0
     | _         = 0.0
+  -- With nothing growing the content is in the middle; too long, it starts at the start.
   lead =
     | grows > 0 = 0.0
-    | _         = along / 2.0
+    | _         = (along / 2.0).max 0.0
+  over = (-along).max 0.0
   start = either p.down (f64::from rect.min.y + p.pad.1) (f64::from rect.min.x + p.pad.0) + lead
-  done = p.parts.iter ().fold ((start, None)) (\acc q -> laid (&mut *ui) p rect spare acc q)
+  done = p.parts.iter ().fold ((start, None)) (\acc q -> laid (&mut *ui) p rect (spare, over) acc q)
   done.1.or own
 
 -- Whether the piece itself was clicked.
@@ -176,10 +183,21 @@ clicked ui p rect =
     (Some (p.el.id.clone ())).filter (\_id -> r.clicked ())
   | _ = None
 
--- One part laid at the cursor: where the next one goes, and what was clicked so far.
-laid : &mut egui::Ui -> &Piece -> egui::Rect -> f64 -> (f64, Option String) -> &Part -> (f64, Option String)
-laid ui p rect spare acc q =
-  s = part_size (ui.ctx ()) q p.down
+-- A part's size in a row that is `over` too long: one that gives way is
+-- that much shorter.
+shrunk : (f64, f64) -> &Part -> bool -> f64 -> (f64, f64)
+shrunk s q down over =
+  | q is Part::Sub k && k.gives && down = (s.0, (s.1 - over).max 0.0)
+  | q is Part::Sub k && k.gives         = ((s.0 - over).max 0.0, s.1)
+  | _                                   = s
+
+-- One part laid at the cursor: where the next one goes, and what was
+-- clicked so far. `room`: what a growing part gets, and how much too long
+-- the row is.
+laid : &mut egui::Ui -> &Piece -> egui::Rect -> (f64, f64) -> (f64, Option String) -> &Part -> (f64, Option String)
+laid ui p rect room acc q =
+  spare = room.0
+  s = shrunk (part_size (ui.ctx ()) q p.down) q p.down room.1
   -- The middle across: of the box inside its padding.
   mid = either p.down (f64::from (rect.min.x + rect.max.x) / 2.0 + (p.pad.0 - p.pad.2) / 2.0) (f64::from (rect.min.y + rect.max.y) / 2.0 + (p.pad.1 - p.pad.3) / 2.0)
   at =
@@ -209,6 +227,13 @@ part_shown ui q at s =
   | q is Part::Rule w h c =
     _ = ui.painter ().add (egui::Shape::rect_filled (area at.0 at.1 (*w) (*h)) 0.0 (colour (*c)))
     None
+  | q is Part::Sub k && k.gives =
+    -- What does not fit in its room is cut.
+    all = ui.clip_rect ()
+    ui.set_clip_rect (all.intersect (area at.0 at.1 s.0 s.1))
+    hit = shown ui k (area at.0 at.1 s.0 s.1)
+    ui.set_clip_rect all
+    hit
   | q is Part::Sub k = shown ui k (area at.0 at.1 s.0 s.1)
   | _ = None
 
@@ -276,6 +301,19 @@ test "a piece is as large as its parts, its gaps and its padding; a fixed size i
   -- A badge takes no room; a word is as wide as it is laid out.
   s = size_of (&ctx) (&sample ())
   assert! \-> s.0 > 60.0 && s.1 == 30.0
+
+test "a piece that gives way is shorter by what its row is too long, never under nothing; the others keep their size"
+  giving = Part::Sub Piece {
+    gives = true,
+    ...sample ()
+  }
+  assert_eq! \-> shrunk (100.0, 30.0) (&giving) false 40.0 \-> (60.0, 30.0)
+  assert_eq! \-> shrunk (100.0, 30.0) (&giving) false 400.0 \-> (0.0, 30.0)
+  assert_eq! \-> shrunk (100.0, 30.0) (&giving) true 10.0 \-> (100.0, 20.0)
+  assert_eq! \-> shrunk (100.0, 30.0) (&Part::Sub (sample ())) false 40.0 \-> (100.0, 30.0)
+  -- In a row too short for it, it is laid out and cut.
+  row = piece (crate::egui_ids::el "row" "div" "") ([giving, Part::Sub (sample ())].to_vec ())
+  in_frame (\ui -> assert_eq! \-> shown ui (&row) (area 0.0 0.0 150.0 30.0) \-> None)
 
 test "shown in a frame, a piece paints and nothing is clicked without a pointer"
   in_frame (\ui -> assert_eq! \-> shown ui (&sample ()) (area 10.0 10.0 300.0 30.0) \-> None)

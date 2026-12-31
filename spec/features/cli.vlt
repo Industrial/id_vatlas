@@ -131,6 +131,20 @@ shot_gpu = on "none" "gpu" "--gpu is the window's renderer; a screenshot is draw
   said "vatlas: wrote $ROOT/gpu.png",
 ].to_vec ())
 
+shot_dioxus : Scenario
+shot_dioxus = on "none" "dioxus" "--shell dioxus is the Dioxus shell, the default: its picture" ([
+  runs (&["cli.shell@=dioxus"]) (&["--shell", "dioxus", "--screenshot", "$ROOT/dioxus.png", "--demo"]),
+  said "vatlas: wrote $ROOT/dioxus.png",
+].to_vec ())
+
+shot_egui : Scenario
+shot_egui = on "none" "egui" "--shell egui is the egui shell: its picture, drawn on the CPU; the same lines drive it" ([
+  runs (&["cli.shell@=egui"]) (&["--shell", "egui", "--screenshot", "$ROOT/egui.png", "--demo"]),
+  said "vatlas: wrote $ROOT/egui.png",
+  script (&["cli.shell@=egui", "egui.source.subscribe@driven"]) "echo '{{\"dump\":{{}}}}' | $VATLAS --shell egui --test-driver --demo",
+  said "\"id\":\"view-graph\"",
+].to_vec ())
+
 shot_capture : Scenario
 shot_capture = on "none" "capture" "ATLAS_CAPTURE is the GPU canvas's: a CPU screenshot writes no capture" ([
   script (&["cli.env.capture"]) "ATLAS_CAPTURE=$ROOT/capture.png $VATLAS --screenshot $ROOT/cpu.png --demo && test ! -e $ROOT/capture.png && echo no-capture",
@@ -454,7 +468,7 @@ area =
   rules = [
     rule "help" "--help prints the usage" ([usage_shown ()].to_vec ()),
     rule "demo" "--demo NAME: the scripted demos" ([demo_evening (), demo_fleet (), demo_target ()].to_vec ()),
-    rule "screenshot" "--screenshot FILE renders without a window, from the window's source" ([shot_vpilot (), shot_graph (), shot_open_texts (), shot_gpu (), shot_capture ()].to_vec ()),
+    rule "screenshot" "--screenshot FILE renders without a window, from the window's source" ([shot_vpilot (), shot_graph (), shot_open_texts (), shot_gpu (), shot_dioxus (), shot_egui (), shot_capture ()].to_vec ()),
     rule "options" "A screenshot's options: what is selected, open, searched, marked, the zoom, a drawer, the size" ([opt_select (), opt_open (), opt_open_by_session (), opt_search (), opt_mark (), opt_zoom (), opt_drawer (), opt_size ()].to_vec ()),
     rule "lens" "--lens NAME: the lens to open with" ([
       lens_shot "all" "Everything" "all",

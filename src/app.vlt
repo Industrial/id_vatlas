@@ -1099,11 +1099,36 @@ test "the Lenses and History boards match Target-Lenses.png and Target-History.p
 
 @cfg test
 board_off : &str -> &str -> u32 -> f64
-board_off drawer picture top =
+board_off drawer picture top = board_off_on Shell::Dioxus drawer picture top
+
+-- A board (`--drawer`) as a shell shoots it, against its picture: the share
+-- of pixels off from `top` down.
+@cfg test
+board_off_on : Shell -> &str -> &str -> u32 -> f64
+board_off_on shell drawer picture top =
   o = target_options "target" (Some (drawer.to_string ()))
-  w = crate::shot::scene_wiring "target" o.lens None 1384.0 818.0
-  s = (crate::shot::shot (Wiring { initial = framed (&o) (w.initial.clone ()), ...w }) 1440 900).expect "a shot"
+  w = crate::picture::scene_wiring "target" o.lens None 1384.0 818.0
+  s = (shot_by shell (Wiring { initial = framed (&o) (w.initial.clone ()), ...w }) 1440 900).expect "a shot"
   crate::scene::off_share (&s.pixels) (&(crate::scene::target_png picture)) 1440 (0, top, 1440, 900) 24
+
+-- The egui shell against the same pictures, by the same measure and under
+-- the same limits. Its canvas (the painter of marks, src/egui_paint.vlt)
+-- is held to Target.png's limit now. The boards are measured and said, and
+-- held only to what they measure today (their drawers are not in the egui
+-- shell yet: docs/decisions/0003-egui.md, package c): the Dioxus test's
+-- limits above are theirs at the take-over.
+test "the egui shell against the reference pictures: its canvas matches Target.png; the boards are measured"
+  w = crate::picture::scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0
+  a = crate::state::opened_at (w.initial.clone ()) ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0
+  s = (shot_by Shell::Egui (Wiring { initial = a, ...w }) 1440 900).expect "a shot"
+  target = crate::scene::target_png "Target"
+  canvas = crate::scene::off_share (&s.pixels) (&target) 1440 (56, 52, 1440, 900) 24
+  whole = crate::scene::off_share (&s.pixels) (&target) 1440 (0, 0, 1440, 900) 24
+  boards = [("lenses", "Target-Lenses"), ("history", "Target-History")]
+  offs = (boards.iter ().map (\b -> board_off_on Shell::Egui b.0 b.1 0)).collect () : Vec f64
+  under = (boards.iter ().map (\b -> board_off_on Shell::Egui b.0 b.1 52)).collect () : Vec f64
+  eprintln! \-> "egui pixels off: Target.png canvas {canvas}, whole {whole}; boards: lenses {offs[0]}, history {offs[1]}; under the bar: lenses {under[0]}, history {under[1]}"
+  assert! \-> canvas < 0.05
 
 -- A directory of this test's own, under the temp dir.
 @cfg test

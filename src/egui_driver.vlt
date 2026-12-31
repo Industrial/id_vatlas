@@ -302,3 +302,160 @@ said out answer =
   _ = out.write_all ("{answer}\n".as_bytes ())
   _ = out.flush ()
   ()
+
+-- The evening demo as a state that is given (nothing runs beside the
+-- frames), driven at 1400×900.
+@cfg test
+quiet_ctx : Ctx
+quiet_ctx =
+  clock = crate::clock::test_clock ()
+  Ctx {
+    wiring = crate::probe::driven (crate::picture::scene_wiring "evening" crate::lens::Lens::Everything None 900.0 600.0) (&clock) 1400 900,
+    clock,
+  }
+
+@cfg test
+ask : &mut Rig -> &Ctx -> &str -> serde_json::Value
+ask rig ctx line = (serde_json::from_str (&step rig ctx line)).expect "an answer is JSON"
+
+@cfg test
+node_in : &serde_json::Value -> &str -> serde_json::Value
+node_in v id = (((v["nodes"].as_array ()).and_then (\ns -> (ns.iter ().find (\n -> n["id"] == id)).cloned ()))).unwrap_or_default ()
+
+@cfg test
+dumped : &mut Rig -> &Ctx -> serde_json::Value
+dumped rig ctx = ask rig ctx "{{\"dump\":{{}}}}"
+
+@cfg test
+has_class : &serde_json::Value -> &str -> &str -> bool
+has_class v id name = ((node_in v id)["classes"].as_array ()).is_some_and (\cs -> cs.iter ().any (\c -> c == name))
+
+@cfg test
+camera_of : &mut Rig -> &Ctx -> String
+camera_of rig ctx = ((node_in (&dumped rig ctx) "canvas")["attrs"]["camera"].as_str ().unwrap_or "").to_string ()
+
+test "dump: the shell's elements by their ids, the canvas's nodes, what moves and the camera"
+  ctx = quiet_ctx ()
+  mut rig = rig_of (&ctx) 1400 900
+  d = dumped (&mut rig) (&ctx)
+  assert_eq! \-> (d["ok"].as_bool (), d["now"].as_f64 ()) \-> (Some true, Some 0.0)
+  ["app", "logo", "back", "crumbs", "view-graph", "search", "needs", "level-fleet", "zoom-pct", "history-toggle", "rail", "rail-lenses", "status", "status-live", "status-hint", "canvas-box", "canvas"].iter ().for_each (\id -> assert! \-> (node_in (&d) id)["id"] == *id \-> "{id}")
+  assert_eq! \-> (node_in (&d) "app")["box"] \-> serde_json::Value::from ([0.0, 0.0, 1400.0, 900.0].to_vec ())
+  assert_eq! \-> (node_in (&d) "canvas")["box"] \-> serde_json::Value::from ([56.0, 52.0, 1344.0, 818.0].to_vec ())
+  assert_eq! \-> ((node_in (&d) "status-live")["text"].as_str (), (node_in (&d) "status-live")["tag"].as_str (), (node_in (&d) "back")["visible"].as_bool ()) \-> (Some "Live", Some "span", Some true)
+  assert! \-> has_class (&d) "view-graph" "on" && has_class (&d) "back" "off" && !(has_class (&d) "view-columns" "on")
+  assert! \-> (node_in (&d) "canvas")["attrs"]["camera"].is_string () && (node_in (&d) "app")["attrs"]["data-anim"] == ""
+  -- What the canvas draws: its cards.
+  assert! \-> (d["nodes"].as_array ()).is_some_and (\ns -> ns.iter ().any (\n -> n["tag"] == "node"))
+
+test "a click, a key and typing are real input: the view switches, History toggles; what is not there is refused"
+  ctx = quiet_ctx ()
+  mut rig = rig_of (&ctx) 1400 900
+  hit = ask (&mut rig) (&ctx) "{{\"click\":{{\"sel\":\"#view-columns\"}}}}"
+  assert_eq! \-> (hit["ok"].as_bool (), hit["id"].as_str ()) \-> (Some true, Some "view-columns")
+  cols = dumped (&mut rig) (&ctx)
+  assert! \-> has_class (&cols) "view-columns" "on" && (node_in (&cols) "level").is_null () && (node_in (&cols) "columns")["id"] == "columns"
+  assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"key\":{{\"key\":\"v\"}}}}")["ok"].as_bool () \-> Some true
+  assert! \-> has_class (&dumped (&mut rig) (&ctx)) "view-graph" "on"
+  _ = ask (&mut rig) (&ctx) "{{\"type\":{{\"text\":\"h\"}}}}"
+  assert! \-> has_class (&dumped (&mut rig) (&ctx)) "history-toggle" "on"
+  _ = ask (&mut rig) (&ctx) "{{\"click\":{{\"sel\":\"#history-toggle\",\"mods\":[\"Shift\"]}}}}"
+  assert! \-> !(has_class (&dumped (&mut rig) (&ctx)) "history-toggle" "on")
+  moved = ask (&mut rig) (&ctx) "{{\"move\":{{\"sel\":\"#logo\"}}}}"
+  assert_eq! \-> moved["id"].as_str () \-> Some "logo"
+  assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"click\":{{\"sel\":\"#nothing\"}}}}")["error"].as_str () \-> Some "nothing matches #nothing"
+  assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"key\":{{\"key\":\"Nope\"}}}}")["error"].as_str () \-> Some "Nope: not a key this driver knows"
+  assert_eq! \-> (ask (&mut rig) (&ctx) "nope")["ok"].as_bool () \-> Some false
+
+test "the wheel, a touchpad and a pinch zoom the canvas about the pointer; a drag pans it, one let go outside is still held"
+  ctx = quiet_ctx ()
+  mut rig = rig_of (&ctx) 1400 900
+  c0 = camera_of (&mut rig) (&ctx)
+  turn = \rig: &mut Rig line: &str ->
+    _ = ask rig (&ctx) line
+    _ = ask rig (&ctx) "{{\"advance\":{{\"ms\":400}}}}"
+    camera_of rig (&ctx)
+  c1 = turn (&mut rig) "{{\"wheel\":{{\"sel\":\"#canvas\",\"dy\":-2,\"ctrl\":true}}}}"
+  assert! \-> c1 != c0
+  c2 = turn (&mut rig) "{{\"touchpad\":{{\"sel\":\"#canvas\",\"dy\":-80,\"ctrl\":true}}}}"
+  assert! \-> c2 != c1
+  c3 = turn (&mut rig) "{{\"pinch\":{{\"sel\":\"#canvas\",\"delta\":0.25}}}}"
+  assert! \-> c3 != c2
+  -- A wheel over the bar is not the canvas's.
+  assert_eq! \-> turn (&mut rig) "{{\"wheel\":{{\"sel\":\"#logo\",\"dy\":-2,\"ctrl\":true}}}}" \-> c3
+  dragged = ask (&mut rig) (&ctx) "{{\"drag\":{{\"from\":\"#canvas\",\"to\":\"#rail-lenses\"}}}}"
+  assert! \-> dragged["from"].is_array () && dragged["to"].is_array ()
+  c4 = camera_of (&mut rig) (&ctx)
+  assert! \-> c4 != c3
+  assert! \-> (crate::egui_edge::read (&rig.harness.state ().hub)).drag.is_none ()
+  _ = ask (&mut rig) (&ctx) "{{\"drag\":{{\"from\":\"#canvas\",\"to\":\"#status\",\"up\":false}}}}"
+  assert! \-> (crate::egui_edge::read (&rig.harness.state ().hub)).drag.is_some ()
+
+test "advance moves the test clock a frame at a time; a snapshot is the last frame as a PNG"
+  ctx = quiet_ctx ()
+  mut rig = rig_of (&ctx) 1400 900
+  _ = ask (&mut rig) (&ctx) "{{\"click\":{{\"sel\":\"#zoom-in\"}}}}"
+  mid = ask (&mut rig) (&ctx) "{{\"advance\":{{\"ms\":32}}}}"
+  assert_eq! \-> mid["now"].as_f64 () \-> Some 32.0
+  assert! \-> ((node_in (&dumped (&mut rig) (&ctx)) "app")["anim"].as_str ()).is_some_and (\a -> a.starts_with "camera:")
+  assert! \-> ((node_in (&dumped (&mut rig) (&ctx)) "canvas")["attrs"]["data-anim"].as_str ()).is_some_and (\a -> a.starts_with "camera:")
+  dir = (std::env::temp_dir ()).join "vatlas-egui-driver-{std::process::id ()}"
+  _ = std::fs::create_dir_all (&dir)
+  path = (dir.join "shot.png").to_string_lossy ().to_string ()
+  shot = ask (&mut rig) (&ctx) (&"{{\"snapshot\":{{\"path\":\"{path}\"}}}}")
+  assert_eq! \-> (shot["ok"].as_bool (), shot["size"].clone ()) \-> (Some true, serde_json::Value::from ([1400, 900].to_vec ()))
+  assert! \-> ((std::fs::read (&path)).unwrap_or_default ()).starts_with (&[0x89, 0x50, 0x4e, 0x47])
+  -- The picture is the shell: the bar's ground at its left edge.
+  pixels = snapshot (&rig)
+  assert_eq! \-> pixels.len () \-> 1400 * 900 * 4
+  assert_eq! \-> pixels[0..3].to_vec () \-> [(crate::theme::panel () >> 24) as u8, (crate::theme::panel () >> 16) as u8, (crate::theme::panel () >> 8) as u8].to_vec ()
+  assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"snapshot\":{{\"path\":\"/nowhere/at/all.png\"}}}}")["ok"].as_bool () \-> Some false
+  _ = std::fs::remove_dir_all (&dir)
+
+test "cut and rewinds reach the source the driver holds, a kept notice's click is its Show; without them each is refused"
+  ctx = quiet_ctx ()
+  mut rig = rig_of (&ctx) 1400 900
+  assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"rewinds\":{{\"fail\":\"gone\"}}}}")["ok"].as_bool () \-> Some true
+  assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"cut\":{{\"fail\":\"gone\"}}}}")["ok"].as_bool () \-> Some true
+  assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"cut\":{{}}}}")["ok"].as_bool () \-> Some true
+  ctx.wiring.shared.lock ().unwrap ().notices.push (("agent:s2".to_string (), "needs you".to_string (), "Bash".to_string ()))
+  assert_eq! \-> (node_in (&dumped (&mut rig) (&ctx)) "notice:agent:s2")["tag"].as_str () \-> Some "notice"
+  assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"click\":{{\"sel\":\"#notice:agent:s2\"}}}}")["id"].as_str () \-> Some "notice:agent:s2"
+  bare = ctx.wiring.shared.lock ().map (\s -> s.clone ())
+  | ctx.wiring.shared.lock () is Ok held =
+    mut s = held
+    s.cuts := None
+    s.rewinds := None
+    s.shows := None
+  assert! \-> bare.is_ok ()
+  assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"cut\":{{}}}}")["error"].as_str () \-> Some "cut: this source is not held by the driver"
+  assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"rewinds\":{{}}}}")["error"].as_str () \-> Some "rewinds: this source is not held by the driver"
+  assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"click\":{{\"sel\":\"#notice:agent:s2\"}}}}")["error"].as_str () \-> Some "click: this app keeps no notices"
+
+test "the modifiers a command names; a key is its press, its text and its release"
+  held = modifiers (&["ctrl".to_string (), "shift".to_string (), "alt".to_string (), "cmd".to_string (), "hyper".to_string ()])
+  assert! \-> held.ctrl && held.shift && held.alt && held.command && held.mac_cmd
+  assert_eq! \-> modifiers (&[]) \-> egui::Modifiers::NONE
+  assert_eq! \-> ((key_events "Esc" egui::Modifiers::NONE).map (\es -> es.len ())) \-> Ok 2
+  assert_eq! \-> ((key_events "Return" egui::Modifiers::NONE).map (\es -> es.len ())) \-> Ok 2
+  -- A character: down, its text, up; with Ctrl held no text; one egui has no key for is its text alone.
+  assert_eq! \-> ((key_events "k" egui::Modifiers::NONE).map (\es -> es.len ())) \-> Ok 3
+  assert_eq! \-> ((key_events " " egui::Modifiers::NONE).map (\es -> es.len ())) \-> Ok 3
+  assert_eq! \-> ((key_events "k" egui::Modifiers::CTRL).map (\es -> es.len ())) \-> Ok 2
+  assert_eq! \-> (key_events "é" egui::Modifiers::NONE) \-> Ok ([egui::Event::Text ("é".to_string ())].to_vec ())
+  assert! \-> (key_events "Nope" egui::Modifiers::NONE).is_err ()
+
+test "each line is answered on its own line until the lines end; an empty line is skipped"
+  ctx = quiet_ctx ()
+  dir = (std::env::temp_dir ()).join "vatlas-egui-lines-{std::process::id ()}"
+  _ = std::fs::create_dir_all (&dir)
+  path = dir.join "answers"
+  lines = crate::probe::lines_of (std::io::Cursor::new ("{{\"dump\":{{}}}}\n\n{{\"fly\":{{}}}}\n".as_bytes ().to_vec ()))
+  code = answered ctx 1400 900 lines (Box::new ((std::fs::File::create (&path)).expect "a file"))
+  got = (std::fs::read_to_string (&path)).unwrap_or_default ()
+  _ = std::fs::remove_dir_all (&dir)
+  said_lines = got.lines ().collect () : Vec (&str)
+  fine = std::process::ExitCode::SUCCESS
+  assert_eq! \-> (said_lines.len (), "{code:?}") \-> (2, "{fine:?}")
+  assert! \-> said_lines[0].starts_with "{{\"nodes\":" || said_lines[0].contains "\"ok\":true"
+  assert! \-> said_lines[1].contains "\"ok\":false"

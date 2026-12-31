@@ -157,8 +157,10 @@ crumbs a =
   last = trail.len ()
   mut parts = [Part::Glyph (crate::nav::lens_icon a.lens) 14.0 (mute ()), said (&crate::nav::lens_title a a.lens) (trail.is_empty ())].to_vec ()
   (trail.iter ().enumerate ()).for_each (\s -> parts.extend (crumb s.1 (s.0 + 1 == last)))
+  -- Long, they give way (the search with them: src/nav.vlt, `search_box`).
   Piece {
     gap = 5.75,
+    gives = true,
     ...piece (el "crumbs" "div" "crumbs") parts
   }
 
@@ -462,11 +464,12 @@ frame shell ui =
     | _                                    = 0
   -- The root: everything is in it.
   named ui full (&el "app" "div" "app")
-  crate::egui_canvas::shown ui (&a) middle
+  crate::egui_canvas::shown ui (&hub) (&a) middle
   ground ui top ((pos (f64::from top.min.x) (f64::from top.max.y - 0.5), pos (f64::from top.max.x) (f64::from top.max.y - 0.5)))
   ground ui side ((pos (f64::from side.max.x - 0.5) (f64::from side.min.y), pos (f64::from side.max.x - 0.5) (f64::from side.max.y)))
   ground ui bottom ((pos (f64::from bottom.min.x) (f64::from bottom.min.y + 0.5), pos (f64::from bottom.max.x) (f64::from bottom.min.y + 0.5)))
   hit = ((shown ui (&top_bar (&a)) top).or (shown ui (&rail (&a)) side)).or (shown ui (&status_bar (&a) zone err) bottom)
+  crate::egui_drawers::shown ui (&hub) (&a) full
   | hit is Some id =
     changed (&hub) (\s -> clicked (&shared) s (id.as_str ()))
   _ = published (&shared) (&read (&hub))

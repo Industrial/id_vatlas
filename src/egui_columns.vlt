@@ -1,0 +1,33 @@
+-- The egui shell's Columns view (`ViewMode::Columns`): what the canvas's box
+-- holds in place of the canvas. Package (a) of docs/decisions/0003-egui.md
+-- ports it here (the columns, the chat, the composer, the forms, the
+-- permission card, the directory chip: src/dx_columns.vlt is the Dioxus
+-- one, src/columns.vlt what both show); until then the box says so.
+
+import crate::egui_edge::Hub
+import crate::egui_ids::{el, named}
+import crate::egui_paint::{area, text_on}
+import crate::scene::Align
+import crate::state::Atlas
+
+-- What the box says until the columns are ported.
+pub note : &'static str
+note = "The Columns view is not in the egui shell yet · V goes back to the graph · --shell dioxus has it"
+
+-- The Columns view in `rect`, from the state; what it does goes through the hub.
+pub shown : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
+shown ui _hub _a rect =
+  x = f64::from rect.min.x
+  y = f64::from rect.min.y
+  w = f64::from (rect.width ())
+  h = f64::from (rect.height ())
+  named ui rect (&el "columns" "div" "columns")
+  _ = ui.painter ().add (egui::Shape::rect_filled (area x y w h) 0.0 (crate::egui_look::colour (crate::theme::bg ())))
+  _ = ui.painter ().add (text_on (ui.ctx ()) (note ()) (x + w / 2.0) (y + h / 2.0) 13.0 (crate::theme::faint ()) 400 Align::Centre false)
+  ()
+
+test "until the columns are ported their box says where they are"
+  hub = crate::egui_edge::quiet_hub "evening"
+  a = crate::egui_edge::read (&hub)
+  crate::egui_box::in_frame (\ui -> shown ui (&hub) (&a) (area 56.0 52.0 300.0 100.0))
+  assert! \-> (note ()).contains "--shell dioxus"

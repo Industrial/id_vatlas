@@ -2,7 +2,8 @@ name: CI
 # The gate, on every push to main and every pull request:
 #   devenv     fmt, clippy -D warnings, tests (the headless screenshot among
 #              them), cargo package (devenv.nix `check`)
-#   bdd        the BDD scenarios (id_vbdd): fails on FAIL or XPASS, prints coverage
+#   bdd        the BDD scenarios (id_vbdd): fails on FAIL or XPASS, prints coverage;
+#              then the ones the egui shell passes, on it (`bdd-egui`)
 #   coverage   the tests under cargo-llvm-cov: a table per .vlt in the job
 #              summary, and a failure under the gate (bin/coverage)
 #   flake      nix flake check: the package with its tests
@@ -51,6 +52,10 @@ jobs:
           set -o pipefail
           mkdir -p target/vbdd
           devenv shell -- bdd 2>&1 | tee target/vbdd/report.txt
+      # The same scenarios on the egui shell: the ones it passes already
+      # (devenv.nix `bdd-egui`, docs/decisions/0003-egui.md).
+      - name: The egui shell's scenarios
+        run: devenv shell -- bdd-egui
       - name: The report in the job summary
         if: ${{ !cancelled() }}
         run: |

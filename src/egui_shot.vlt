@@ -43,3 +43,23 @@ shot wiring width height =
     canvas = (f64::from canvas.min.x, f64::from canvas.min.y, f64::from (canvas.width ()), f64::from (canvas.height ())),
     atlas = read (&shell.hub),
   }
+
+test "a picture of the egui shell: the bars' ground, the canvas where the shell puts it, the state as shot"
+  w = crate::picture::scene_wiring "evening" crate::lens::Lens::Everything None 1344.0 818.0
+  s = (shot (w.clone ()) 1400 900).expect "a shot"
+  assert_eq! \-> (s.width, s.height, s.pixels.len ()) \-> (1400, 900, 1400 * 900 * 4)
+  assert_eq! \-> s.canvas \-> (56.0, 52.0, 1344.0, 818.0)
+  -- The top bar, the rail and the status bar are the panel's colour; the canvas is not.
+  assert_eq! \-> (crate::picture::pixel (&s) 2 2, crate::picture::pixel (&s) 2 400, crate::picture::pixel (&s) 700 895) \-> (crate::theme::panel (), crate::theme::panel (), crate::theme::panel ())
+  assert! \-> crate::picture::pixel (&s) 60 60 != crate::theme::panel ()
+  -- The rail's lit lens has its icon's strokes on the accent patch; the logo's text is drawn.
+  assert! \-> crate::picture::colours_in (&s) 9 121 47 159 > 3
+  assert! \-> crate::picture::colours_in (&s) 44 16 82 36 > 3
+  assert_eq! \-> (s.atlas.camera.width, s.atlas.camera.height) \-> (1344.0, 818.0)
+  -- The Columns view, and an error the state came with, are shot too.
+  cols = (shot (Wiring {
+    initial = crate::state::with_status (crate::state::with_mode (w.initial.clone ()) crate::state::ViewMode::Columns) ("subscription failed: gone".to_string ()),
+    ...w
+  }) 1000 700).expect "a shot"
+  assert_eq! \-> (cols.canvas, cols.atlas.mode) \-> ((56.0, 52.0, 944.0, 618.0), crate::state::ViewMode::Columns)
+  assert! \-> cols.pixels != s.pixels
