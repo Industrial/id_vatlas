@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.1
+
+### Fixes and other changes
+
+- chore(deps): bump 2 dependencies to their latest releases (#78) (630d6bd)
+- test(spec): the tool result scenario clicks once the turn holds (#76) (fa56da1)
+
 ## 0.12.0
 
 ### Features
