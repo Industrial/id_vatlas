@@ -388,16 +388,18 @@ dir_notfound =
   scenario "notfound" "Claude Code refuses the directory (it does not find it): the field says not added and why, and no chip is added" steps
 
 -- The evening's session on the host itself (.dotfiles): no VM, so a path is
--- added as it is.
+-- added as it is. Its card is off the graph's first screen, so it is opened
+-- in the Columns view's pane (the same chat; its header's chip is its icon,
+-- so what was added is read in the field).
 dir_host : Scenario
 dir_host =
   steps = [
     given_fixture "evening",
-    sees "#node:agent:dotfiles",
-    clicks (&["canvas.click@live"]) "#node:agent:dotfiles",
-    clicks (&["canvas.open@selected"]) "#node:agent:dotfiles",
-    settle 400,
-    clicks (&["chat.dir@=closed"]) "#hot:cwd:agent:dotfiles",
+    settle 300,
+    given_act (click "#view-columns"),
+    given_act (click "#cols-agent:dotfiles"),
+    sees "#cols-chat",
+    clicks (&["cols.pane.click@=dir"]) "#hot:cwd:agent:dotfiles",
     settle 50,
     sees "#cwd-agent:dotfiles",
     shows (lacks "It runs in a VM"),
@@ -406,14 +408,14 @@ dir_host =
     presses (&["cwd.enter@=typed"]) "Enter",
     settle 50,
     lacks_node "#cwd-agent:dotfiles",
-    shows (contains "/srv/notes"),
     shows (lacks " +1"),
     given_act (click "#hot:cwd:agent:dotfiles"),
     settle 50,
     shows (contains "added  /srv/notes"),
     shows (lacks "in the VM"),
+    shows (lacks "not added"),
   ].to_vec ()
-  scenario "host" "a session on the host: the path is added as it is, its chip there once Claude Code has it" steps
+  scenario "host" "a session on the host: the path is added as it is, and its field says so once Claude Code has it" steps
 
 dir_empty : Scenario
 dir_empty =

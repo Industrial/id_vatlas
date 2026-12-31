@@ -39,7 +39,7 @@
 -- Claude Code finds no directory named `missing` (the add is taken, and
 -- comes back as `dir_refused`).
 
-import id_vbdd::change::{Change, adds, modifies, proposed}
+import id_vbdd::change::{Change, adds, implemented, modifies}
 
 pub change : Change
-change = modifies (adds (proposed "0706-dir-host-paths" "A session's directory field takes this machine's path and asks vpilot to add it; a chip says a directory only once Claude Code has it, by its host path, with no +N" "A host path typed for a session in a VM was sent to it as /add-dir PATH: the path does not exist in the guest, Claude Code said it was not found, and the chip counted it anyway (+1), because a line that had gone was taken for a directory added. The scripted vpilot took any path, so nothing caught it.") (&["composer/dir/norepo", "composer/dir/notfound", "composer/dir/host", "columns/pane/add", "cards/holds/dirs"])) (&["composer/dir/chip", "composer/dir/add", "columns/pane/dir", "cards/holds/hard"])
+change = modifies (adds (implemented "0706-dir-host-paths" "A session's directory field takes this machine's path and asks vpilot to add it; a chip says a directory only once Claude Code has it, by its host path, with no +N" "A host path typed for a session in a VM was sent to it as /add-dir PATH: the path does not exist in the guest, Claude Code said it was not found, and the chip counted it anyway (+1), because a line that had gone was taken for a directory added. The scripted vpilot took any path, so nothing caught it.") (&["composer/dir/norepo", "composer/dir/notfound", "composer/dir/host", "columns/pane/add", "cards/holds/dirs"])) (&["composer/dir/chip", "composer/dir/add", "columns/pane/dir", "cards/holds/hard"])
