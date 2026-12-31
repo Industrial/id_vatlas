@@ -22,6 +22,10 @@
     # The BDD scenarios' window mode (`bdd run --mode window`): vatlas's real
     # window on an X server of its own, never the person's display.
     pkgs.xorg.xvfb
+    # Hot Module Reloading (`dev`, docs/decisions/0002-hmr.md): dx must be the
+    # same version as dioxus (=0.7.10). xwd photographs the hmr smoke's Xvfb.
+    pkgs.dioxus-cli
+    pkgs.xorg.xwd
   ];
 
   env.LLVM_COV = "${pkgs.rustc.llvm}/bin/llvm-cov";
@@ -40,6 +44,26 @@
   ];
 
   scripts = {
+    # The development loop: one vatlas window that takes every edit while it
+    # runs. `dev [VATLAS ARGS]` (default: the live graph or vpilot), e.g.
+    # `dev --demo fleet`. dx hot-patches the running window on every save of a
+    # `.rs` or `.vlt`; dev/rustc, first on PATH as `rustc`, regenerates the
+    # Voltaic inside each patch build (docs/decisions/0002-hmr.md). The window
+    # is the CPU one; never --gpu.
+    dev.exec = ''
+      set -euo pipefail
+      # Built optimised (Voltaic runs in every patch build) and kept under
+      # target/, which dx does not watch.
+      shim="$(pwd)/target/hmr-rustc"
+      VATLAS_REAL_RUSTC=$(command -v rustc)
+      export VATLAS_REAL_RUSTC
+      cargo build --quiet --release --manifest-path dev/rustc/Cargo.toml --target-dir "$shim"
+      mkdir -p "$shim/bin"
+      ln -sfn "$shim/release/vatlas-hmr-rustc" "$shim/bin/rustc"
+      export PATH="$shim/bin:$PATH"
+      exec dx serve --hotpatch --linux --renderer native --bin vatlas --features hmr \
+        --interactive "''${DEV_INTERACTIVE:-true}" --args="$*"
+    '';
     check.exec = ''
       set -euo pipefail
       cargo fmt --check

@@ -1,0 +1,86 @@
+-- `rustc` for Hot Module Reloading (docs/decisions/0002-hmr.md): development
+-- tooling, never part of vatlas. `devenv shell -- dev` puts this first on
+-- PATH as `rustc`, so cargo and dx's patch builds (which run `rustc` directly,
+-- without cargo, so build.rs never runs) both come through here.
+--
+-- For every crate but one it runs the real rustc unchanged. When the crate is
+-- vatlas's binary, it first compiles `src/*.vlt` into that build's OUT_DIR
+-- with Voltaic, exactly as build.rs does, so the patch is built from the
+-- source as it is now. A Voltaic error fails that build with the Voltaic
+-- message; dx says so and the running window keeps its code.
+
+import std::process::ExitCode
+
+-- Whether rustc is asked to compile vatlas's binary.
+pub vatlas_bin : &[String] -> bool
+vatlas_bin args =
+  named = (args.windows 2).any (\w -> w[0] == "--crate-name" && w[1] == "vatlas")
+  bin = (args.windows 2).any (\w -> w[0] == "--crate-type" && w[1] == "bin")
+  named && bin
+
+test "only vatlas's binary is regenerated"
+  a = ["--crate-name", "vatlas", "--edition=2024", "src/main.rs", "--crate-type", "bin"].map (\s -> s.to_string ())
+  b = ["--crate-name", "id_vatlas", "--crate-type", "lib"].map (\s -> s.to_string ())
+  c = ["--crate-name", "vatlas", "--crate-type", "lib"].map (\s -> s.to_string ())
+  assert! \-> vatlas_bin (&a)
+  assert! \-> !(vatlas_bin (&b))
+  assert! \-> !(vatlas_bin (&c))
+  assert! \-> !(vatlas_bin (&[]))
+
+-- The real rustc: `VATLAS_REAL_RUSTC` (the dev script sets it), else `rustc`
+-- found on PATH after this wrapper's own directory.
+pub real_rustc : Option String -> String
+real_rustc set =
+  | set is Some p = p
+  | _             = "rustc".to_string ()
+
+test "the real rustc is the one the dev script named"
+  assert_eq! \-> real_rustc (Some ("/nix/store/x/bin/rustc".to_string ())) \-> "/nix/store/x/bin/rustc".to_string ()
+  assert_eq! \-> real_rustc None \-> "rustc".to_string ()
+
+rust
+  use std::path::Path;
+
+  /// Compile `<manifest>/src` into `out` with Voltaic.
+  fn regenerated(manifest: &str, out: &str) -> Result<(), String> {
+      let src = Path::new(manifest).join("src");
+      voltaic_driver::compile_dir(&src, Path::new(out))
+          .map(|_compiled| ())
+          .map_err(|d| voltaic_diag::render(&d, false))
+  }
+
+  pub fn main_code() -> ExitCode {
+      let args: Vec<String> = std::env::args().skip(1).collect();
+      let ours = vatlas_bin(&args);
+      let t0 = std::time::Instant::now();
+      if ours {
+          if let (Ok(manifest), Ok(out)) = (std::env::var("CARGO_MANIFEST_DIR"), std::env::var("OUT_DIR")) {
+              if let Err(why) = regenerated(&manifest, &out) {
+                  // dx shows a line starting `error:`, and every line after it, as the build's error.
+                  eprintln!("error: vatlas hmr: the Voltaic source does not compile, nothing is patched\n{why}");
+                  return ExitCode::FAILURE;
+              }
+          }
+      }
+      let t1 = std::time::Instant::now();
+      let rustc = real_rustc(std::env::var("VATLAS_REAL_RUSTC").ok());
+      let ran = std::process::Command::new(&rustc).args(&args).status();
+      if ours {
+          // Where a patch's time goes: target/hmr-rustc/times.
+          if let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR") {
+              use std::io::Write;
+              let line = format!("voltaic {:?} rustc {:?}\n", t1 - t0, t1.elapsed());
+              let path = Path::new(&manifest).join("target/hmr-rustc/times");
+              if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                  let _ = f.write_all(line.as_bytes());
+              }
+          }
+      }
+      match ran {
+          Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
+          Err(e) => {
+              eprintln!("vatlas hmr: cannot run {rustc}: {e}");
+              ExitCode::FAILURE
+          }
+      }
+  }
