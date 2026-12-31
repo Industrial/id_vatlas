@@ -81,7 +81,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -230,7 +229,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "x11rb",
 ]
 
@@ -2089,7 +2088,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3442,8 +3441,8 @@ dependencies = [
 
 [[package]]
 name = "id_vbdd"
-version = "0.4.1"
-source = "git+https://github.com/Industrial/id_vbdd?tag=v0.4.1#a9227dfd31f9050037b867e7b381cbffa4f64b53"
+version = "0.4.2"
+source = "git+https://github.com/Industrial/id_vbdd?tag=v0.4.2#fce43aa855a2db073931188d1481e9e10667f957"
 dependencies = [
  "id_effect",
  "id_effect_cli",
@@ -3454,8 +3453,8 @@ dependencies = [
 
 [[package]]
 name = "id_vpilot"
-version = "0.11.0"
-source = "git+https://github.com/Industrial/id_vpilot?tag=v0.11.0#e46c720987f4d43857c4deb33400f5780122ee6b"
+version = "0.11.1"
+source = "git+https://github.com/Industrial/id_vpilot?tag=v0.11.1#3c636bea31f9f6383358ebbad0c8b4dfff7d13f4"
 dependencies = [
  "axum",
  "id_effect",
@@ -5341,7 +5340,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5728,7 +5727,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -5786,7 +5785,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6741,10 +6740,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.7",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8222,7 +8221,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
