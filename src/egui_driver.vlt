@@ -1,6 +1,304 @@
--- (to come)
+-- The test driver over the egui shell (`--test-driver --shell egui`): the
+-- same JSON lines as the Dioxus driver's (src/probe.vlt, spec/ids.md), and
+-- the same ids. The shell runs in an egui_kittest harness: no window, no
+-- display; every command is real input (a pointer, a key, a wheel) and one
+-- or more frames.
+--
+-- What a dump lists is read from egui's AccessKit tree, where
+-- `egui_ids::named` wrote every element (its id as the author id), then
+-- what the canvas draws (`canvas_probes`), as the Dioxus driver does. A
+-- snapshot is the last frame's shapes filled on the CPU
+-- (src/egui_raster.vlt).
 
-pub run_headless : crate::probe::Ctx -> u32 -> u32 -> std::process::ExitCode
-run_headless ctx width height =
-  _ = (ctx, width, height)
-  std::process::ExitCode::from 2
+import std::io::{BufRead, Write}
+import std::sync::{Arc, Mutex}
+
+import id_effect::{Effect, HNil, Never}
+
+import crate::egui_ids::{El, read_back}
+import crate::egui_raster::{Textures, pictured, with_delta}
+import crate::egui_shell::Shell
+import crate::probe::{Answers, Cmd, Ctx, Cutting, Lines, Probe, aim, camera_line, canvas_probes, command_of, drag_path, dump_json, error_json, frame_steps, notice_probes, ok_json, picked, stdin_lines}
+import crate::wiring::{canvas_left, canvas_top}
+
+-- The harness's renderer: it keeps the textures egui makes (the font
+-- atlas), which a snapshot samples.
+pub data Kept
+  pub tex (Arc (Mutex Textures))
+
+instance egui_kittest::TestRenderer Kept
+  handle_delta : &mut Self -> &mut egui::TexturesDelta -> ()
+  handle_delta it delta =
+    | it.tex.lock () is Ok held =
+      mut t = held
+      *t := with_delta (std::mem::take (&mut *t)) delta
+    -- A delta nobody took is an error to egui when it is dropped.
+    delta.clear ()
+    ()
+
+-- The shell driven: its harness, its textures, its window's size.
+pub data Rig
+  pub harness (egui_kittest::Harness 'static Shell)
+  pub tex     (Arc (Mutex Textures))
+  pub width   u32
+  pub height  u32
+
+-- The shell on the driver's wiring, in a harness of width × height.
+pub rig_of : &Ctx -> u32 -> u32 -> Rig
+rig_of ctx width height =
+  tex = Arc::new $ Mutex::new $ Textures::default ()
+  wiring = ctx.wiring.clone ()
+  harness = (((egui_kittest::Harness::builder ()).with_size (egui::vec2 (width as f32) (height as f32))).renderer Kept {
+    tex = tex.clone (),
+  }).build_eframe (move \cc -> crate::egui_app::shell_in (&cc.egui_ctx) (wiring.clone ()))
+  Rig {
+    harness,
+    tex,
+    width,
+    height,
+  }
+
+-- Every named element under a node of AccessKit's tree, itself first.
+under : egui_kittest::kittest::AccessKitNode -> Vec (El, (f64, f64, f64, f64))
+under node =
+  mut out = ((read_back (node.data ())).into_iter ()).collect () : Vec (El, (f64, f64, f64, f64))
+  node.children ().for_each (\c -> out.extend (under c))
+  out
+
+-- An element as the dump says it. The root and the canvas say what is in
+-- motion (`data-anim`); the canvas says its camera.
+probe_from : &(El, (f64, f64, f64, f64)) -> &crate::state::Atlas -> Probe
+probe_from found a =
+  e = &found.0
+  moving = crate::motion::anims (&a.motion)
+  of_canvas = ((moving.iter ().filter (\m -> !m.0.starts_with "drawer")).cloned ()).collect () : Vec (String, f64)
+  anim =
+    | e.id == "app"    = Some (crate::motion::anim_attr (&moving))
+    | e.id == "canvas" = Some (crate::motion::anim_attr (&of_canvas))
+    | _                = None
+  mut attrs = ((anim.iter ()).map (\s -> ("data-anim".to_string (), s.clone ()))).collect () : Vec (String, String)
+  | e.id == "canvas" =
+    attrs.push (("camera".to_string (), camera_line (&crate::state::camera_now a)))
+  Probe {
+    id = e.id.clone (),
+    tag = e.tag.clone (),
+    classes = ((e.classes.split_whitespace ()).map (\c -> c.to_string ())).collect (),
+    text = e.text.clone (),
+    area = found.1,
+    visible = found.1.2 > 0.0 && found.1.3 > 0.0,
+    anim = anim.unwrap_or_default (),
+    attrs,
+  }
+
+-- Every node of the dump: the shell's elements, then the canvas's, then
+-- the notices kept.
+pub probes : &Rig -> &Ctx -> Vec Probe
+probes rig ctx =
+  a = crate::egui_edge::read (&rig.harness.state ().hub)
+  mut out = (((under (rig.harness.kittest_state ().root ())).iter ()).map (\f -> probe_from f (&a))).collect () : Vec Probe
+  | a.mode == crate::state::ViewMode::Graph =
+    out.extend (canvas_probes (&a) (canvas_left ()) (canvas_top ()))
+  kept = (ctx.wiring.shared.lock ().map (\s -> s.notices.clone ())).unwrap_or_default ()
+  out.extend (notice_probes (&kept) (f64::from rig.width))
+  out
+
+found : &Rig -> &Ctx -> &str -> Result Probe String
+found rig ctx sel = (picked (&probes rig ctx) sel).ok_or_else (\-> "nothing matches {sel}")
+
+-- Where to point at a node: inside the canvas for what the canvas draws,
+-- inside the window for the rest.
+aimed : &Rig -> &Probe -> (f64, f64)
+aimed rig p =
+  | p.tag == "node" || p.tag == "hot" = aim p (canvas_left (), canvas_top (), f64::from rig.width - canvas_left (), f64::from rig.height - canvas_top () - crate::theme::status_h ())
+  | _ = aim p (0.0, 0.0, f64::from rig.width, f64::from rig.height)
+
+at : (f64, f64) -> egui::Pos2
+at p = egui::pos2 (p.0 as f32) (p.1 as f32)
+
+-- The modifiers a command names.
+pub modifiers : &[String] -> egui::Modifiers
+modifiers mods = mods.iter ().fold egui::Modifiers::NONE (\m k -> m | modifier (k.as_str ()))
+
+modifier : &str -> egui::Modifiers
+modifier k =
+  | k == "ctrl" || k == "control"             = egui::Modifiers::CTRL
+  | k == "alt"                                = egui::Modifiers::ALT
+  | k == "shift"                              = egui::Modifiers::SHIFT
+  | k == "meta" || k == "cmd" || k == "super" = egui::Modifiers::COMMAND | egui::Modifiers::MAC_CMD
+  | _                                         = egui::Modifiers::NONE
+
+-- The pointer's button, down or up, at a point.
+button : (f64, f64) -> bool -> egui::Modifiers -> egui::Event
+button p pressed mods = egui::Event::PointerButton {
+  pos = at p,
+  button = egui::PointerButton::Primary,
+  pressed,
+  modifiers = mods,
+}
+
+-- Events into the shell, a frame for each, and one more: what they changed
+-- is on screen.
+sent : &mut Rig -> Vec egui::Event -> ()
+sent rig events =
+  events.into_iter ().for_each (\e -> rig.harness.event e)
+  rig.harness.step ()
+  rig.harness.step ()
+  ()
+
+-- A named key of the keyboard.
+named_key : &str -> Option egui::Key
+named_key name =
+  | name == "Esc"    = Some egui::Key::Escape
+  | name == "Return" = Some egui::Key::Enter
+  | name == " "      = Some egui::Key::Space
+  | _                = egui::Key::from_name name
+
+-- What a key is to egui: its press and its release, and between them the
+-- text it types (one character, unless Ctrl, Alt or ⌘ is held).
+pub key_events : &str -> egui::Modifiers -> Result (Vec egui::Event) String
+key_events name mods =
+  known = named_key name
+  typed = name.chars ().count () == 1 && !mods.ctrl && !mods.alt && !mods.command
+  stroke = \k pressed -> egui::Event::Key {
+    key = k,
+    physical_key = None,
+    pressed,
+    repeat = false,
+    modifiers = mods,
+  }
+  mut out = ((known.iter ()).map (\k -> stroke (*k) true)).collect () : Vec egui::Event
+  | typed =
+    out.push (egui::Event::Text (name.to_string ()))
+  out.extend ((known.iter ()).map (\k -> stroke (*k) false))
+  | out.is_empty () = Err "{name}: not a key this driver knows"
+  | _               = Ok out
+
+-- A wheel, a touchpad's scroll or a pinch over the node `sel` names.
+turned : &mut Rig -> &Ctx -> &str -> egui::Event -> Result String String
+turned rig ctx sel e =
+  p = (found rig ctx sel)?
+  sent rig ([egui::Event::PointerMoved (at (aimed rig (&p))), e].to_vec ())
+  Ok (ok_json (obj ([("id", serde_json::Value::from (p.id.clone ()))].to_vec ())))
+
+wheel : egui::MouseWheelUnit -> f64 -> bool -> egui::Event
+wheel unit by ctrl = egui::Event::MouseWheel {
+  unit,
+  delta = egui::vec2 0.0 (by as f32),
+  phase = egui::TouchPhase::Move,
+  modifiers = egui::Modifiers {
+    ctrl,
+    ...egui::Modifiers::NONE
+  },
+}
+
+-- A JSON object of its pairs.
+obj : Vec (&str, serde_json::Value) -> serde_json::Value
+obj pairs = serde_json::Value::Object ((pairs.into_iter ().map (\p -> (p.0.to_string (), p.1))).collect ())
+
+point : (f64, f64) -> serde_json::Value
+point p = serde_json::Value::from ([p.0, p.1].to_vec ())
+
+-- The answer to one line, the shell driven as it says.
+pub step : &mut Rig -> &Ctx -> &str -> String
+step rig ctx line =
+  -- A frame first: what arrived since the last line is in.
+  rig.harness.step ()
+  ((command_of line).and_then (\cmd -> stepped rig ctx cmd)).unwrap_or_else (\why -> error_json (&why))
+
+stepped : &mut Rig -> &Ctx -> Cmd -> Result String String
+stepped rig ctx cmd =
+  | cmd is Cmd::Dump = Ok (dump_json (&probes rig ctx) (crate::clock::AtlasClock::now_ms (&ctx.clock)))
+  | cmd is Cmd::Click sel mods =
+    p = (found rig ctx (&sel))?
+    xy = aimed rig (&p)
+    | p.tag == "notice" = shown_notice rig ctx (&p) xy
+    | _ =
+      m = modifiers (&mods)
+      sent rig ([egui::Event::PointerMoved (at xy), button xy true m, button xy false m].to_vec ())
+      Ok (ok_json (obj ([("id", serde_json::Value::from (p.id.clone ())), ("at", point xy)].to_vec ())))
+  | cmd is Cmd::Key name mods =
+    sent rig ((key_events (&name) (modifiers (&mods)))?)
+    Ok (ok_json (obj (Vec::new ())))
+  | cmd is Cmd::Type text =
+    sent rig ((text.chars ().map (\c -> egui::Event::Text (c.to_string ()))).collect ())
+    Ok (ok_json (obj (Vec::new ())))
+  | cmd is Cmd::Wheel sel dy ctrl    = turned rig ctx (&sel) (wheel egui::MouseWheelUnit::Line (-dy) ctrl)
+  | cmd is Cmd::Touchpad sel dy ctrl = turned rig ctx (&sel) (wheel egui::MouseWheelUnit::Point (-dy) ctrl)
+  | cmd is Cmd::Pinch sel delta      = turned rig ctx (&sel) (egui::Event::Zoom ((1.0 + delta) as f32))
+  | cmd is Cmd::Move sel =
+    p = (found rig ctx (&sel))?
+    xy = aimed rig (&p)
+    sent rig ([egui::Event::PointerMoved (at xy)].to_vec ())
+    Ok (ok_json (obj ([("id", serde_json::Value::from (p.id.clone ())), ("at", point xy)].to_vec ())))
+  | cmd is Cmd::Drag from to up =
+    a = aimed rig (&(found rig ctx (&from))?)
+    b = aimed rig (&(found rig ctx (&to))?)
+    mut events = [egui::Event::PointerMoved (at a), button a true egui::Modifiers::NONE].to_vec ()
+    events.extend ((drag_path a b 8).into_iter ().map (\p -> egui::Event::PointerMoved (at p)))
+    -- Let go outside the window, the shell never hears of it.
+    events.extend ((Some (button b false egui::Modifiers::NONE)).filter (\_e -> up))
+    sent rig events
+    Ok (ok_json (obj ([("from", point a), ("to", point b)].to_vec ())))
+  | cmd is Cmd::Advance ms =
+    (frame_steps ms).into_iter ().for_each (\f -> ticked rig ctx f)
+    Ok (ok_json (obj ([("now", serde_json::Value::from (crate::clock::AtlasClock::now_ms (&ctx.clock)))].to_vec ())))
+  | cmd is Cmd::Snapshot path =
+    pixels = snapshot rig
+    (crate::picture::png_to (&pixels) rig.width rig.height (&path))?
+    Ok (ok_json (obj ([("path", serde_json::Value::from path), ("size", serde_json::Value::from ([rig.width, rig.height].to_vec ()))].to_vec ())))
+  | cmd is Cmd::Cut why =
+    q = (((ctx.wiring.shared.lock ().ok ()).and_then (\s -> s.cuts.clone ())).ok_or_else (\-> "cut: this source is not held by the driver".to_string ()))?
+    offer = q.try_offer ((why.map Cutting::Failed).unwrap_or Cutting::Ended) : Effect bool Never HNil
+    _ = offer.try_block_on ()
+    rig.harness.step ()
+    Ok (ok_json (obj (Vec::new ())))
+  | cmd is Cmd::Rewinding r =
+    held = (((ctx.wiring.shared.lock ().ok ()).and_then (\s -> s.rewinds.clone ())).ok_or_else (\-> "rewinds: this source is not held by the driver".to_string ()))?
+    | held.lock () is Ok kept =
+      mut m = kept
+      *m := r
+    Ok (ok_json (obj (Vec::new ())))
+
+-- One step of the test clock, and its frame.
+ticked : &mut Rig -> &Ctx -> u64 -> ()
+ticked rig ctx ms =
+  crate::clock::advanced (&ctx.clock) ms
+  rig.harness.step ()
+  ()
+
+-- A kept notice is no element: its click is the notification's Show.
+shown_notice : &mut Rig -> &Ctx -> &Probe -> (f64, f64) -> Result String String
+shown_notice rig ctx p xy =
+  q = (((ctx.wiring.shared.lock ().ok ()).and_then (\s -> s.shows.clone ())).ok_or_else (\-> "click: this app keeps no notices".to_string ()))?
+  offer = q.try_offer ((p.id.trim_start_matches "notice:").to_string ()) : Effect bool Never HNil
+  _ = offer.try_block_on ()
+  rig.harness.step ()
+  Ok (ok_json (obj ([("id", serde_json::Value::from (p.id.clone ())), ("at", point xy)].to_vec ())))
+
+-- The last frame as pixels.
+pub snapshot : &Rig -> Vec u8
+snapshot rig =
+  tex = (rig.tex.lock ().map (\t -> t.clone ())).unwrap_or_default ()
+  pictured (&rig.harness.ctx) (&tex) (rig.harness.output ().shapes.clone ()) rig.width rig.height 1.0
+
+-- Headless: answer each line of stdin on stdout until stdin ends.
+pub run_headless : Ctx -> u32 -> u32 -> std::process::ExitCode
+run_headless ctx width height = answered ctx width height (stdin_lines ()) (Box::new (std::io::stdout ()))
+
+-- Answer each line of `from` on `to` until the lines end. What the effects
+-- changed between two lines (a batch from the source, a command's answer)
+-- is in the state already: the line's first frame shows it.
+pub answered : Ctx -> u32 -> u32 -> Lines -> Answers -> std::process::ExitCode
+answered ctx width height from to =
+  mut out = to
+  mut rig = rig_of (&ctx) width height
+  | from.lock () is Ok held =
+    mut reader = held
+    ((((&mut *reader).lines ()).map_while (\l -> l.ok ())).filter (\l -> !l.trim ().is_empty ())).for_each (\line -> said (&mut out) (&step (&mut rig) (&ctx) (line.as_str ())))
+  std::process::ExitCode::SUCCESS
+
+said : &mut Answers -> &str -> ()
+said out answer =
+  _ = out.write_all ("{answer}\n".as_bytes ())
+  _ = out.flush ()
+  ()
