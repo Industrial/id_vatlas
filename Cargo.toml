@@ -71,7 +71,7 @@ parley = { optional = true, version = "=0.6.0", default-features = false, featur
   "std",
   "system",
 ] }
-kurbo = { version = "0.12", optional = true }
+kurbo = "0.12"
 peniko = { version = "0.5", optional = true }
 png = "0.17"
 serde_json = "1"
@@ -194,7 +194,6 @@ dioxus = [
   "dep:blitz-paint",
   "dep:blitz-traits",
   "dep:parley",
-  "dep:kurbo",
   "dep:peniko",
   "dep:subsecond",
   "dep:dioxus-devtools",

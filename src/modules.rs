@@ -34,6 +34,7 @@ voltaic!(fleet);
 voltaic!(query);
 voltaic!(chat);
 voltaic!(scene);
+voltaic!(ink);
 #[cfg(feature = "dioxus")]
 voltaic!(paint);
 voltaic!(clock);

@@ -1,1 +1,129 @@
--- (to come)
+-- The egui shell's look: vatlas's colour tokens (src/theme.vlt, the numbers
+-- the Dioxus shell's CSS gets) as egui's visuals, and its two fonts (Inter
+-- and JetBrains Mono, the bytes every shell embeds) as egui's families, one
+-- per weight the marks and the bars ask for.
+
+import std::sync::Arc
+
+import crate::theme::Rgba
+
+-- A token's four bytes: red, green, blue, alpha.
+pub parts : Rgba -> (u8, u8, u8, u8)
+parts c =
+  b = c.to_be_bytes ()
+  (b[0], b[1], b[2], b[3])
+
+pub colour : Rgba -> egui::Color32
+colour c =
+  p = parts c
+  egui::Color32::from_rgba_unmultiplied p.0 p.1 p.2 p.3
+
+-- The name of Inter's family at a weight: 400 is egui's own proportional
+-- family, the others are instances of the variable font.
+pub weight_name : u16 -> &'static str
+weight_name weight =
+  | weight >= 650 = "atlas-700"
+  | weight >= 550 = "atlas-600"
+  | weight >= 450 = "atlas-500"
+  | _             = "atlas-400"
+
+-- The family a weight asks for; `crate::scene::mono` (1) is the mono face.
+pub face : u16 -> egui::FontFamily
+face weight =
+  | weight == crate::scene::mono () = egui::FontFamily::Monospace
+  | weight < 450                    = egui::FontFamily::Proportional
+  | _                               = egui::FontFamily::Name ((weight_name weight).into ())
+
+pub font : f64 -> u16 -> egui::FontId
+font size weight = egui::FontId::new (size as f32) (face weight)
+
+-- Inter at a weight, as font data.
+inter_at : f32 -> egui::FontData
+inter_at weight =
+  mut d = egui::FontData::from_static (crate::theme::font_bytes ())
+  d.tweak.coords := egui::epaint::text::VariationCoords::new ([(b"wght", weight)])
+  d
+
+pub font_definitions : egui::FontDefinitions
+font_definitions =
+  mut fonts = egui::FontDefinitions::empty ()
+  _ = fonts.font_data.insert ("inter".to_owned ()) (Arc::new (egui::FontData::from_static (crate::theme::font_bytes ())))
+  _ = fonts.font_data.insert ("inter-500".to_owned ()) (Arc::new (inter_at 500.0))
+  _ = fonts.font_data.insert ("inter-600".to_owned ()) (Arc::new (inter_at 600.0))
+  _ = fonts.font_data.insert ("inter-700".to_owned ()) (Arc::new (inter_at 700.0))
+  _ = fonts.font_data.insert ("mono".to_owned ()) (Arc::new (egui::FontData::from_static (crate::theme::mono_bytes ())))
+  _ = fonts.families.insert egui::FontFamily::Proportional (["inter".to_owned (), "mono".to_owned ()].to_vec ())
+  _ = fonts.families.insert egui::FontFamily::Monospace (["mono".to_owned (), "inter".to_owned ()].to_vec ())
+  _ = fonts.families.insert (face 500) (["inter-500".to_owned (), "mono".to_owned ()].to_vec ())
+  _ = fonts.families.insert (face 600) (["inter-600".to_owned (), "mono".to_owned ()].to_vec ())
+  _ = fonts.families.insert (face 700) (["inter-700".to_owned (), "mono".to_owned ()].to_vec ())
+  fonts
+
+-- A widget state's colours: its fill, its outline, its text.
+widget : &mut egui::style::WidgetVisuals -> Rgba -> Rgba -> Rgba -> ()
+widget w fill line text =
+  w.bg_fill := colour fill
+  w.weak_bg_fill := colour fill
+  w.bg_stroke := egui::Stroke::new 1.0 (colour line)
+  w.fg_stroke := egui::Stroke::new 1.0 (colour text)
+  w.corner_radius := egui::CornerRadius::same 7
+  w.expansion := 0.0
+  ()
+
+-- The tokens into a style.
+pub styled : &mut egui::Style -> ()
+styled style =
+  style.spacing.item_spacing := egui::vec2 0.0 0.0
+  style.spacing.scroll.bar_width := 8.0
+  style.spacing.scroll.floating := true
+  style.visuals.dark_mode := true
+  style.visuals.panel_fill := colour (crate::theme::bg ())
+  style.visuals.window_fill := colour (crate::theme::panel ())
+  style.visuals.window_stroke := egui::Stroke::new 1.0 (colour (crate::theme::line ()))
+  style.visuals.extreme_bg_color := colour (crate::theme::bg ())
+  style.visuals.text_edit_bg_color := Some (colour (crate::theme::bg ()))
+  style.visuals.faint_bg_color := colour (crate::theme::panel ())
+  style.visuals.code_bg_color := colour (crate::theme::raised ())
+  style.visuals.hyperlink_color := colour (crate::theme::accent ())
+  style.visuals.warn_fg_color := colour (crate::theme::amber ())
+  style.visuals.error_fg_color := colour (crate::theme::red ())
+  style.visuals.selection.bg_fill := colour (crate::theme::accentline ())
+  style.visuals.selection.stroke := egui::Stroke::new 1.0 (colour (crate::theme::accent ()))
+  style.visuals.text_cursor.stroke := egui::Stroke::new 2.0 (colour (crate::theme::accent ()))
+  style.visuals.window_corner_radius := egui::CornerRadius::same 10
+  style.visuals.menu_corner_radius := egui::CornerRadius::same 8
+  widget (&mut style.visuals.widgets.noninteractive) (crate::theme::panel ()) (crate::theme::line ()) (crate::theme::fg ())
+  widget (&mut style.visuals.widgets.inactive) (crate::theme::raised ()) (crate::theme::line ()) (crate::theme::fg ())
+  widget (&mut style.visuals.widgets.hovered) (crate::theme::line ()) (crate::theme::line2 ()) (crate::theme::fg ())
+  widget (&mut style.visuals.widgets.active) (crate::theme::line2 ()) (crate::theme::accent ()) (crate::theme::fg ())
+  widget (&mut style.visuals.widgets.open) (crate::theme::raised ()) (crate::theme::line2 ()) (crate::theme::fg ())
+  ()
+
+-- vatlas's fonts and tokens, into an egui context: before its first frame
+-- (fonts set during a frame are there from the next one on).
+pub install : &egui::Context -> ()
+install ctx =
+  ctx.set_fonts (font_definitions ())
+  ctx.set_theme egui::Theme::Dark
+  ctx.all_styles_mut styled
+  ()
+
+test "a token's bytes: 0xRRGGBBAA"
+  assert_eq! \-> parts 0x0e0f12ff \-> (0x0e, 0x0f, 0x12, 0xff)
+  assert_eq! \-> parts (crate::theme::accent ()) \-> (0x86, 0xae, 0xff, 0xff)
+  assert_eq! \-> colour (crate::theme::fg ()) \-> egui::Color32::from_rgb 0xed 0xee 0xf0
+
+test "a weight's family: regular is egui's own, code is the mono face, the rest are Inter's instances"
+  assert_eq! \-> face 400 \-> egui::FontFamily::Proportional
+  assert_eq! \-> face (crate::scene::mono ()) \-> egui::FontFamily::Monospace
+  assert_eq! \-> (weight_name 500, weight_name 600, weight_name 700, weight_name 800) \-> ("atlas-500", "atlas-600", "atlas-700", "atlas-700")
+  assert_eq! \-> face 600 \-> egui::FontFamily::Name ("atlas-600".into ())
+  assert_eq! \-> (font 12.5 600).size \-> 12.5
+
+test "installed, the context has every family and the tokens as its visuals"
+  ctx = egui::Context::default ()
+  install (&ctx)
+  defs = font_definitions ()
+  assert! \-> [face 400, face 500, face 600, face 700, face (crate::scene::mono ())].iter ().all (\f -> defs.families.contains_key f)
+  assert_eq! \-> (ctx.style_of egui::Theme::Dark).visuals.panel_fill \-> colour (crate::theme::bg ())
+  assert_eq! \-> (ctx.style_of egui::Theme::Dark).visuals.widgets.inactive.bg_fill \-> colour (crate::theme::raised ())
