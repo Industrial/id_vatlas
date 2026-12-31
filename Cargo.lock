@@ -3136,8 +3136,8 @@ checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
 
 [[package]]
 name = "id_effect"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "flume 0.12.0",
  "futures",
@@ -3152,8 +3152,8 @@ dependencies = [
 
 [[package]]
 name = "id_effect_authz"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "axum",
  "id_effect",
@@ -3166,8 +3166,8 @@ dependencies = [
 
 [[package]]
 name = "id_effect_axum"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3199,8 +3199,8 @@ dependencies = [
 
 [[package]]
 name = "id_effect_cli"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "clap",
  "id_effect",
@@ -3209,8 +3209,8 @@ dependencies = [
 
 [[package]]
 name = "id_effect_config"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "figment",
  "id_effect",
@@ -3223,8 +3223,8 @@ dependencies = [
 
 [[package]]
 name = "id_effect_events"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "id_effect",
  "id_effect_sql",
@@ -3236,8 +3236,8 @@ dependencies = [
 
 [[package]]
 name = "id_effect_graph"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "id_effect",
  "id_effect_authz",
@@ -3251,13 +3251,13 @@ dependencies = [
 
 [[package]]
 name = "id_effect_macro"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 
 [[package]]
 name = "id_effect_node"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3280,8 +3280,8 @@ dependencies = [
 
 [[package]]
 name = "id_effect_platform"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "bytes",
  "http",
@@ -3304,8 +3304,8 @@ dependencies = [
 
 [[package]]
 name = "id_effect_proc_macro"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3314,24 +3314,24 @@ dependencies = [
 
 [[package]]
 name = "id_effect_process"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "id_effect",
 ]
 
 [[package]]
 name = "id_effect_resilience"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "id_effect",
 ]
 
 [[package]]
 name = "id_effect_rpc"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3363,8 +3363,8 @@ dependencies = [
 
 [[package]]
 name = "id_effect_rpc_macros"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3373,8 +3373,8 @@ dependencies = [
 
 [[package]]
 name = "id_effect_sql"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "id_effect",
  "id_effect_proc_macro",
@@ -3387,8 +3387,8 @@ dependencies = [
 
 [[package]]
 name = "id_effect_tokio"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_effect?rev=5b883f71e2eb7acc7f61222bb306c1541d20489e#5b883f71e2eb7acc7f61222bb306c1541d20489e"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "id_effect",
  "tokio",
@@ -3439,8 +3439,8 @@ dependencies = [
 
 [[package]]
 name = "id_vbdd"
-version = "0.4.0"
-source = "git+https://github.com/Industrial/id_vbdd?tag=v0.4.0#37b78f573c7d9f01cb1dd35109ae2845908a5311"
+version = "0.4.1"
+source = "git+https://github.com/Industrial/id_vbdd?tag=v0.4.1#a9227dfd31f9050037b867e7b381cbffa4f64b53"
 dependencies = [
  "id_effect",
  "id_effect_cli",
@@ -3451,8 +3451,8 @@ dependencies = [
 
 [[package]]
 name = "id_vpilot"
-version = "0.10.2"
-source = "git+https://github.com/Industrial/id_vpilot?tag=v0.10.2#369756fb9cc73a94a8865cf95d9ad6e556fb24c2"
+version = "0.10.3"
+source = "git+https://github.com/Industrial/id_vpilot?tag=v0.10.3#939895c8544eb17985170734aaca3e75c63701a6"
 dependencies = [
  "axum",
  "id_effect",
