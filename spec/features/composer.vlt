@@ -281,10 +281,14 @@ unhover =
   ].to_vec ()
   scenario "unhover" "the pointer moved onto the composer hides the prompt rows' actions" steps
 
--- The directory (changes/0705-chat-and-dir). Claude Code keeps the directory
--- it started in, so a running session is given more: `/add-dir PATH`, typed
--- into it as any prompt. The evening's s1 says no directory: its chip reads
--- "directory", its field opens empty.
+-- The directory (changes/0705-chat-and-dir, changes/0706-dir-host-paths).
+-- Claude Code keeps the directory it started in, so a running session is
+-- given more: vpilot is asked to add a directory of this machine. The
+-- evening's s1 says no directory: its chip reads "directory", its field
+-- opens empty. It runs in a VM slot, where the scripted vpilot adds only a
+-- repository the guest can clone (src/commands.vlt, `scripted_repos`), as
+-- /work/dirs/NAME; the .dotfiles session is on the host and takes any path;
+-- and the scripted Claude Code finds no directory named `missing`.
 
 dir_chip : Scenario
 dir_chip =
@@ -294,7 +298,11 @@ dir_chip =
     clicks (&["chat.dir@=closed"]) "#hot:cwd:agent:s1",
     settle 50,
     sees "#cwd-agent:s1",
-    shows (contains "Enter sends it /add-dir PATH"),
+    shows (contains "Enter asks vpilot to add"),
+    shows (lacks "/add-dir"),
+    -- It runs in a VM: the path to type is this machine's.
+    shows (contains "type this machine's path"),
+    shows (contains "/work/dirs/NAME"),
     sees "#hot:newhere:agent:s1",
     -- The chip again closes it.
     clicks (&["chat.dir@=open"]) "#hot:cwd:agent:s1",
@@ -315,24 +323,99 @@ dir_chip =
 dir_add : Scenario
 dir_add =
   steps = on_s1 ([
-    types (&["composer.type@open"]) "/cd /work/docs",
+    types (&["composer.type@open"]) "/cd /data/Code/rust/voltai",
     presses (&["composer.send@=cd"]) "Enter",
     settle 50,
     sees "#cwd-agent:s1",
-    shows (contains "/work/docs"),
+    shows (contains "/data/Code/rust/voltai"),
     draft_is "",
     given_act (click "#cwd-agent:s1"),
-    types (&["cwd.type"]) "2",
-    shows (text "#cwd-agent:s1" "2"),
+    types (&["cwd.type"]) "c",
+    shows (text "#cwd-agent:s1" "c"),
     presses (&["cwd.enter@=typed"]) "Enter",
+    settle 50,
+    -- Claude Code has it (the graph says so): the field closes, and the chip says this machine's path.
     lacks_node "#cwd-agent:s1",
-    shows (contains "directory +1"),
-    -- The field lists what was added.
+    shows (contains "/data/Code/rust/voltaic"),
+    shows (lacks " +1"),
+    shows (lacks "/work/dirs/voltaic"),
+    -- The field lists what was added, and only there where it is in the VM.
     given_act (click "#hot:cwd:agent:s1"),
     settle 50,
-    shows (contains "added  /work/docs2"),
+    shows (contains "added  /data/Code/rust/voltaic"),
+    shows (contains "in the VM: /work/dirs/voltaic"),
   ].to_vec ())
-  scenario "add" "/cd PATH in the composer opens the field with the path; Enter sends the session /add-dir PATH, and its chip counts it" steps
+  scenario "add" "/cd PATH in the composer opens the field with the path, this machine's; Enter asks vpilot to add it to the session in the VM, and once Claude Code has it its chip says the host's path" steps
+
+-- The path in s1's directory field, entered: `/cd PATH` from its composer,
+-- then Enter in the field (exercising `enter`).
+entered : &str -> &str -> Vec Step
+entered path enter = [
+  types (&["composer.type@open"]) (&"/cd {path}"),
+  presses (&["composer.send@=cd"]) "Enter",
+  settle 50,
+  sees "#cwd-agent:s1",
+  given_act (click "#cwd-agent:s1"),
+  presses (&[enter]) "Enter",
+  settle 50,
+].to_vec ()
+
+dir_norepo : Scenario
+dir_norepo =
+  steps = on_s1 ([entered "/tmp/scratch" "cwd.enter@=refused", [
+    -- vpilot refused: nothing was sent. The field stays, says why, and offers a new session there.
+    sees "#cwd-agent:s1",
+    shows (contains "not added: /tmp/scratch is not a git repository with a remote the guest can clone"),
+    sees "#hot:newhere:agent:s1",
+    shows (lacks "added  /tmp/scratch"),
+    shows (lacks "· /tmp/scratch"),
+    shows (lacks " +1"),
+    shows (contains "running · turn 6"),
+  ].to_vec ()].concat ())
+  scenario "norepo" "a VM session and a directory that is no repository the guest can clone: nothing is sent, the field says why and still offers Start a new session here, and no chip is added" steps
+
+dir_notfound : Scenario
+dir_notfound =
+  steps = on_s1 ([entered "/data/Code/rust/missing" "cwd.enter@=not-found", [
+    -- Claude Code did not find it: the field stays and says so in its words; no chip.
+    sees "#cwd-agent:s1",
+    shows (contains "not added: Path /work/dirs/missing was not found."),
+    sees "#hot:newhere:agent:s1",
+    shows (lacks "added  /data/Code/rust/missing"),
+    shows (lacks "· /data/Code/rust/missing"),
+    shows (lacks " +1"),
+  ].to_vec ()].concat ())
+  scenario "notfound" "Claude Code refuses the directory (it does not find it): the field says not added and why, and no chip is added" steps
+
+-- The evening's session on the host itself (.dotfiles): no VM, so a path is
+-- added as it is. Its card is off the graph's first screen, so it is opened
+-- in the Columns view's pane (the same chat; its header's chip is its icon,
+-- so what was added is read in the field).
+dir_host : Scenario
+dir_host =
+  steps = [
+    given_fixture "evening",
+    settle 300,
+    given_act (click "#view-columns"),
+    given_act (click "#cols-agent:dotfiles"),
+    sees "#cols-chat",
+    clicks (&["cols.pane.click@=dir"]) "#hot:cwd:agent:dotfiles",
+    settle 50,
+    sees "#cwd-agent:dotfiles",
+    shows (lacks "It runs in a VM"),
+    given_act (click "#cwd-agent:dotfiles"),
+    types (&["cwd.type"]) "/srv/notes",
+    presses (&["cwd.enter@=typed"]) "Enter",
+    settle 50,
+    lacks_node "#cwd-agent:dotfiles",
+    shows (lacks " +1"),
+    given_act (click "#hot:cwd:agent:dotfiles"),
+    settle 50,
+    shows (contains "added  /srv/notes"),
+    shows (lacks "in the VM"),
+    shows (lacks "not added"),
+  ].to_vec ()
+  scenario "host" "a session on the host: the path is added as it is, and its field says so once Claude Code has it" steps
 
 dir_empty : Scenario
 dir_empty =
@@ -354,6 +437,6 @@ area =
     rule "send" "Enter and the Send button send the draft; a failed send keeps it" ([enter_running (), enter_waiting (), enter_failed (), button_running (), button_waiting (), graph_send ()].to_vec ()),
     rule "suggest" "/ suggests commands, @ the graph's files" ([slash (), mention (), demo_mention ()].to_vec ()),
     rule "mention" "A chip dropped on the composer is mentioned; the pointer there is off the thread" ([dropped (), unhover ()].to_vec ()),
-    rule "dir" "A session's directory is entered from its chat: its chip, or /cd, opens a field; Enter adds the directory to the session" ([dir_chip (), dir_add (), dir_empty ()].to_vec ()),
+    rule "dir" "A session's directory is entered from its chat: its chip, or /cd, opens a field for a path of this machine; Enter asks vpilot to add the directory to the session, and a chip says it once Claude Code has it" ([dir_chip (), dir_add (), dir_empty (), dir_norepo (), dir_notfound (), dir_host ()].to_vec ()),
   ].to_vec ()
   feature "composer" "An open card's composer: typing, sending, suggestions, mentions" rules

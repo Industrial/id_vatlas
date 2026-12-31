@@ -1,0 +1,45 @@
+-- A session's directory field takes a path of this machine, and a chip says
+-- a directory only once Claude Code has it.
+--
+-- What was wrong: the field (and `/cd PATH`) typed `/add-dir PATH` into the
+-- session as a prompt and counted the directory ("+1") as soon as the line
+-- had gone. For a session in a VM a path of this machine does not exist in
+-- the guest: Claude Code answered that the path was not found, and the
+-- chip counted it all the same. The scripted vpilot took any path, so no
+-- test saw it.
+--
+-- Now (src/chat.vlt, src/state.vlt, src/scene.vlt, src/ui.vlt):
+-- - The path typed is always this machine's. Enter asks vpilot to add the
+--   directory (`AtlasCommands::add_dir`, vpilot's `add-dir`, 0.12): vpilot
+--   makes it available to the session (in a VM: a clone of the repository
+--   at /work/dirs/NAME in the guest, on the session's branch; on the host:
+--   the path as it is), tells Claude Code, answers its dialog, and says the
+--   outcome as facts of the session (`added_dirs`, `dir_refused`).
+-- - vpilot refuses (no git repository with a remote the guest can clone, no
+--   such directory): nothing was sent. The field stays open, says "not
+--   added:" and vpilot's words, and still offers "Start a new session here".
+-- - Taken, the add is pending: the field stays open and says "adding PATH ·
+--   waiting for Claude Code". Only the graph settles it: once the session's
+--   `added_dirs` has the path the field closes and the chip says it; a new
+--   `dir_refused` of that path is "not added: WHY" in the field, no chip.
+-- - Chips say this machine's paths, from `~` under the person's home: the
+--   session's own directory, then each added one after " · ", each cut in
+--   its middle when they do not fit (the folder icon where there is no
+--   room at all). There is no "+N". Where a directory is in the VM is said
+--   in the open field alone ("in the VM: /work/dirs/NAME").
+-- - A session in a VM slot: the field says to type this machine's path, and
+--   that vpilot clones the repository into the VM on the session's branch.
+-- - `/cd PATH` in the New session form is unchanged: where the session
+--   starts, a path of the host.
+--
+-- The scripted vpilot (src/commands.vlt, `dir_added`) no longer takes any
+-- path: a session in a VM slot gets only a repository of its world
+-- (`scripted_repos`) as /work/dirs/NAME, any other directory is refused;
+-- a session on the host gets an absolute path as it is; and the scripted
+-- Claude Code finds no directory named `missing` (the add is taken, and
+-- comes back as `dir_refused`).
+
+import id_vbdd::change::{Change, adds, implemented, modifies}
+
+pub change : Change
+change = modifies (adds (implemented "0706-dir-host-paths" "A session's directory field takes this machine's path and asks vpilot to add it; a chip says a directory only once Claude Code has it, by its host path, with no +N" "A host path typed for a session in a VM was sent to it as /add-dir PATH: the path does not exist in the guest, Claude Code said it was not found, and the chip counted it anyway (+1), because a line that had gone was taken for a directory added. The scripted vpilot took any path, so nothing caught it.") (&["composer/dir/norepo", "composer/dir/notfound", "composer/dir/host", "columns/pane/add", "cards/holds/dirs"])) (&["composer/dir/chip", "composer/dir/add", "columns/pane/dir", "cards/holds/hard"])

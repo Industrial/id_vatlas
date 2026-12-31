@@ -486,6 +486,12 @@ test "an act to a remote without a mesh directory never reaches it"
   exit = (acted (a_remote ()) (crate::vpilot::stop_line "v1")).block_on ()
   assert! \-> (exit.into_result ()).is_err ()
 
+-- A directory added to another host's session is a request its daemon
+-- knows (vpilot 0.12's `add-dir`): an older parser refuses the line here.
+test "adding a directory is a request vpilot's mesh takes"
+  asked = id_vpilot::api::parse_request (&crate::vpilot::add_dir_line "v1" "~/src/x")
+  assert! \-> asked.is_ok ()
+
 -- A vpilot 0.8 daemon's mesh on loopback (its real `mesh::opened` and
 -- `served`, a file graph in a temp directory), as host `testb`, and Atlas's
 -- mesh source following it: the first read, then a session added after the

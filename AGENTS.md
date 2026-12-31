@@ -80,6 +80,7 @@ devenv shell -- cargo run -- --screenshot /tmp/vatlas.png   # look at it
 devenv shell -- cargo run -- --test-driver --demo evening  # drive it (spec/ids.md)
 devenv shell -- bdd         # the BDD scenarios (id_vbdd): report, coverage; fails on FAIL or XPASS
 devenv shell -- bdd run --filter permissions [--mode window]   # some of them; `bdd tree`, `bdd change new SLUG`
+devenv shell -- ci          # every job of .github/workflows/ci.yml, in order: run it before a push
 ```
 
 Line coverage is gated (`bin/coverage`, the CI job `coverage`): the gate is the

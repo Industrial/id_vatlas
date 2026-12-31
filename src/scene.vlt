@@ -1428,7 +1428,8 @@ asked_row m asked results =
   | bare && asked is Some (t, what) && *t == tool = crate::commands::with_prop (&m) "what" what
   | _ = m
 
--- Whether a session runs in a microVM (a slot): its paths are the guest's.
+-- Whether a session runs in a microVM (a slot): a directory of this machine
+-- is there as vpilot's clone of it, under another path.
 pub in_vm : &Graph -> &str -> bool
 in_vm g id = g.edges.values ().any (\e -> e.from == id && e.pred == "runs_in" && (g.nodes.get (e.to.as_str ())).is_some_and (\s -> s.kind == Kind::Slot))
 
@@ -1445,20 +1446,38 @@ dir_shown n chat =
 pub dir_text : &Node -> &Chat -> String
 dir_text n chat = crate::chat::tilde (((node_prop n "dir").unwrap_or_default ()).trim ()) (&chat.dirs.home)
 
--- The session's directory as a tag after the others, in mono, cut in its
--- middle to the room the header's row has left; "+N" for the directories
--- added since (`/add-dir`). A click opens the directory field (`cwd:ID`);
--- not in the past. With no room for it, it is left out.
+-- The paths a session's chip says: its directory, then each directory the
+-- graph says Claude Code was given since (`added_dirs`), this machine's
+-- paths, from `~`; "directory" when it has none at all.
+pub dir_paths : &Node -> &Chat -> Vec String
+dir_paths n chat =
+  own = dir_text n chat
+  added = ((crate::chat::added_of n).iter ().map (\d -> crate::chat::tilde (&d.0) (&chat.dirs.home))).collect () : Vec String
+  | own.is_empty () && added.is_empty () = ["directory".to_string ()].to_vec ()
+  | _ = ((([own].into_iter ()).filter (\p -> !p.is_empty ())).chain added).collect ()
+
+-- Those paths as one line, " · " between them; where the line is too long
+-- for `room` each path is cut in its middle to an equal share of it.
+pub dirs_fitted : &[String] -> f64 -> f64 -> String
+dirs_fitted paths room size =
+  sep = " · "
+  whole = paths.join sep
+  between = tw sep size mono * (((paths.len ().max 1) as f64) - 1.0)
+  share = (room - between) / ((paths.len ().max 1) as f64)
+  | tw (&whole) size mono <= room = whole
+  | _ = ((paths.iter ().map (\p -> middle_fitted p share size mono)).collect () : Vec String).join sep
+
+-- The session's directories as a tag after the others, in mono: its own,
+-- then each one added (`dir_paths`), cut to the room the header's row has
+-- left. There is no count: a directory is on the chip once the graph says
+-- the session has it, and not before. A click opens the directory field
+-- (`cwd:ID`); not in the past. With no room for it, it is left out.
 dir_chip : &mut Vec Mark -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> ()
 dir_chip out n chat x y z room =
   size = 11.5 * z
-  extra = ((chat.dirs.added.get (&n.id)).map (\d -> d.len ())).unwrap_or 0
-  more =
-    | extra > 0 = " +{extra}"
-    | _         = String::new ()
   pad = 8.0 * z + 14.0 * z + 5.0 * z + 8.0 * z + 2.0
   whole = room >= pad + 48.0 * z
-  text = "{middle_fitted (&dir_shown n chat) (room - pad - tw (&more) size mono) size mono}{more}"
+  text = dirs_fitted (&dir_paths n chat) (room - pad) size
   -- Where the tags leave too little for a path, the chip is its icon.
   w = crate::layout::either whole (pad + tw (&text) size mono) (32.0 * z)
   | room >= 32.0 * z =
@@ -1471,19 +1490,33 @@ dir_chip out n chat x y z room =
 
 -- The directory field under an open card's header, while it is open
 -- (`Chat.dirs.cwd`): the path's box (the shell lays its text box on it:
--- `cwdfield:ID`), what Enter does and where the path is, the directories
--- added so far, and "Start a new session here" (`newhere:ID`). Returns its
--- height: the thread starts under it.
+-- `cwdfield:ID`), what Enter does and whose path it takes, the directories
+-- added so far (and where each is in a VM), the add that waits for Claude
+-- Code or why the last one failed, and "Start a new session here"
+-- (`newhere:ID`). Returns its height: the thread starts under it.
 dir_field : &mut Vec Mark -> &Graph -> &Node -> &Chat -> f64 -> f64 -> f64 -> f64 -> f64
 dir_field out g n chat x y w z =
   open = ((chat.dirs.cwd.as_ref ()).filter (\c -> c.0 == n.id)).map (\c -> c.1.clone ())
   | open is Some text = dir_panel out g n chat (&text) x y w z
   | _                 = 0.0
 
+-- An added directory as the field lists it: this machine's path from `~`,
+-- and the session's path for it when that is another one (else none).
+added_shown : &(String, String) -> &str -> (String, String)
+added_shown d home =
+  | d.1 == d.0 = (crate::chat::tilde (&d.0) home, String::new ())
+  | _          = (crate::chat::tilde (&d.0) home, d.1.clone ())
+
+-- A line of the directory field: an error's is red.
+dir_note_colour : bool -> Rgba
+dir_note_colour bad =
+  | bad = red ()
+  | _   = faint ()
 dir_panel : &mut Vec Mark -> &Graph -> &Node -> &Chat -> &str -> f64 -> f64 -> f64 -> f64 -> f64
 dir_panel out g n chat text x y w z =
-  added = ((chat.dirs.added.get (&n.id)).cloned ()).unwrap_or_default ()
-  lines = dir_lines (in_vm g (&n.id)) (&added)
+  added = ((crate::chat::added_of n).iter ().map (\d -> added_shown d (&chat.dirs.home))).collect () : Vec (String, String)
+  waits = (chat.dirs.pending.get (&n.id)).map (\p -> p.0.clone ())
+  lines = dir_lines (in_vm g (&n.id)) (&added) waits ((chat.dirs.failed.get (&n.id)).cloned ())
   fh = 30.0 * z
   lh = 16.0 * z
   top = y + 9.0 * z
@@ -1502,7 +1535,7 @@ dir_panel out g n chat text x y w z =
     text_at out (x + 20.0 * z) (fy + fh / 2.0) (12.0 * z) (fg ()) (&kept) mono (inner - 20.0 * z)
   out.push (Hot (x + 10.0 * z + kw) fy (inner - kw) fh "cwdfield:{n.id}")
   ly = fy + fh + 6.0 * z
-  (lines.iter ().enumerate ()).for_each (\p -> text_at out (x + 10.0 * z) (ly + lh * ((p.0 as f64) + 0.5)) (11.0 * z) (faint ()) p.1 400 inner)
+  (lines.iter ().enumerate ()).for_each (\p -> text_at out (x + 10.0 * z) (ly + lh * ((p.0 as f64) + 0.5)) (11.0 * z) (dir_note_colour p.1.1) (&p.1.0) 400 inner)
   by = ly + (lines.len () as f64) * lh + 6.0 * z
   label = "Start a new session here"
   bw = tw label (12.0 * z) 400 + 24.0 * z
@@ -1511,14 +1544,27 @@ dir_panel out g n chat text x y w z =
   out.push (Hot (x + 10.0 * z) by bw (28.0 * z) "newhere:{n.id}")
   bh + 9.0 * z
 
--- What the directory field says under its box: what Enter does to a
--- running session, whose paths a VM session's are, and what was added.
-pub dir_lines : bool -> &[String] -> Vec String
-dir_lines guest added =
-  first = "Claude Code keeps the directory it started in: Enter sends it /add-dir PATH.".to_string ()
-  vm = (["It runs in a VM: a path here is the guest's (/work/…), not this machine's.".to_string ()].into_iter ()).filter (\_l -> guest)
-  more = (added.iter ().take 4).map (\d -> "added  {d}")
-  ((([first].into_iter ()).chain vm).chain more).collect ()
+-- What the directory field says under its box, a line each (and whether
+-- it is an error): what Enter does; for a session in a VM, whose path to
+-- type and what vpilot does with it; each directory added (four at most),
+-- by this machine's path, and under it where it is in the session when
+-- that is another path (the guest's: said here only); the add that waits
+-- for Claude Code; why the last add failed.
+pub dir_lines : bool -> &[(String, String)] -> Option String -> Option String -> Vec (String, bool)
+dir_lines guest added waits failed =
+  first = "Claude Code keeps the directory it started in: Enter asks vpilot to add this one.".to_string ()
+  vm = (["It runs in a VM: type this machine's path (a git repository).".to_string (), "vpilot clones it into the VM (/work/dirs/NAME) on the session's branch.".to_string ()].into_iter ()).filter (\_l -> guest)
+  more = (added.iter ().take 4).flat_map (\d -> added_lines d)
+  wait = (waits.into_iter ()).map (\p -> "adding {p} · waiting for Claude Code")
+  plain = ((((([first].into_iter ()).chain vm).chain more).chain wait).map (\l -> (l, false))).collect () : Vec (String, bool)
+  ((plain.into_iter ()).chain ((failed.into_iter ()).map (\w -> (w, true)))).collect ()
+
+-- An added directory's lines: its path here, and where it is in the
+-- session when that is not the same.
+added_lines : &(String, String) -> Vec String
+added_lines d =
+  | d.1 == d.0 || d.1.is_empty () = ["added  {d.0}"].to_vec ()
+  | _ = ["added  {d.0}", "in the VM: {d.1}"].to_vec ()
 
 -- A session's chat as a pane of its own (the Columns view's): the open
 -- card's marks, filling the box `r` (x, y, w, h) at 100 %, whatever the
@@ -3309,11 +3355,17 @@ from_a to pred = ("a".to_string (), to.to_string (), pred.to_string (), 0)
 -- The design morning's s2 as a pane of its own, with this chat state.
 @cfg test
 pane_s2 : &Chat -> (f64, f64, f64, f64) -> Vec Mark
-pane_s2 chat r =
+pane_s2 chat r = pane_s2_with (&[]) chat r
+
+-- The same, its session's node saying these facts too.
+@cfg test
+pane_s2_with : &[(&str, &str)] -> &Chat -> (f64, f64, f64, f64) -> Vec Mark
+pane_s2_with props chat r =
   g = apply_all empty (&crate::demo::design ())
   v = view_of (&g) Lens::Everything (&BTreeSet::new ())
   l = laid_out (&g) (&v) (&BTreeSet::new ())
-  pane_card (&g) (&l) (&crate::commands::with_prop (&g.nodes["agent:s2"]) "dir" "/work/gateway") r (crate::demo::now ()) chat
+  n = props.iter ().fold (crate::commands::with_prop (&g.nodes["agent:s2"]) "dir" "/work/gateway") (\acc p -> crate::commands::with_prop (&acc) p.0 p.1)
+  pane_card (&g) (&l) (&n) r (crate::demo::now ()) chat
 
 test "a chat as a pane fills its box whatever the camera: the same thread, answers and composer, nothing outside"
   r = (700.0, 46.0, 520.0, 700.0)
@@ -3324,17 +3376,28 @@ test "a chat as a pane fills its box whatever the camera: the same thread, answe
   boxes = ((ms.iter ().filter_map (\m -> hot_box m)).chain (ms.iter ().filter_map (\m -> line_box m))).collect () : Vec (f64, f64, f64, f64)
   assert! \-> boxes.iter ().all (\b -> within (*b) r)
 
-test "an open card's directory: a chip after its tags, said from ~, with +N for what was added; a click's field under the header, inside the card"
+test "an open card's directory: a chip after its tags, said from ~, each directory the graph says was added after it (the host's path, no +N); a click's field under the header, inside the card"
   r = (0.0, 0.0, 900.0, 700.0)
+  wide = (0.0, 0.0, 1400.0, 700.0)
   home = crate::chat::with_home (Chat::default ()) ("/work".to_string ())
   closed = pane_s2 (&home) r
   assert! \-> (hots (&closed)).contains (&"cwd:agent:s2".to_string ())
   assert! \-> !(hots (&closed)).iter ().any (\h -> h.starts_with "cwdfield:" || h.starts_with "newhere:")
-  assert! \-> (texts (&closed)).iter ().any (\t -> t.starts_with "~")
-  added = crate::chat::with_added (home.clone ()) ("agent:s2".to_string ()) ("/work/docs".to_string ())
-  assert! \-> (texts (&pane_s2 (&added) r)).iter ().any (\t -> t.ends_with " +1")
-  open = crate::chat::toggled_cwd added ("agent:s2".to_string ()) ("/work/docs".to_string ())
-  ms = pane_s2 (&open) r
+  assert! \-> (texts (&closed)).contains (&"~/gateway".to_string ())
+  -- A directory that was asked for is no chip: only the graph adds one.
+  asked = crate::chat::dir_pending (home.clone ()) "agent:s2" "/data/Code/rust/voltaic" ""
+  assert! \-> (texts (&pane_s2 (&asked) wide)).contains (&"~/gateway".to_string ())
+  assert! \-> !(texts (&pane_s2 (&asked) wide)).iter ().any (\t -> t.contains "voltaic")
+  -- Claude Code has it: the host's path is after the session's own; the guest's is not on a chip, and nothing counts.
+  has = [("added_dirs", "/data/Code/rust/voltaic\t/work/dirs/voltaic")]
+  chips = texts (&pane_s2_with (&has) (&home) wide)
+  assert! \-> chips.contains (&"~/gateway · /data/Code/rust/voltaic".to_string ())
+  assert! \-> !chips.iter ().any (\t -> t.contains "+1" || t.contains "dirs/voltaic")
+  -- Claude Code refused one: no chip for it.
+  refused = texts (&pane_s2_with (&[("dir_refused", "9\t/data/x\tPath /work/dirs/x was not found.")]) (&home) wide)
+  assert! \-> refused.contains (&"~/gateway".to_string ()) && !refused.iter ().any (\t -> t.contains "/data/x")
+  open = crate::chat::toggled_cwd (home.clone ()) ("agent:s2".to_string ()) ("/work/docs".to_string ())
+  ms = pane_s2_with (&has) (&open) r
   hs = hots (&ms)
   assert! \-> hs.contains (&"cwdfield:agent:s2".to_string ()) && hs.contains (&"newhere:agent:s2".to_string ())
   -- What it opened with is painted in the field; its text box (for what is typed on) is after it.
@@ -3347,8 +3410,18 @@ test "an open card's directory: a chip after its tags, said from ~, with +N for 
   assert! \-> cut.starts_with "…" && cut.ends_with "/the/box" && tw (&cut) 12.0 mono <= 120.0
   assert_eq! \-> tail_fitted "/a/very/long/path" 1.0 12.0 mono \-> "…"
   ts = texts (&ms)
-  assert! \-> ts.iter ().any (\t -> t.contains "/add-dir PATH")
-  assert! \-> ts.contains (&"added  /work/docs".to_string ()) && ts.contains (&"Start a new session here".to_string ())
+  -- What Enter does: vpilot is asked; no line is typed into Claude Code from here.
+  assert! \-> ts.iter ().any (\t -> t.contains "Enter asks vpilot to add") && !ts.iter ().any (\t -> t.contains "/add-dir")
+  -- It runs in a VM: the path to type is this machine's, and vpilot clones it into the guest.
+  assert! \-> ts.iter ().any (\t -> t.contains "type this machine's path") && ts.iter ().any (\t -> t.contains "/work/dirs/NAME") && !ts.iter ().any (\t -> t.contains "guest's")
+  -- What was added, by its host path; where it is in the VM is said here only.
+  assert! \-> ts.contains (&"added  /data/Code/rust/voltaic".to_string ()) && ts.contains (&"in the VM: /work/dirs/voltaic".to_string ()) && ts.contains (&"Start a new session here".to_string ())
+  -- Asked and not answered yet: the field says it waits.
+  waits = texts (&pane_s2 (&(crate::chat::dir_pending (open.clone ()) "agent:s2" "/data/Code/rust/voltaic" "")) r)
+  assert! \-> waits.contains (&"adding /data/Code/rust/voltaic · waiting for Claude Code".to_string ())
+  -- Refused: the field says why, and still offers a new session there.
+  bad = texts (&pane_s2 (&(crate::chat::dir_failed (open.clone ()) "agent:s2" ("not added: Path /work/dirs/x was not found.".to_string ()))) r)
+  assert! \-> bad.contains (&"not added: Path /work/dirs/x was not found.".to_string ()) && bad.contains (&"Start a new session here".to_string ())
   boxes = ((ms.iter ().filter_map (\m -> hot_box m)).chain (ms.iter ().filter_map (\m -> line_box m))).collect () : Vec (f64, f64, f64, f64)
   assert! \-> boxes.iter ().all (\b -> within (*b) r)
   -- The thread starts under the field: no line of it lies on the field's.
@@ -3361,10 +3434,40 @@ test "an open card's directory: a chip after its tags, said from ~, with +N for 
   small = pane_s2 (&home) (0.0, 0.0, 560.0, 700.0)
   assert! \-> (hots (&small)).contains (&"cwd:agent:s2".to_string ()) && small.iter ().any (\m -> matches!(m, Glyph(Icon::Folder, ..)))
 
-test "what the directory field says: Enter sends /add-dir; a VM's paths are the guest's; what was added"
-  assert_eq! \-> (dir_lines false (&[])).len () \-> 1
-  vm = dir_lines true (&["/work/a".to_string ()])
-  assert! \-> vm[1].contains "guest" && vm[2] == "added  /work/a"
+-- The directory field's lines, without whether each is an error.
+@cfg test
+said_lines : Vec (String, bool) -> Vec String
+said_lines ls = (ls.into_iter ().map (\l -> l.0)).collect ()
+
+test "what the directory field says: Enter asks vpilot; a VM takes this machine's path; what was added and where it is in the VM; what waits; why it failed"
+  assert_eq! \-> (dir_lines false (&[]) None None).len () \-> 1
+  one = [("/work/a".to_string (), "/work/dirs/a".to_string ()), ("~/b".to_string (), String::new ()), ("/c".to_string (), "/c".to_string ())]
+  vm = said_lines (dir_lines true (&one) None None)
+  assert! \-> vm[0].contains "Enter asks vpilot" && vm[1].contains "type this machine's path" && vm[2].contains "/work/dirs/NAME"
+  assert_eq! \-> vm[3..vm.len ()].to_vec () \-> ["added  /work/a".to_string (), "in the VM: /work/dirs/a".to_string (), "added  ~/b".to_string (), "added  /c".to_string ()].to_vec ()
+  -- Four directories at most are listed.
+  many = ((0..6).map (\i -> ("/d{i}", String::new ()))).collect () : Vec (String, String)
+  assert_eq! \-> (dir_lines false (&many) None None).len () \-> 5
+  -- The add that waits, then why the last one failed: that line alone is an error's.
+  both = dir_lines false (&[]) (Some ("~/x".to_string ())) (Some ("not added: no".to_string ()))
+  assert_eq! \-> both[1..both.len ()].to_vec () \-> [("adding ~/x · waiting for Claude Code".to_string (), false), ("not added: no".to_string (), true)].to_vec ()
+  assert! \-> !both[0].1
+
+test "a session's chip says its directory and each added one, this machine's paths from ~; too long, each is cut in its middle"
+  home = crate::chat::with_home (Chat::default ()) ("/home/tom".to_string ())
+  n = crate::commands::with_prop (&crate::commands::with_prop (&crate::model::node "agent:x" Kind::Agent 0) "dir" "/home/tom/.dotfiles") "added_dirs" "/data/Code/rust/voltaic\t/work/dirs/voltaic\n/home/tom/notes\t/home/tom/notes"
+  paths = dir_paths (&n) (&home)
+  assert_eq! \-> paths \-> ["~/.dotfiles".to_string (), "/data/Code/rust/voltaic".to_string (), "~/notes".to_string ()].to_vec ()
+  assert_eq! \-> dirs_fitted (&paths) 2000.0 11.5 \-> "~/.dotfiles · /data/Code/rust/voltaic · ~/notes"
+  cut = dirs_fitted (&paths) 200.0 11.5
+  parts = (cut.split " · ").collect () : Vec (&str)
+  assert! \-> tw (&cut) 11.5 mono <= 200.0 && parts.len () == 3
+  assert! \-> parts[1].starts_with "/da" && parts[1].contains "…" && parts[1].ends_with "ic"
+  -- No directory of its own: the added ones alone; none at all: "directory".
+  bare = crate::commands::with_prop (&crate::model::node "agent:x" Kind::Agent 0) "added_dirs" "/srv/notes\t/srv/notes"
+  assert_eq! \-> dir_paths (&bare) (&home) \-> ["/srv/notes".to_string ()].to_vec ()
+  assert_eq! \-> dir_paths (&crate::model::node "agent:x" Kind::Agent 0) (&home) \-> ["directory".to_string ()].to_vec ()
+  assert_eq! \-> dirs_fitted (&[]) 100.0 11.5 \-> ""
   g = apply_all empty (&crate::demo::design ())
   assert! \-> !in_vm (&g) "agent:nope"
   n = crate::model::node "agent:x" Kind::Agent 0

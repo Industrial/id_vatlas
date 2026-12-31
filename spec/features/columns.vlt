@@ -360,17 +360,41 @@ dir = scenario "dir" "the pane's directory chip opens the directory field; Start
     sees "#cwd-agent:stig",
     -- The field opens with the session's directory, painted; its text box is for what is typed on after it.
     shows (text "#cwd-agent:stig" ""),
-    shows (contains "a path here is the guest's"),
+    -- It runs in a VM: the path to type is this machine's; vpilot clones the repository into the guest.
+    shows (contains "type this machine's path"),
+    shows (contains "/work/dirs/NAME"),
+    shows (lacks "guest's"),
     given_act (click "#cwd-agent:stig"),
-    -- Backspace in the empty box takes from the path: /work/dotfile, then typed on.
+    -- Backspace in the empty box takes from the path: ~/.dotfile, then typed on.
     presses (&["cwd.backspace"]) "Backspace",
     given_act (type_text "s/sub"),
     shows (text "#cwd-agent:stig" "s/sub"),
     clicks (&["chat.dir-new"]) "#hot:newhere:agent:stig",
     shows (text "#cols-new-title" "New session on muninn"),
-    shows (text "#cols-new-dir" "/work/dotfiles/sub"),
+    shows (text "#cols-new-dir" "~/.dotfiles/sub"),
     sees "#cols-new-from",
     lacks_node "#cwd-agent:stig",
+  ].to_vec ()))
+
+-- The pane's header has no room for paths (its chip is its icon): what was
+-- added is in the field.
+add : Scenario
+add = scenario "add" "/cd PATH in the pane's composer, then Enter in the field: vpilot adds this machine's repository to the session in the VM, and the field says where it is there" (joined (on_stig ()) ([
+    given_act (click "#composer-agent:stig"),
+    given_act (type_text "/cd ~/.dotfiles"),
+    presses (&["composer.send@=cd"]) "Enter",
+    settle 50,
+    sees "#cwd-agent:stig",
+    given_act (click "#cwd-agent:stig"),
+    presses (&["cwd.enter@=typed"]) "Enter",
+    settle 50,
+    lacks_node "#cwd-agent:stig",
+    shows (lacks " +1"),
+    shows (lacks "/work/dirs/.dotfiles"),
+    given_act (click "#hot:cwd:agent:stig"),
+    settle 50,
+    shows (contains "added  ~/.dotfiles"),
+    shows (contains "in the VM: /work/dirs/.dotfiles"),
   ].to_vec ()))
 
 cd : Scenario
@@ -389,7 +413,7 @@ pub area : Feature
 area =
   rules = [
     rule "lists" "Hosts, sessions, repositories, branches and files are columns of the one graph: every host is listed; each column after it lists what belongs to the pick before it, and only what a live session uses" ([lists (), selection (), quiet_host (), unused (), chain ()].to_vec ()),
-    rule "pane" "The pane is the picked session's chat as the graph's card draws it (its request, its composer, Stop), or a picked file" ([chat (), send (), allow (), always (), deny (), stop (), interrupt (), file (), same (), dir ()].to_vec ()),
+    rule "pane" "The pane is the picked session's chat as the graph's card draws it (its request, its composer, Stop), or a picked file" ([chat (), send (), allow (), always (), deny (), stop (), interrupt (), file (), same (), dir (), add ()].to_vec ()),
     rule "keys" "The arrow keys and Enter move through the columns; in a text box they are typing" ([arrows (), typing ()].to_vec ()),
     rule "new" "New session: a form that starts one in the host's idle VM slot, or says there is none" ([start (), no_slot (), cd ()].to_vec ()),
   ].to_vec ()

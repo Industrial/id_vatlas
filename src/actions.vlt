@@ -20,6 +20,10 @@ pub data Action
   | Retry
   -- A new session from before this turn, the composer's text sent instead.
   | Edit
+  -- A directory of the host added to this session: vpilot makes it
+  -- available to it and tells Claude Code (the directory field's Enter;
+  -- no button, and no `--act`).
+  | AddDir
 
 pub action_label : Action -> &'static str
 action_label a =
@@ -33,6 +37,7 @@ action_label a =
   | a is Fork       = "Fork"
   | a is Retry      = "Retry"
   | a is Edit       = "Edit and resend"
+  | a is AddDir     = "Add directory"
 
 -- The action in element ids (`popover-allow`): its `--act` name.
 pub action_slug : Action -> &'static str
@@ -47,6 +52,7 @@ action_slug a =
   | a is Fork        = "fork"
   | a is Retry       = "retry"
   | a is Edit        = "edit"
+  | a is AddDir      = "add-dir"
 
 test "every action's slug is its --act name"
   all = [Allow, AllowAlways, Deny, SendPrompt, Interrupt, Stop, Start, Fork, Retry, Edit]
@@ -119,6 +125,9 @@ test "every action has a label of its own; Allow, Send prompt and Start are the 
   assert_eq! \-> labels \-> ["Allow once", "Always allow", "Deny", "Send prompt", "Interrupt", "Stop", "Start session", "Fork", "Retry", "Edit and resend"].to_vec ()
   primary = ((all.iter ().filter (\a -> is_primary (**a))).cloned ()).collect () : Vec Action
   assert_eq! \-> primary \-> [Allow, SendPrompt, Start].to_vec ()
+  -- Adding a directory is the directory field's: no node offers it as a button.
+  assert_eq! \-> (action_label AddDir, action_slug AddDir, is_primary AddDir) \-> ("Add directory", "add-dir", false)
+  assert! \-> crate::app::action_named "add-dir" == None
 
 test "a turn that knows its session offers Fork, Retry and Edit, and its commands go to that session; one that does not offers nothing"
   mut t = node "turn:s2/1" (Kind::Other ("Turn".to_string ())) 1

@@ -518,8 +518,8 @@ composer w atlas a = rust
 -- from its composer): a text box laid over the painted field, after what
 -- the field opened with (painted there: src/scene.vlt, `dir_panel`), so
 -- what is typed goes on at the path's end; Backspace in the empty box takes
--- from what it opened with. Enter sends the session `/add-dir PATH`
--- (`dir_entered`), Esc closes it.
+-- from what it opened with. Enter asks vpilot to add the directory, a path
+-- of this machine (`dir_entered`), Esc closes it.
 cwd_input : Wiring -> Signal Atlas -> &Atlas -> Element
 cwd_input w atlas a = rust
   let mut atlas = atlas;
@@ -566,11 +566,14 @@ cwd_input w atlas a = rust
   }
 
 -- Enter in a session's directory field. Claude Code keeps the directory it
--- was started in, so the path is added to the session: `/add-dir PATH` is
--- typed into it as any prompt is (vpilot's `send` types a line unchanged,
--- and queues it while a turn runs). Once it went, the directory is one of
--- the chip's and the field closes; a refusal keeps the field, the status
--- bar says why. An empty field only closes.
+-- was started in, so the path, this machine's, is added to the session:
+-- vpilot is asked to (`Action::AddDir`: it makes the directory available
+-- to the session, in a VM as a clone in the guest, and tells Claude Code).
+-- The add is pending from here (`dir_asked`): the field stays open and
+-- says it waits, until the graph says Claude Code has the directory (the
+-- field closes, the chip says it) or refused it. vpilot's own refusal
+-- (nothing was sent) keeps the field too, with its words. An empty field
+-- only closes.
 pub dir_entered : Wiring -> Signal Atlas -> Node -> ()
 dir_entered w atlas n = rust
   let mut atlas = atlas;
@@ -581,16 +584,14 @@ dir_entered w atlas n = rust
       return;
   }
   let label = format!("Add directory {path} on {}", n.label);
+  let asked = crate::state::dir_asked(atlas.read().clone(), &n.id, &path);
+  atlas.set(asked);
   spawn(async move {
       let to = w.commands.0.name_for(n.id.clone());
-      let exit = Runtime::global().run(perform(w.commands.clone(), &n, crate::actions::Action::SendPrompt, crate::chat::add_dir_line(&path))).await;
+      let exit = Runtime::global().run(perform(w.commands.clone(), &n, crate::actions::Action::AddDir, path)).await;
       let result = crate::commands::outcome(exit);
-      let sent = result.is_ok();
-      let mut next = with_status(atlas.read().clone(), crate::commands::said(&label, &to, result));
-      if sent {
-          next = crate::state::dir_added(next, &n.id, &path);
-      }
-      atlas.set(next);
+      let next = crate::state::dir_answered(atlas.read().clone(), &n.id, &result);
+      atlas.set(with_status(next, crate::commands::said(&label, &to, result)));
   })
 
 -- A request's reason field (after "Deny with a reason"): a text box laid
