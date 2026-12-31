@@ -225,6 +225,8 @@ instance AtlasCommands FleetCommands
   retry it session turn = via (routed (&it.fleet) (&session)) (move \c -> c.0.retry (session.clone ()) (turn.clone ()))
   edit : &Self -> String -> String -> String -> Effect () CommandError HNil
   edit it session turn text = via (routed (&it.fleet) (&session)) (move \c -> c.0.edit (session.clone ()) (turn.clone ()) (text.clone ()))
+  add_dir : &Self -> String -> String -> Effect () CommandError HNil
+  add_dir it session path = via (routed (&it.fleet) (&session)) (move \c -> c.0.add_dir (session.clone ()) (path.clone ()))
 
 -- The demo's hosts as a fleet: drakkar here and muninn "over the mesh",
 -- each its own scripted source and scripted vpilot, playing its part of the
@@ -544,6 +546,10 @@ test "every command goes to the member that owns its node, and arrives as that m
   assert! \-> did (&c) (&turn) Action::Edit "refuse with 401"
   now_d = apply_all empty (&log_of (&parts[0]))
   assert! \-> now_d.nodes.values ().any (\n -> node_prop n "prompt" == Some ("refuse with 401".to_string ()))
+  -- A directory for drakkar's s1 (in a VM: a clone in its guest) is asked of drakkar.
+  assert! \-> did (&c) (&g.nodes["agent:s1"]) Action::AddDir "/data/Code/rust/voltaic"
+  assert_eq! \-> prop_in (&parts[0]) "agent:s1" "added_dirs" \-> Some ("/data/Code/rust/voltaic\t/work/dirs/voltaic".to_string ())
+  assert! \-> !(did (&c) (&g.nodes["agent:s1"]) Action::AddDir "/tmp/scratch")
   assert_eq! \-> (log_of (&parts[1])).len () \-> before_m
   -- A turn whose session no member has is refused.
   lost = crate::commands::with_prop (&turn) "session" "agent:nobody"

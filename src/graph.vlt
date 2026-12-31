@@ -899,6 +899,8 @@ instance crate::commands::AtlasCommands GraphCommands
   retry it session turn = through2 (target_or (&it.source) (&session)) (uuid_or (&it.source) (Some (turn.clone ()))) (move \t u -> it.vpilot.retry t (u.unwrap_or_default ()))
   edit : &Self -> String -> String -> String -> Effect () crate::common::CommandError HNil
   edit it session turn text = through2 (target_or (&it.source) (&session)) (uuid_or (&it.source) (Some (turn.clone ()))) (move \t u -> it.vpilot.edit t (u.unwrap_or_default ()) (text.clone ()))
+  add_dir : &Self -> String -> String -> Effect () crate::common::CommandError HNil
+  add_dir it session path = through (target_or (&it.source) (&session)) (move \t -> it.vpilot.add_dir t (path.clone ()))
 
 -- vpilot names a turn by its prompt's transcript uuid (`prompt_uuid`, 0.7).
 uuid_of : &GraphSource -> &str -> Result String crate::common::CommandError
@@ -1636,7 +1638,7 @@ test "the graph source says where it reads, hands its log to a subscriber, and p
 test "commands on graph nodes go to vpilot's socket under its own ids; a turn is named by its prompt's uuid"
   rows = ((fleet ().into_iter ()).chain ([st "t1" "prompt_uuid" "u-77" false, st "l2" "sys:kind" "Slot" false, st "l2" "number" "2" false, st "l2" "part_of" "h1" true])).collect () : Vec Stmt
   ok = "{{\"ok\":true}}\n".to_string ()
-  (sock, seen) = crate::vpilot::stand_in "gcmd" ((std::iter::repeat_n ok 11).collect ())
+  (sock, seen) = crate::vpilot::stand_in "gcmd" ((std::iter::repeat_n ok 12).collect ())
   c = GraphCommands {
     source = holding rows,
     vpilot = crate::vpilot::VpilotCommands {
@@ -1657,11 +1659,14 @@ test "commands on graph nodes go to vpilot's socket under its own ids; a turn is
   assert_eq! \-> crate::vpilot::ran (c.edit ("s1".to_string ()) ("t1".to_string ()) ("try again".to_string ())) \-> Ok (())
   assert_eq! \-> crate::vpilot::ran (c.start ("l2".to_string ())) \-> Ok (())
   assert_eq! \-> crate::vpilot::ran (c.launch ("l2".to_string ()) ("fix/x".to_string ()) ("/work/x".to_string ())) \-> Ok (())
+  assert_eq! \-> crate::vpilot::ran (c.add_dir ("s1".to_string ()) ("/data/Code/rust/voltaic".to_string ())) \-> Ok (())
   lines = crate::vpilot::asked (&seen)
   assert_eq! \-> lines[0..9].to_vec () \-> [crate::vpilot::send_line "v1-3" "go on", crate::vpilot::answer_line "v1-3" true, crate::vpilot::deny_line "v1-3" "use probe2", crate::vpilot::stop_line "v1-3", crate::vpilot::interrupt_line "v1-3", crate::vpilot::fork_line "v1-3" (Some ("u-77".to_string ())), crate::vpilot::fork_line "v1-3" None, crate::vpilot::retry_line "v1-3" "u-77", crate::vpilot::edit_line "v1-3" "u-77" "try again"].to_vec ()
   assert! \-> lines[9].ends_with "\",\"op\":\"start\",\"slot\":2}}"
   -- The form's start names its branch and its directory.
   assert_eq! \-> lines[10] \-> crate::vpilot::start_line 2 "fix/x" "/work/x"
+  -- A directory is asked of vpilot for its session, by the host's path.
+  assert_eq! \-> lines[11] \-> crate::vpilot::add_dir_line "v1-3" "/data/Code/rust/voltaic"
   -- What the graph has no vpilot session, slot or prompt uuid for is refused
   -- before anything is sent.
   stray = (id_effect::testing::run_test $ c.stop ("h1".to_string ())).into_result ()
@@ -1670,7 +1675,14 @@ test "commands on graph nodes go to vpilot's socket under its own ids; a turn is
   assert! \-> matches!(old, Err(id_effect::Cause::Fail(CommandError::Refused(why))) if why == "t0: no prompt uuid (vpilot 0.7 names turns by it)")
   both = (id_effect::testing::run_test $ c.edit ("h1".to_string ()) ("t0".to_string ()) ("x".to_string ())).into_result ()
   assert! \-> matches!(both, Err(id_effect::Cause::Fail(CommandError::Refused(why))) if why.starts_with("h1: "))
-  assert_eq! \-> (crate::vpilot::asked (&seen)).len () \-> 11
+  assert_eq! \-> (crate::vpilot::asked (&seen)).len () \-> 12
+
+test "a session's added directories and refused add are statements of vpilot's graph: the node says them as they are"
+  rows = ((fleet ().into_iter ()).chain ([st "s1" "added_dirs" "/data/Code/rust/voltaic\t/work/dirs/voltaic\n/srv/notes\t/srv/notes" false, st "s1" "dir_refused" "1798\t/data/x\tPath /work/dirs/x was not found." false])).collect () : Vec Stmt
+  g = graph_of_rows (&rows) 5
+  assert_eq! \-> crate::chat::added_of (&g.nodes["s1"]) \-> [("/data/Code/rust/voltaic".to_string (), "/work/dirs/voltaic".to_string ()), ("/srv/notes".to_string (), "/srv/notes".to_string ())].to_vec ()
+  assert_eq! \-> (crate::model::node_prop (&g.nodes["s1"]) "dir_refused").and_then (\r -> crate::chat::refusal_in (&r)) \-> Some (("/data/x".to_string (), "Path /work/dirs/x was not found.".to_string ()))
+  assert! \-> (crate::chat::added_of (&(graph_of_rows (&fleet ()) 5).nodes["s1"])).is_empty ()
 
 test "a long text is fetched from beside the graph with the source's bearer; a missing one, another bearer and nobody there are unreachable"
   url = blobs_served ()

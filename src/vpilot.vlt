@@ -105,8 +105,17 @@ sessions_of reply = rust
               Some(serde_json::Value::String(p)) => Some(p.clone()),
               Some(other) => Some(other.to_string()),
           },
-          added_dirs: String::new(),
-          dir_refused: String::new(),
+          added_dirs: crate::chat::dirs_prop(
+              &s.get("added_dirs")
+                  .and_then(|a| a.as_array())
+                  .map(|a| a.iter().filter_map(|d| text(d, "dir").map(|dir| (dir.clone(), text(d, "path").unwrap_or(dir)))).collect::<Vec<_>>())
+                  .unwrap_or_default(),
+          ),
+          dir_refused: s
+              .get("dir_refused")
+              .filter(|r| r.is_object())
+              .map(|r| crate::chat::refusal_prop(r.get("at_ms").and_then(|a| a.as_i64()).unwrap_or(0), &text(r, "dir").unwrap_or_default(), &text(r, "reason").unwrap_or_default()))
+              .unwrap_or_default(),
       })
       .filter(|s| !s.id.is_empty())
       .collect())
@@ -171,7 +180,8 @@ stop_line id = rust
 -- Claude Code and answers its dialog. The path goes as it was typed (`~` is
 -- vpilot's to expand).
 pub add_dir_line : &str -> &str -> String
-add_dir_line id path = send_line id (&crate::chat::add_dir_line path)
+add_dir_line id path = rust
+  serde_json::json!({"op": "add-dir", "id": id, "path": path.trim()}).to_string()
 
 -- A start in a slot on a branch; with `dir`, for the repository at that
 -- directory on the daemon's host (vpilot 0.9: the guest clones its origin),
@@ -264,7 +274,7 @@ session_facts host s =
   hid = "host:{host}"
   aid = agent_id (&s.id)
   wt = "wt:{s.dir}"
-  agent = node (aid.clone ()) Kind::Agent (short (&"{basename (&s.dir)} · {serial_of (&s.id)}")) (props (&[("state", (agent_state (&s.state)).to_string ()), ("vpilot state", s.state.clone ()), ("waits for", (waits_for (&s.state)).to_string ()), ("session", s.id.clone ()), ("backend", s.backend.clone ()), ("branch", s.branch.clone ().unwrap_or_default ()), ("dir", s.dir.clone ())]))
+  agent = node (aid.clone ()) Kind::Agent (short (&"{basename (&s.dir)} · {serial_of (&s.id)}")) (props (&[("state", (agent_state (&s.state)).to_string ()), ("vpilot state", s.state.clone ()), ("waits for", (waits_for (&s.state)).to_string ()), ("session", s.id.clone ()), ("backend", s.backend.clone ()), ("branch", s.branch.clone ().unwrap_or_default ()), ("dir", s.dir.clone ()), ("added_dirs", s.added_dirs.clone ()), ("dir_refused", s.dir_refused.clone ())]))
   mut nodes = [agent, node (wt.clone ()) Kind::Worktree (basename (&s.dir)) (props (&[("path", s.dir.clone ())]))].to_vec ()
   mut edges = [edge (&aid) (&wt) "works_in"].to_vec ()
   | s.slot is Some n =
@@ -384,8 +394,8 @@ as_session g n =
     slot,
     state = (p "vpilot state").unwrap_or_default (),
     permission,
-    added_dirs = String::new (),
-    dir_refused = String::new (),
+    added_dirs = (p "added_dirs").unwrap_or_default (),
+    dir_refused = (p "dir_refused").unwrap_or_default (),
   }
 
 -- Poll for as long as the window is open, a second apart.
@@ -465,6 +475,8 @@ instance AtlasCommands VpilotCommands
   retry it session turn = sent_to (it.clone ()) (session_or (&session)) (move \s -> retry_line (&s) (&turn))
   edit : &Self -> String -> String -> String -> Effect () CommandError HNil
   edit it session turn text = sent_to (it.clone ()) (session_or (&session)) (move \s -> edit_line (&s) (&turn) (&text))
+  add_dir : &Self -> String -> String -> Effect () CommandError HNil
+  add_dir it session path = sent_to (it.clone ()) (session_or (&session)) (move \s -> add_dir_line (&s) (&path))
 
 -- What a running session's assistant is writing, from vpilot's `watch` on
 -- its socket: each element the latest partial text, "" once the turn's
@@ -828,7 +840,7 @@ test "a watch that is cut off ends the stream; a socket nobody listens on is unr
 test "each command is its request line on vpilot's socket; a refusal comes back in vpilot's words"
   ok = "{{\"ok\":true}}\n".to_string ()
   no = "{{\"ok\":false,\"error\":\"not idle\"}}\n".to_string ()
-  (sock, seen) = stand_in "cmd" (((std::iter::repeat_n ok 13).chain ([no])).collect ())
+  (sock, seen) = stand_in "cmd" (((std::iter::repeat_n ok 14).chain ([no])).collect ())
   c = VpilotCommands {
     socket = sock,
     mesh = None,
@@ -848,7 +860,10 @@ test "each command is its request line on vpilot's socket; a refusal comes back 
   assert_eq! \-> ran (c.edit ("agent:v1".to_string ()) ("t7".to_string ()) ("try again".to_string ())) \-> Ok (())
   assert_eq! \-> ran (c.start ("slot:drakkar/agent-2".to_string ())) \-> Ok (())
   assert_eq! \-> ran (c.launch ("slot:drakkar/agent-2".to_string ()) (" fix/x ".to_string ()) (" /work/x ".to_string ())) \-> Ok (())
+  assert_eq! \-> ran (c.add_dir ("agent:v1".to_string ()) (" ~/src/x ".to_string ())) \-> Ok (())
   lines = asked (&seen)
+  -- A directory is asked of vpilot (add-dir), the path as typed: no prompt is sent for it.
+  assert_eq! \-> lines[13] \-> add_dir_line "v1" "~/src/x"
   assert_eq! \-> lines[0..11].to_vec () \-> [send_line "v1" "go on", answer_line "v1" true, always_line "v1", answer_line "v1" false, deny_line "v1" "use probe2", stop_line "v1", interrupt_line "v1", fork_line "v1" (Some ("t7".to_string ())), fork_line "v1" None, retry_line "v1" "t7", edit_line "v1" "t7" "try again"].to_vec ()
   -- A start names a branch of its own in the slot.
   assert! \-> lines[11].starts_with "{{\"branch\":\"vatlas/"
@@ -863,7 +878,7 @@ test "each command is its request line on vpilot's socket; a refusal comes back 
   assert! \-> matches!(stray, Err(id_effect::Cause::Fail(CommandError::Refused(why))) if why == "host:x: not a vpilot session")
   nowhere = (id_effect::testing::run_test $ c.start ("host:x".to_string ())).into_result ()
   assert! \-> matches!(nowhere, Err(id_effect::Cause::Fail(CommandError::Refused(why))) if why == "host:x: not a vpilot slot")
-  assert_eq! \-> (asked (&seen)).len () \-> 14
+  assert_eq! \-> (asked (&seen)).len () \-> 15
 
 test "commands for another host's daemon go over the mesh and fail in its name"
   c = VpilotCommands {
