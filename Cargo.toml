@@ -1,6 +1,6 @@
 [package]
 name = "id_vatlas"
-version = "0.11.0"
+version = "0.11.1"
 edition = "2024"
 authors = ["Industrial"]
 description = "Atlas: a native desktop graph browser for everything your coding agents do; Dioxus Native shell, Vello canvas, written in Voltaic on id_effect"
@@ -76,8 +76,9 @@ peniko = "0.5"
 png = "0.17"
 serde_json = "1"
 # The graph source (src/graph.vlt): id_effect_graph's RPC client over WebSocket, on a tokio
-# runtime of its own. A git dependency until id_effect 0.14 is on crates.io; the patch at the
-# end makes every id_effect in the build this revision (types must unify).
+# runtime of its own. A git dependency until id_effect_graph's remote surface is on crates.io;
+# the patch at the end makes every id_effect in the build this revision (69ed699, id_effect
+# main at 0.13.0, id_vpilot's own; types must unify).
 id_effect_graph = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = [
   "rpc",
 ] }
@@ -134,8 +135,8 @@ id_effect_authz = { git = "https://github.com/Industrial/id_effect", rev = "69ed
 ] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
 # The BDD tree (spec/, changes/, tests/spec.rs, tests/vbdd.rs): id_vbdd's model, tree, Driver
-# capability and runner. Its id_effect is the patched one below. 0.2.0 (a factory's patience).
-id_vbdd = { git = "https://github.com/Industrial/id_vbdd", tag = "v0.2.0" }
+# capability and runner. Its id_effect is the patched one below. 0.2.0+: a factory's patience.
+id_vbdd = { git = "https://github.com/Industrial/id_vbdd", tag = "v0.4.1" }
 # The Driver signals the throwaway vpilot daemon and waits on vatlas's answers (spec/driver.vlt).
 libc = "0.2"
 
