@@ -68,6 +68,10 @@ tool_result =
   steps = [open_graph (), [
     first_turn (&["graph.tool-call"]),
     shows (contains "TodoWrite"),
+    -- The turn holds once its tools are shown: from then on the thread is
+    -- still. A click sent while rows still arrive can land on another
+    -- call's row (CI opened Read's, and never saw the todos' result).
+    shows (contains "Writing up the cards"),
     shows (lacks "Todos have been modified successfully."),
     clicks (&["chat.tool-row@open", "graph.tool-result", "graph.edge.result-of"]) ".row",
     shows (contains "Todos have been modified successfully."),
