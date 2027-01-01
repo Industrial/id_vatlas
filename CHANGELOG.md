@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.0
+
+### Features
+
+- feat(egui): hot patching in the egui shell; dev opens it, on devenv's Mesa (#96) (bea6d18)
+
 ## 0.15.1
 
 ### Fixes and other changes
