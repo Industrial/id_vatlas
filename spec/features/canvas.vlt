@@ -361,6 +361,53 @@ history_shot = scenario "shot" "--demo crowded: a screenshot of that host, only 
     then (output ()) (contains "  hosts: host:drakkar, host:mimir"),
   ].to_vec ())
 
+-- A host's sessions (changes/0707-host-list.vlt, proposed): a list in the
+-- host, no slot boxes, as the Columns view lists them; its last row is the
+-- add button, the host's own (`hot:new:HOST`).
+hosts_list : Scenario
+hosts_list = scenario "list" "a host's sessions are a list with no slot boxes, the add button last" (joined (fitted ()) ([
+    sees "#node:agent:s2",
+    lacks_node ".container",
+    sees "#node:new:host:drakkar",
+    has ".add",
+    sees "#hot:new:host:drakkar",
+    has "#node:new:host:muninn",
+  ].to_vec ()))
+
+-- muninn framed (it is right of drakkar's chain, off the first screen).
+muninn_framed : Vec Step
+muninn_framed = [
+    given_fixture "evening",
+    settle 300,
+    given_act (inject "{{\"key\":{{\"key\":\"f\"}}}}"),
+    settle 400,
+    given_act (click "#node:host:muninn"),
+    given_act (click "#level-host"),
+    settle 400,
+  ].to_vec ()
+
+-- The add button starts a session on its host, in the host's idle slot (as
+-- the Columns view's New session does); then the host has no idle slot
+-- left, and the button says so.
+hosts_add : Scenario
+hosts_add = scenario "add" "a host's add button starts a session in its idle slot; with none left it says so" (joined (muninn_framed ()) ([
+    sees "#hot:new:host:muninn",
+    given_act (click "#hot:new:host:muninn"),
+    shows (contains "Start session on"),
+    sees "#hot:new:host:muninn",
+    given_act (click "#hot:new:host:muninn"),
+    shows (contains "No free VM slot on muninn"),
+  ].to_vec ()))
+
+-- A host with no idle slot: its add button starts nothing and says why.
+hosts_full : Scenario
+hosts_full = scenario "full" "a host with no idle slot: its add button says so and starts nothing" (joined (fitted ()) ([
+    sees "#node:new:host:drakkar",
+    given_act (click "#hot:new:host:drakkar"),
+    shows (contains "No free VM slot on drakkar"),
+    lacks_node "#node:slot:drakkar/agent-1",
+  ].to_vec ()))
+
 pub area : Feature
 area =
   rules = [
@@ -370,5 +417,6 @@ area =
     rule "rewound" "History rewound: the canvas shows the past, still to look at, not to act on" ([rewound_select (), rewound_no_actions ()].to_vec ()),
     rule "facts" "What the source sends: nodes, edges, retractions; held while rewound; its end or failure" ([facts_live (), facts_rewound (), gone_selected (), closed_subscription (), failed_subscription ()].to_vec ()),
     rule "history" "A host with far more history than sessions: its chips wrap into a grid, fit keeps the sessions readable" ([history_grid (), history_shot ()].to_vec ()),
+    rule "hosts" "A host's sessions are a list, ended by its add button, which starts a session there" ([hosts_list (), hosts_add (), hosts_full ()].to_vec ()),
   ].to_vec ()
   feature "canvas" "The canvas: pan, zoom, select, open, the minimap; what the source sends it" rules

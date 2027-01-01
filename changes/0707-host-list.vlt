@@ -1,0 +1,22 @@
+-- A host's sessions are a list; its last row starts a new session there.
+--
+-- What was wrong: inside a host, every slot was a dashed box of its own
+-- ("slot 2 · microVM …", "2 slots" in the header), each holding its
+-- session, and an idle slot was an empty box that said "Start a session in
+-- slot N". The boxes cost room and say little the card does not; the
+-- Columns view lists a host's sessions plainly.
+--
+-- Now (src/layout.vlt, src/scene.vlt, src/state.vlt):
+-- - A host's sessions are one list, as the Columns view lists them: who
+--   waits on the person first, then who runs, then the rest. No slot box,
+--   no "host sessions" group; a card's parent is its host.
+-- - Every host's list ends with the add button (`node:new:HOST`, its
+--   hotspot `hot:new:HOST`): it starts a session in the host's idle slot,
+--   as the Columns view's New session does. A host with no idle slot
+--   starts nothing and says so in the status bar ("No free VM slot on
+--   HOST …"). The past offers no add button.
+
+import id_vbdd::change::{Change, adds, proposed}
+
+pub change : Change
+change = adds (proposed "0707-host-list" "A host's sessions are a list ended by an add button that starts a session there; no slot boxes" "The slot boxes took room and said little the cards do not; an idle slot was an empty box to click. The Columns view lists a host's sessions plainly, with New session.") (&["canvas/hosts/list", "canvas/hosts/add", "canvas/hosts/full"])
