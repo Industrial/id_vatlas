@@ -3021,7 +3021,7 @@ test "an open card's edges: what ends at the chain is the chain's arrows; the ot
 @cfg test
 target_board : (crate::ui::Wiring, crate::state::Atlas)
 target_board =
-  w = crate::shot::scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0
+  w = crate::picture::scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0
   a = crate::state::opened_at (w.initial.clone ()) ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0
   (w, a)
 
@@ -3068,7 +3068,7 @@ test "a change note's colours: a count with passed or failed takes its colour, o
 -- after the scene stream's fixes 4.5 %: antialiased text never matches).
 test "the target board's canvas matches Target.png"
   board = target_board ()
-  s = (crate::shot::shot (crate::ui::Wiring { initial = board.1, ...board.0 }) 1440 900).expect "a shot"
+  s = (crate::app::shot_by crate::cli::Shell::Dioxus (crate::wiring::Wiring { initial = board.1, ...board.0 }) 1440 900).expect "a shot"
   target = target_png "Target"
   off = off_share (&s.pixels) (&target) 1440 (56, 52, 1440, 900) 24
   assert! \-> off < 0.05
