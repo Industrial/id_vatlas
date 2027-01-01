@@ -480,7 +480,7 @@ test "a shared state whose holder died: nothing is published, kept or taken off,
 
 -- A desk that records what it is asked, with what it was asked.
 @cfg test
-scripted_desk : bool -> Option String -> (DeskTool, Arc (Mutex (Vec String)))
+pub scripted_desk : bool -> Option String -> (DeskTool, Arc (Mutex (Vec String)))
 scripted_desk shows lenses =
   asked = Arc::new $ Mutex::new $ Vec::new ()
   desk = DeskTool $ Arc::new ScriptedDesk {
@@ -491,7 +491,7 @@ scripted_desk shows lenses =
   (desk, asked)
 
 @cfg test
-asked_now : &Arc (Mutex (Vec String)) -> Vec String
+pub asked_now : &Arc (Mutex (Vec String)) -> Vec String
 asked_now asked = (asked.lock ().map (\a -> a.clone ())).unwrap_or_default ()
 
 test "a scripted desk records what it is asked and answers every notification as it was told"

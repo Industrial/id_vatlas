@@ -89,6 +89,12 @@ voltaic!(egui_acts);
 #[cfg(feature = "egui")]
 voltaic!(egui_drawers);
 #[cfg(feature = "egui")]
+voltaic!(egui_history);
+#[cfg(feature = "egui")]
+voltaic!(egui_palette);
+#[cfg(feature = "egui")]
+voltaic!(egui_notify);
+#[cfg(feature = "egui")]
 voltaic!(egui_shell);
 #[cfg(feature = "egui")]
 voltaic!(egui_raster);
