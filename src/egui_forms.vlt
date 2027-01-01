@@ -8,17 +8,16 @@
 -- A field is a text box of src/egui_composer.vlt's in the CSS's box
 -- (`.cols-input`: 34 high, 8 round); its keys are its own.
 
-import id_effect::{Effect, Exit, HNil, Never, succeed}
+import id_effect::{Effect, HNil, Never, succeed}
 
-import crate::columns::{begun, dir_keep_in, dirs_file, expanded, free_slot, from_line, host, label_of, no_slot_line, settled, unstarted}
-import crate::common::CommandError
+import crate::columns::{begun, dir_keep_in, dirs_file, free_slot, from_line, host, label_of, no_slot_line, settled}
 import crate::egui_box::{Part, Piece, piece, word}
 import crate::egui_composer::{Look, edited}
 import crate::egui_edge::{Hub, changed, launched, read}
 import crate::egui_ids::el
 import crate::egui_look::colour
 import crate::egui_paint::{area, stroke}
-import crate::state::{Atlas, with_status}
+import crate::state::Atlas
 import crate::theme::{Rgba, amber, amberink, bg, faint, fg, line, line2, mute, panel, raised}
 
 -- A form field: its element id, its label, what it holds, the line under it.
@@ -165,27 +164,9 @@ starting hub =
     form = a0.cols.form.clone ()
     dir = ((form.dir.clone ()).unwrap_or_default ()).trim ().to_string ()
     ((dirs_file (&hub.wiring.shared)).filter (\_f -> !dir.is_empty ())).iter ().for_each (\f -> dir_keep_in f (&h) (&dir))
-    label = "Start session on {slot.label}"
     changed hub (\s -> begun (settled s) (&slot.id))
-    to = hub.wiring.commands.0.name_for (slot.id.clone ())
-    there = expanded (&dir) (crate::app::home_dir ())
-    eff = hub.wiring.commands.0.launch (slot.id.clone ()) (form.branch.trim ().to_string ()) there
-    into = hub.clone ()
-    (eff.exit ()).map (move \e -> start_answered (&into) (&label) (&to) e)
+    crate::egui_acts::slot_launch hub (&slot) (&form.branch) (&dir)
   | _ = succeed (())
-
-start_answered : &Hub -> &str -> &str -> Exit () CommandError -> ()
-start_answered hub label to e =
-  result = crate::commands::outcome e
-  failed = result.is_err ()
-  words = crate::commands::said label to result
-  changed hub (\s -> refused_if (with_status s (words.clone ())) failed)
-  ()
-
-refused_if : Atlas -> bool -> Atlas
-refused_if a failed =
-  | failed = unstarted a
-  | _      = a
 
 @cfg test
 on_form : &str -> Hub
@@ -194,8 +175,7 @@ on_form h =
   changed (&hub) (\a -> crate::state::with_mode a crate::state::ViewMode::Columns)
   row = ((crate::columns::rows (&read (&hub)) 0).into_iter ().find (\r -> r.id == h)).expect "the host"
   changed (&hub) (\a -> crate::columns::picked a 0 (&row))
-  fresh = ((crate::columns::rows (&read (&hub)) 1).into_iter ().find (\r -> r.what == crate::columns::What::Fresh)).expect "New session"
-  changed (&hub) (\a -> crate::columns::prefilled (crate::columns::picked a 1 (&fresh)) None)
+  changed (&hub) (\a -> crate::columns::prefilled (crate::columns::formed a) None)
   hub
 
 test "the form: its fields as the form holds them, its head, Start lit with an idle slot and off without"
@@ -222,4 +202,4 @@ test "Start starts in the idle slot and closes the form; with none idle it start
   before = read (&none)
   _ = (starting (&none)).block_on ()
   assert! \-> read (&none) == before
-  assert_eq! \-> (refused_if (read (&hub)) true).cols.pane \-> crate::columns::Pane::New
+  assert_eq! \-> (crate::egui_acts::refused_if (read (&hub)) true).cols.pane \-> crate::columns::Pane::New

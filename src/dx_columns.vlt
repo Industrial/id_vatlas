@@ -78,7 +78,12 @@ row w atlas col r at = rust
   let sys_text = r.gauge.as_ref().map(|g| g.text.clone()).unwrap_or_default();
   rsx! {
       div { class: "{class}", id: "{id}",
-          onclick: move |e: Event<MouseData>| { e.stop_propagation(); let n = chosen(&w.shared, atlas.read().clone(), col, &mine); atlas.set(n); },
+          onclick: move |e: Event<MouseData>| {
+              e.stop_propagation();
+              let n = chosen(&w.shared, atlas.read().clone(), col, &mine);
+              atlas.set(n);
+              if mine.what == What::Fresh { fresh(w.clone(), atlas, mine.id.clone()); }
+          },
           if dotted { span { class: "dot {r.tone}" } }
           div { class: "row-text",
               span { class: "row-title", "{r.title}" }
@@ -308,12 +313,35 @@ start w atlas = rust
   if let (Some(f), false) = (dirs_file(&w.shared), dir.is_empty()) {
       dir_keep_in(&f, &h, &dir);
   }
-  let label = format!("Start session on {}", slot.label);
   atlas.set(begun(a0, &slot.id));
+  launch(w, atlas, slot, form.branch.trim().to_string(), dir)
+
+-- New session pressed for a host (the last row of its sessions, a click or
+-- Enter): a session starts in its idle slot, in the directory last used
+-- there, and comes up picked; with none idle the status bar says so. The
+-- egui shell's is src/egui_acts.vlt, `new_session`.
+pub fresh : Wiring -> Signal Atlas -> String -> ()
+fresh w atlas h = rust
+  let mut atlas = atlas;
+  let a0 = atlas.read().clone();
+  let Some(slot) = free_slot(&a0, &h) else {
+      atlas.set(fresh_refused(a0, &h));
+      return;
+  };
+  let dir = fresh_dir(&w.shared, &h);
+  atlas.set(fresh_begun(a0, &slot.id));
+  launch(w, atlas, slot, String::new(), dir)
+
+-- A session launched in `slot`, on `branch`, in `dir`; the status bar says
+-- how it went, and a refusal takes the pending start back.
+launch : Wiring -> Signal Atlas -> Node -> String -> String -> ()
+launch w atlas slot branch dir = rust
+  let mut atlas = atlas;
+  let label = format!("Start session on {}", slot.label);
   spawn(async move {
       let to = w.commands.0.name_for(slot.id.clone());
       let there = expanded(&dir, crate::app::home_dir());
-      let exit = id_effect::Runtime::global().run(w.commands.0.launch(slot.id.clone(), form.branch.trim().to_string(), there)).await;
+      let exit = id_effect::Runtime::global().run(w.commands.0.launch(slot.id.clone(), branch, there)).await;
       let result = crate::commands::outcome(exit);
       let failed = result.is_err();
       let mut next = with_status(atlas.read().clone(), crate::commands::said(&label, &to, result));

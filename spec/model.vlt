@@ -207,7 +207,7 @@ handlers = [
   handler "key.view" "src/wiring.vlt:shortcut" "shortcut v | shortcut V" (&["=graph", "=columns"]) "V switches the view: the graph, the columns",
   handler "key.lens" "src/wiring.vlt:lens_key" "=lens_key" (&lens_values ()) "1 to 6 pick the rail's lenses",
   -- The Columns view (src/columns.vlt): its rows, its pane.
-  handler "cols.row" "src/dx_columns.vlt:row" "onclick" (&["=host", "=session", "=repo", "=branch", "=file", "=new"]) "a row picked: a host (its first session with it), a session (the selection; its chat in the pane; the repositories it uses), a repository (its branches the session is on, its files), a branch, a file (its changes in the pane), New session (the form). The columns after the pick start over",
+  handler "cols.row" "src/dx_columns.vlt:row" "onclick" (&["=host", "=session", "=repo", "=branch", "=file", "=new"]) "a row picked: a host (its first session with it), a session (the selection; its chat in the pane; the repositories it uses), a repository (its branches and pull requests, its files), a branch, a file (its changes in the pane), New session, the host's last row (a session started in its idle VM slot, or the status bar says there is none). The columns after the pick start over",
   handler "cols.pane.hover" "src/dx_columns.vlt:chat_pane" "onmousemove" (&[]) "the pointer over a prompt row of the pane's chat shows its fork, retry and edit; elsewhere they hide",
   handler "cols.pane.click" "src/dx_columns.vlt:chat_pane" "onmouseup" (&["=allow", "=always", "=deny", "=send", "=stop", "=stop-confirm", "=dir"]) "a click in the pane's chat runs the hotspot under it, the graph card's own: a request's answers (Deny opens its reason field), Send, Stop (asks first: Stop session), the directory chip",
   handler "cols.back" "src/dx_columns.vlt:file_pane" "onclick" (&[]) "Back to the chat, from a picked file",
@@ -219,7 +219,7 @@ handlers = [
   handler "key.cols.right" "src/ui.vlt:column_key" "key ArrowRight" (&[]) "Right, in the Columns view: the next column",
   handler "key.cols.up" "src/ui.vlt:column_key" "key ArrowUp" (&[]) "Up, in the Columns view: the row above, picked when it is a thing",
   handler "key.cols.down" "src/ui.vlt:column_key" "key ArrowDown" (&[]) "Down, in the Columns view: the row below, picked when it is a thing",
-  handler "key.cols.enter" "src/ui.vlt:column_key" "key Enter" (&["=new"]) "Enter, in the Columns view: picks the row the keys are on (New session opens the form)",
+  handler "key.cols.enter" "src/ui.vlt:column_key" "key Enter" (&["=new"]) "Enter, in the Columns view: picks the row the keys are on (New session starts one)",
 ].to_vec ()
 
 -- The canvas's hotspots (src/scene.vlt draws them; src/state.vlt and the

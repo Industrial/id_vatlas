@@ -1876,10 +1876,6 @@ columns_doc ctx name =
 
 -- How far down the window a node is.
 @cfg test
-new_draft : &serde_json::Value -> Option String
-new_draft d = ((nodes_of d).into_iter ().find (\n -> (n["id"].as_str ()).is_some_and (\i -> i.starts_with "composer-agent:new"))).map (\n -> ((n["text"].as_str ()).unwrap_or_default ()).to_string ())
-
-@cfg test
 top_of : &serde_json::Value -> &str -> f64
 top_of d id = (((node_in d id).and_then (\n -> n["box"].as_array ().cloned ())).and_then (\b -> b[1].as_f64 ())).unwrap_or (-1.0)
 
@@ -1894,11 +1890,11 @@ test "the crowded columns: what no session uses is in no column"
   assert_eq! \-> (text_of (&d1) "col-count-1", text_of (&d1) "col-count-2", text_of (&d1) "col-count-3", text_of (&d1) "col-count-4") \-> ("5".to_string (), "0".to_string (), "0".to_string (), "0".to_string ())
   assert! \-> (node_in (&d1) "cols-repo:id_vatlas").is_none () && (node_in (&d1) "cols-branch:id_vatlas/agent/v01-work").is_none () && (node_in (&d1) "cols-file:id_vatlas/src/part1.vlt").is_none ()
   assert! \-> (node_in (&d1) "cols-more-3").is_none () && (node_in (&d1) "cols-none").is_none ()
-  -- c1 is on one branch of id_vatlas and edited its six files: those, of the 4 repositories, 24 branches and 24 files.
+  -- c1 is on one branch of id_vatlas and edited its six files: those, of the 4 repositories, 24 branches and 24 files; with the branch, the pull request it opened.
   _ = clicked (&mut doc) (&ctx) "#cols-agent:c1"
   d2 = dumped (&mut doc) (&ctx)
-  assert_eq! \-> (text_of (&d2) "col-count-2", text_of (&d2) "col-count-3", text_of (&d2) "col-count-4") \-> ("1".to_string (), "1".to_string (), "6".to_string ())
-  assert! \-> (node_in (&d2) "cols-repo:id_vatlas").is_some () && (node_in (&d2) "cols-repo:id_vpilot").is_none () && (node_in (&d2) "cols-branch:id_vatlas/agent/v02-work").is_none ()
+  assert_eq! \-> (text_of (&d2) "col-count-2", text_of (&d2) "col-count-3", text_of (&d2) "col-count-4") \-> ("1".to_string (), "2".to_string (), "6".to_string ())
+  assert! \-> (node_in (&d2) "cols-repo:id_vatlas").is_some () && (node_in (&d2) "cols-pr:71").is_some () && (node_in (&d2) "cols-repo:id_vpilot").is_none () && (node_in (&d2) "cols-branch:id_vatlas/agent/v02-work").is_none ()
   _ = (made.1.parent ()).map (\dir -> std::fs::remove_dir_all dir)
 
 test "the columns: hosts, sessions, repositories, branches and files, each counted, each of the pick before it"
@@ -1961,19 +1957,13 @@ test "the columns' keys: arrows between and within the columns, Enter picks; typ
   d3 = dumped (&mut doc) (&ctx)
   assert! \-> has_class (&d3) "cols-host:muninn" "on" && has_class (&d3) "cols-agent:stig" "on"
   _ = key_hit (&mut doc) (&ctx) "ArrowRight" ""
-  _ = key_hit (&mut doc) (&ctx) "ArrowUp" ""
+  _ = key_hit (&mut doc) (&ctx) "ArrowDown" ""
   d4 = dumped (&mut doc) (&ctx)
   assert! \-> has_class (&d4) "cols-new" "at" && has_class (&d4) "cols-agent:stig" "on"
+  -- Enter on New session starts one: no form opens.
   _ = key_hit (&mut doc) (&ctx) "Enter" ""
-  form = dumped (&mut doc) (&ctx)
-  assert_eq! \-> text_of (&form) "cols-new-title" \-> "New session on muninn"
-  -- In a field V is a letter, the arrows are the caret's.
-  _ = clicked (&mut doc) (&ctx) "#cols-new-branch"
-  _ = typed_in (&mut doc) (&ctx) "v"
-  _ = key_hit (&mut doc) (&ctx) "ArrowDown" ""
-  typed = dumped (&mut doc) (&ctx)
-  assert_eq! \-> text_of (&typed) "cols-new-branch" \-> "v"
-  assert! \-> (node_in (&typed) "columns").is_some () && has_class (&typed) "cols-new" "at"
+  started = dumped (&mut doc) (&ctx)
+  assert! \-> (node_in (&started) "cols-new-form").is_none () && (node_in (&started) "columns").is_some ()
   _ = (made.1.parent ()).map (\dir -> std::fs::remove_dir_all dir)
 
 test "the columns' pane answers a request, denies with a reason, sends the draft, and stops only when asked twice"
@@ -2044,42 +2034,41 @@ test "the columns' pane allows a request; in the past it offers nothing"
   assert! \-> (node_in (&past) "cols-new").is_none () && (node_in (&past) "composer-agent:s2").is_none () && (node_in (&past) "hot:send:agent:s2").is_none ()
   _ = (made.1.parent ()).map (\dir -> std::fs::remove_dir_all dir)
 
-test "New session: the form starts one in the host's idle slot and keeps the directory; no idle slot, no start"
+test "New session starts one in the host's idle slot; no idle slot, no start; the form starts one on its branch and keeps the directory"
   ctx = evening_ctx ()
   made = columns_doc (&ctx) "column-new"
   mut doc = made.0
   dirs = made.1.with_file_name "dirs"
-  -- drakkar has no idle slot: the form says so, and Start starts nothing.
+  -- drakkar has no idle slot: New session starts nothing, and no form opens.
   _ = clicked (&mut doc) (&ctx) "#cols-new"
+  _ = advanced_by (&mut doc) (&ctx) 50
   none = dumped (&mut doc) (&ctx)
-  assert_eq! \-> text_of (&none) "cols-new-title" \-> "New session on drakkar"
-  assert_eq! \-> text_of (&none) "cols-new-none" \-> "No free VM slot on drakkar. Sessions on demand need vpilot support (coming)."
-  assert! \-> has_class (&none) "cols-start" "off" && has_class (&none) "cols-new" "on"
-  assert_eq! \-> text_of (&none) "cols-new-dir" \-> "~/.dotfiles"
+  assert! \-> (node_in (&none) "cols-new-form").is_none () && !dirs.exists ()
+  assert_eq! \-> text_of (&none) "col-count-1" \-> "5"
+  -- muninn has one: the session comes up picked, its composer empty.
+  _ = clicked (&mut doc) (&ctx) "#cols-host:muninn"
+  _ = clicked (&mut doc) (&ctx) "#cols-new"
+  _ = advanced_by (&mut doc) (&ctx) 50
+  up = dumped (&mut doc) (&ctx)
+  assert! \-> (node_in (&up) "cols-new-form").is_none () && has_class (&up) "cols-host:muninn" "on"
+  assert_eq! \-> text_of (&up) "col-count-1" \-> "2"
+  -- No slot is idle there now: the form (Start a new session here) says so, and Start starts nothing.
+  _ = clicked (&mut doc) (&ctx) "#cols-agent:stig"
+  _ = clicked (&mut doc) (&ctx) "#hot:cwd:agent:stig"
+  _ = advanced_by (&mut doc) (&ctx) 50
+  _ = clicked (&mut doc) (&ctx) "#hot:newhere:agent:stig"
+  form = dumped (&mut doc) (&ctx)
+  assert_eq! \-> text_of (&form) "cols-new-title" \-> "New session on muninn"
+  assert_eq! \-> text_of (&form) "cols-new-none" \-> "No free VM slot on muninn. Sessions on demand need vpilot support (coming)."
+  assert! \-> has_class (&form) "cols-start" "off"
+  _ = clicked (&mut doc) (&ctx) "#cols-new-branch"
+  _ = typed_in (&mut doc) (&ctx) "fix/y"
   _ = clicked (&mut doc) (&ctx) "#cols-start"
   _ = advanced_by (&mut doc) (&ctx) 50
   still = dumped (&mut doc) (&ctx)
   assert! \-> (node_in (&still) "cols-new-form").is_some () && !dirs.exists ()
   _ = clicked (&mut doc) (&ctx) "#cols-cancel"
   assert! \-> (node_in (&dumped (&mut doc) (&ctx)) "cols-new-form").is_none ()
-  -- muninn has one: Start is there, the session comes up picked, the first prompt its draft.
-  _ = clicked (&mut doc) (&ctx) "#cols-host:muninn"
-  _ = clicked (&mut doc) (&ctx) "#cols-new"
-  free = dumped (&mut doc) (&ctx)
-  assert! \-> (node_in (&free) "cols-new-slot").is_some () && has_class (&free) "cols-start" "pri"
-  _ = clicked (&mut doc) (&ctx) "#cols-new-branch"
-  _ = typed_in (&mut doc) (&ctx) "fix/y"
-  _ = clicked (&mut doc) (&ctx) "#cols-new-prompt"
-  _ = typed_in (&mut doc) (&ctx) "Fix y"
-  _ = clicked (&mut doc) (&ctx) "#cols-start"
-  up = settled_dump (&mut doc) (&ctx) "cols-new-form" false
-  assert_eq! \-> new_draft (&up) \-> Some ("Fix y".to_string ())
-  assert! \-> (node_in (&up) "cols-new-form").is_none () && has_class (&up) "cols-host:muninn" "on"
-  assert_eq! \-> text_of (&up) "col-count-1" \-> "2"
-  assert_eq! \-> crate::columns::dir_kept_in (&dirs) "host:muninn" \-> Some ("~/.dotfiles".to_string ())
-  -- No slot is idle there now.
-  _ = clicked (&mut doc) (&ctx) "#cols-new"
-  assert! \-> (node_in (&dumped (&mut doc) (&ctx)) "cols-new-none").is_some ()
   _ = (made.1.parent ()).map (\dir -> std::fs::remove_dir_all dir)
 
 @cfg test

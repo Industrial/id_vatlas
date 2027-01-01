@@ -225,6 +225,49 @@ batch_acted hub act_now =
   (crate::nav::batch_targets (&a) act_now).into_iter ().for_each (\n -> acted hub n act_now)
   ()
 
+-- New session pressed for a host (the last row of its sessions in the
+-- Columns view, and of its list in the Graph view): a session starts in
+-- its idle VM slot, in the directory last used there, and comes up picked;
+-- with no idle slot the status bar says so (`columns::fresh_begun`,
+-- `fresh_refused`). The Dioxus shell's is src/dx_columns.vlt, `fresh`.
+pub new_session : &Hub -> &str -> ()
+new_session hub host = launched (new_sessioning hub host)
+
+pub new_sessioning : &Hub -> &str -> Effect () Never HNil
+new_sessioning hub host =
+  a0 = read hub
+  | (crate::columns::free_slot (&a0) host) is Some slot =
+    dir = crate::columns::fresh_dir (&hub.wiring.shared) host
+    changed hub (\s -> crate::columns::fresh_begun s (&slot.id))
+    slot_launch hub (&slot) "" (&dir)
+  | _ =
+    changed hub (\s -> crate::columns::fresh_refused s host)
+    succeed (())
+
+-- A session launched in `slot`, on `branch` (empty: one of its own), in
+-- `dir`; the status bar says how it went, and a refusal takes the pending
+-- start back (`columns::unstarted`). New session's and the form's Start's.
+pub slot_launch : &Hub -> &Node -> &str -> &str -> Effect () Never HNil
+slot_launch hub slot branch dir =
+  label = "Start session on {slot.label}"
+  to = hub.wiring.commands.0.name_for (slot.id.clone ())
+  there = crate::columns::expanded dir (crate::app::home_dir ())
+  eff = hub.wiring.commands.0.launch (slot.id.clone ()) (branch.trim ().to_string ()) there
+  into = hub.clone ()
+  (eff.exit ()).map (move \e -> start_answered (&into) (&label) (&to) e)
+
+start_answered : &Hub -> &str -> &str -> Exit () CommandError -> ()
+start_answered hub label to e =
+  result = crate::commands::outcome e
+  failed = result.is_err ()
+  words = crate::commands::said label to result
+  changed hub (\s -> refused_if (with_status s (words.clone ())) failed)
+  ()
+
+pub refused_if : Atlas -> bool -> Atlas
+refused_if a failed =
+  | failed = crate::columns::unstarted a
+  | _      = a
 -- The evening demo in the Columns view with s2 picked (its chat in the
 -- pane), and where a hotspot of it is.
 @cfg test
@@ -315,3 +358,14 @@ test "a given state fetches nothing; a long text and a partial land in the chat;
   assert! \-> (ended_in c ("agent:s2".to_string ())).chat.partials.get ("agent:s2") != Some (&"Writing".to_string ())
   w = asking a (&["feed".to_string ()].to_vec ()) (&[("agent:s2".to_string (), "s2".to_string ())].to_vec ())
   assert! \-> w.chat != (read (&hub)).chat
+
+test "New session starts in the host's idle slot and the session comes up picked; with none idle the status bar says so"
+  hub = crate::egui_edge::quiet_hub "evening"
+  changed (&hub) (\a -> crate::state::with_mode a crate::state::ViewMode::Columns)
+  ran (new_sessioning (&hub) "host:muninn")
+  a = read (&hub)
+  assert_eq! \-> a.cols.pane \-> crate::columns::Pane::Chat
+  assert! \-> a.status.contains "Start session on"
+  ran (new_sessioning (&hub) "host:drakkar")
+  assert! \-> (read (&hub)).status.contains "No free VM slot on drakkar"
+  assert_eq! \-> (refused_if (read (&hub)) true).cols.pane \-> crate::columns::Pane::New
