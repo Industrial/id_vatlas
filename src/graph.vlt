@@ -241,8 +241,9 @@ view_of set at =
     props = Vec::new (),
     since = at,
   }))).collect () : BTreeMap String Edge
-  derived = (by.iter ().filter_map (\p -> derived_repo (&by) (&nodes) p.0 p.1 at)).collect () : Vec (String, Edge)
-  prs = (by.iter ().filter_map (\p -> pr_repo (&by) (&nodes) p.0 p.1 at)).collect () : Vec (String, Edge)
+  repos = shown_repos (&by) (&nodes)
+  derived = (by.iter ().filter_map (\p -> derived_repo (&repos) (&nodes) p.0 p.1 at)).collect () : Vec (String, Edge)
+  prs = (by.iter ().filter_map (\p -> pr_repo (&by) (&repos) (&nodes) p.0 p.1 at)).collect () : Vec (String, Edge)
   (nodes, (((edges.into_iter ()).chain derived).chain prs).collect ())
 
 -- A pull request `part_of` its repository, as a branch is: vpilot says a
@@ -251,16 +252,16 @@ view_of set at =
 -- whose path or clone URL ends in NAME); a url that names none vatlas knows
 -- leaves it elsewhere. Without a url, it is the repository of the branch
 -- the session that opened it is on.
-pr_repo : &BTreeMap String (Vec Stmt) -> &BTreeMap String Node -> &String -> &Vec Stmt -> i64 -> Option (String, Edge)
-pr_repo by nodes id stmts at =
-  pr = nodes.contains_key (id.as_str ()) && kind_in stmts == Some ("PullRequest".to_string ()) && (out stmts "part_of").is_none ()
-  url = (lit stmts "url").unwrap_or_default ()
-  repos = ((by.iter ().filter (\p -> nodes.contains_key (p.0.as_str ()) && kind_in p.1 == Some ("Repository".to_string ()))).filter_map (\p -> (lit p.1 "path").map (\path -> (path, p.0.clone ())))).collect () : Vec (String, String)
-  named = (url_repo (&url)).map (\n -> repo_named (&repos) (&n))
-  repo =
-    | named is Some found = found
-    | _                   = opener_repo by nodes id
-  (repo.filter (\_r -> pr)).map (\r -> linked_edge id (&r) "part_of" at)
+pr_repo : &BTreeMap String (Vec Stmt) -> &[(String, String)] -> &BTreeMap String Node -> &String -> &Vec Stmt -> i64 -> Option (String, Edge)
+pr_repo by repos nodes id stmts at =
+  | !nodes.contains_key (id.as_str ()) || kind_in stmts != Some ("PullRequest".to_string ()) || (out stmts "part_of").is_some () = None
+  | _ =
+    url = (lit stmts "url").unwrap_or_default ()
+    named = (url_repo (&url)).map (\n -> repo_named repos (&n))
+    repo =
+      | named is Some found = found
+      | _                   = opener_repo by nodes id
+    repo.map (\r -> linked_edge id (&r) "part_of" at)
 
 -- Of the shown repositories (path, id), the one NAME is.
 repo_named : &[(String, String)] -> &str -> Option String
@@ -292,19 +293,25 @@ linked_edge from to pred at =
     since = at,
   })
 
+-- The shown repositories, as (path, id): found once per view, not once per
+-- entity (that was every entity against every entity at every change).
+shown_repos : &BTreeMap String (Vec Stmt) -> &BTreeMap String Node -> Vec (String, String)
+shown_repos by nodes = ((by.iter ().filter (\p -> nodes.contains_key (p.0.as_str ()) && kind_in p.1 == Some ("Repository".to_string ()))).filter_map (\p -> (lit p.1 "path").map (\path -> (path, p.0.clone ())))).collect ()
+
 -- A session's link to its repository when no branch makes it. vpilot links
 -- a session to its repository through its branch (`on_branch`, the branch
 -- `part_of` the repository); a session on no branch yet (one started in the
 -- repository's own directory) has no edge to it at all, and its repository
 -- would look like one no session touches. So such a session `works_in` the
 -- shown repository its directory is, or is under (the nearest one).
-derived_repo : &BTreeMap String (Vec Stmt) -> &BTreeMap String Node -> &String -> &Vec Stmt -> i64 -> Option (String, Edge)
-derived_repo by nodes id stmts at =
-  dir = (lit stmts "dir").unwrap_or_default ()
-  session = nodes.contains_key (id.as_str ()) && kind_in stmts == Some ("Session".to_string ()) && (out stmts "on_branch").is_none ()
-  repos = ((by.iter ().filter (\p -> session && nodes.contains_key (p.0.as_str ()) && kind_in p.1 == Some ("Repository".to_string ()))).filter_map (\p -> (lit p.1 "path").map (\path -> (path, p.0.clone ())))).filter (\p -> under (&dir) (&p.0))
-  nearest = repos.max_by_key (\p -> p.0.len ())
-  nearest.map (\p -> repo_edge id (&p.1) at)
+
+derived_repo : &[(String, String)] -> &BTreeMap String Node -> &String -> &Vec Stmt -> i64 -> Option (String, Edge)
+derived_repo repos nodes id stmts at =
+  | !nodes.contains_key (id.as_str ()) || kind_in stmts != Some ("Session".to_string ()) || (out stmts "on_branch").is_some () = None
+  | _ =
+    dir = (lit stmts "dir").unwrap_or_default ()
+    nearest = ((repos.iter ()).filter (\p -> under (&dir) (&p.0))).max_by_key (\p -> p.0.len ())
+    nearest.map (\p -> repo_edge id (&p.1) at)
 
 -- Whether `dir` is the directory `path`, or one under it.
 under : &str -> &str -> bool
