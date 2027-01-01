@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.1
+
+### Fixes and other changes
+
+- chore(deps): bump id_vpilot to v0.14.0 (#94) (5de5c03)
+
 ## 0.15.0
 
 ### Features
