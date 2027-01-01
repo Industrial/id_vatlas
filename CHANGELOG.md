@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.0
+
+### Features
+
+- feat(egui): phase 2 (b), the Graph view's interaction (#91) (68456a7)
+
 ## 0.14.0
 
 ### Features
