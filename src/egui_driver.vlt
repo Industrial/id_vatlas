@@ -90,14 +90,14 @@ probe_from found a =
     attrs,
   }
 
--- Every node of the dump: the shell's elements, then the canvas's, then
--- the notices kept.
+-- Every node of the dump: the shell's elements, then the canvas's (in the
+-- Columns view the pane's chat: its hotspots and its text), then the
+-- notices kept.
 pub probes : &Rig -> &Ctx -> Vec Probe
 probes rig ctx =
   a = crate::egui_edge::read (&rig.harness.state ().hub)
   mut out = (((under (rig.harness.kittest_state ().root ())).iter ()).map (\f -> probe_from f (&a))).collect () : Vec Probe
-  | a.mode == crate::state::ViewMode::Graph =
-    out.extend (canvas_probes (&a) (canvas_left ()) (canvas_top ()))
+  out.extend (canvas_probes (&a) (canvas_left ()) (canvas_top ()))
   kept = (ctx.wiring.shared.lock ().map (\s -> s.notices.clone ())).unwrap_or_default ()
   out.extend (notice_probes (&kept) (f64::from rig.width))
   out
