@@ -353,9 +353,10 @@ test "a label in an id is lower case, its words joined"
   assert_eq! \-> id_slug "Pull requests" \-> "pull-requests"
   assert_eq! \-> id_slug "Host" \-> "host"
 
--- A status that is an error (a failed or refused command, a lost source).
+-- A status that is an error (a failed or refused command, a lost source, a
+-- start with no free slot).
 pub is_error : &str -> bool
-is_error s = s.contains ("failed") || s.contains ("refused") || s.starts_with ("no ")
+is_error s = s.contains ("failed") || s.contains ("refused") || s.starts_with ("no ") || s.starts_with ("No free VM slot")
 
 -- The status for a long text the source could not give: an error, so the
 -- status bar shows it (the chat keeps "…" in its place).
@@ -387,6 +388,9 @@ test "a rewind the source could not answer is an error the status bar shows"
 test "a long text that could not be fetched is an error the status bar shows"
   assert! \-> is_error (&blob_failed "ab12" "Unreachable(HTTP 404)")
   assert! \-> (blob_failed "ab12" "x").starts_with "blob ab12 failed"
+
+test "a host's add button with no free slot is an error the status bar shows"
+  assert! \-> is_error (&crate::columns::no_slot_line "muninn")
 
 -- The error to show for a status, given the last one seen (its number and
 -- text): one that is an error and was not seen, by number or text.

@@ -203,10 +203,17 @@ test "a headless screenshot of vpilot's sessions shows the host, the sessions an
     ...demo_wiring crate::lens::Lens::WaitingOnMe None 1000.0 640.0
   }
   s = (shot w 1320 860).expect "a shot"
-  -- Host, two sessions, the slot; the request is inside its session.
+  -- Host, two sessions in its list; the request is inside its session.
   assert_eq! \-> s.atlas.layout.owner.get ("perm:v1-2") \-> Some (&"agent:v1-2".to_string ())
   assert! \-> s.atlas.layout.bodies.contains_key ("agent:v1-2")
-  assert! \-> colours_in (&s) 1010 50 1310 400 > 8
+  host = &s.atlas.layout.bodies["host:drakkar"]
+  p = crate::view::to_screen (&s.atlas.camera) host.x host.y
+  q = crate::view::to_screen (&s.atlas.camera) (host.x + host.w) (host.y + host.h)
+  x0 = ((p.0 + s.canvas.0).max 0.0) as u32
+  y0 = ((p.1 + s.canvas.1).max 0.0) as u32
+  x1 = ((q.0 + s.canvas.0).min 1319.0) as u32
+  y1 = ((q.1 + s.canvas.1).min 859.0) as u32
+  assert! \-> x1 > x0 + 100 && y1 > y0 + 100 && colours_in (&s) x0 y0 x1 y1 > 8
   bg = crate::scene::canvas_bg ()
   a2 = &s.atlas
   centres = card_centres a2

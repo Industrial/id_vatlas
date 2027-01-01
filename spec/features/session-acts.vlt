@@ -49,9 +49,9 @@ open_idle fixture = [
   sees "#hot:stop:agent:$S",
 ].to_vec ()
 
--- changes/0001-slot-start.vlt (proposed): "Start a session in slot N" starts
--- a session there, so the slot is no longer empty and the button goes. Today
--- the click runs nothing, so this runs expected-fail.
+-- changes/0001-slot-start.vlt, then 0707-host-list.vlt: a host's idle slot
+-- is no box of its own any more; the host's add button starts a session in
+-- it, so the host has no idle slot left and the next click says so.
 slot_start : Scenario
 slot_start =
   steps = [
@@ -62,11 +62,14 @@ slot_start =
     given_act (click "#node:host:muninn"),
     given_act (click "#level-host"),
     settle 400,
-    sees "#hot:start:slot:muninn/agent-2",
-    clicks (&["slot.start"]) "#hot:start:slot:muninn/agent-2",
-    lacks_node "#hot:start:slot:muninn/agent-2",
+    sees "#hot:new:host:muninn",
+    clicks (&["host.add@=free-slot"]) "#hot:new:host:muninn",
+    shows (contains "running · turn 0"),
+    settle 300,
+    given_act (click "#hot:new:host:muninn"),
+    shows (contains "No free VM slot on muninn"),
   ].to_vec ()
-  scenario "start" "Start a session in an empty slot starts one there" steps
+  scenario "start" "the host's add button starts a session in its idle slot" steps
 
 -- An open card's Fork: a new session beside it, waiting as it does, named
 -- after it.
@@ -109,7 +112,7 @@ stop_arm =
     lacks_node "#hot:stop!:agent:s2",
     has ".card.agent.waiting.open",
     shows (count ".card.agent.stopped" 2),
-    shows (count ".container.slot.busy" 3),
+    lacks_node ".container",
   ].to_vec ())
   scenario "arm" "Stop arms and shows Stop session; Stop again disarms; the session goes on" steps
 
@@ -297,7 +300,7 @@ drop_open =
 pub area : Feature
 area =
   rules = [
-    rule "slot" "An empty slot's button starts a session in it" ([slot_start ()].to_vec ()),
+    rule "slot" "A host's add button starts a session in its idle slot" ([slot_start ()].to_vec ()),
     rule "fork" "An open card's Fork makes a new session with its conversation" ([card_fork (), card_fork_vpilot ()].to_vec ()),
     rule "stop" "Stop asks first: armed by the icon, done by Stop session" ([stop_arm (), stop_confirm (), stop_request (), stop_confirm_vpilot ()].to_vec ()),
     rule "turn" "A hovered turn's fork, retry and edit branch a new session from it" ([turn_fork (), turn_retry (), turn_edit (), turn_edit_empty ()].to_vec ()),

@@ -270,26 +270,6 @@ popover_deny =
   ].to_vec (), demo_answered ()].concat ()
   scenario "deny" "a selected request's popover: Deny is a plain deny, with no reason field" steps
 
--- An idle slot selected: its popover's Start session starts one there, and
--- the slot is busy.
-popover_start : Scenario
-popover_start =
-  steps = [
-    given_fixture "evening",
-    -- The whole fleet in view: muninn is off screen at first.
-    given_act (click "#zoom-fit"),
-    settle 400,
-    sees "#node:slot:muninn/agent-2",
-    has ".slot.idle",
-    given_act (click "#node:slot:muninn/agent-2"),
-    has "#crumb-slot:muninn/agent-2",
-    sees "#popover-start",
-    clicks (&["popover.act@=start"]) "#popover-start",
-    lacks_node "#popover-start",
-    lacks_node ".slot.idle",
-  ].to_vec ()
-  scenario "start" "an idle slot's popover: Start session starts one in it" steps
-
 -- "N needs you": a click opens the session that waits longest and flies to
 -- it, its request's buttons on screen; the pill stays while it waits. The
 -- closed card offers Allow once alone (changes/0400): Always is the open
@@ -339,7 +319,7 @@ area =
     rule "allow" "Allow once answers the request; it leaves the card" ([allowed_vpilot (), allowed_demo (), allowed_closed ()].to_vec ()),
     rule "always" "Always for RULE answers the request" ([always_demo (), always_vpilot ()].to_vec ()),
     rule "deny" "Deny with a reason opens a field; Enter denies with what is typed, Esc cancels, a failure keeps it" ([reason_field (), denied_typed (), denied_empty (), denied_vpilot (), denied_failed ()].to_vec ()),
-    rule "popover" "A selected request or idle slot offers its actions in a popover" ([popover_allow (), popover_always (), popover_deny (), popover_start ()].to_vec ()),
+    rule "popover" "A selected request offers its actions in a popover" ([popover_allow (), popover_always (), popover_deny ()].to_vec ()),
     rule "needs" "What needs the person is one click away: the pill, a notification's Show" ([needs_pill (), notified_show ()].to_vec ()),
   ].to_vec ()
   feature "permissions" "A session's permission request, shown and answered" rules

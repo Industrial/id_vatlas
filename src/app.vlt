@@ -1089,6 +1089,9 @@ test "the window opens the target framed as its picture, at whatever size it is 
 -- bar (its 52 px) as it was over the whole frame (now: lenses 3.1 %,
 -- history 4.1 %, an open card's files being rows under their folder), and
 -- over the whole frame to a point more (lenses 3.9 %, history 4.8 %).
+-- changes/0707-host-list redrew the pictures where the host list changed
+-- the board (the old and new code's shots differ there); now under the
+-- bar: lenses 0.4 %, history 1.0 %.
 test "the Lenses and History boards match Target-Lenses.png and Target-History.png"
   boards = [("lenses", "Target-Lenses"), ("history", "Target-History")]
   offs = (boards.iter ().map (\b -> board_off b.0 b.1 0)).collect () : Vec f64

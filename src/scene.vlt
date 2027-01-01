@@ -7,8 +7,8 @@
 --
 -- Semantic zoom: the zoom picks a level of detail, and every box is drawn at
 -- that level; it never decides whether a box is drawn. Far out (fleet) a
--- session is a state icon in its host's region; then (hosts) slots appear as
--- dashed containers and sessions as pills; then (glance) a session is a card
+-- session is a state icon in its host's region; then (hosts) sessions are
+-- pills in their host's list, under it its add button; then (glance) a session is a card
 -- with its state, title, latest line and todo; an opened session
 -- (double-click) is its whole chat (open), and close up its tool calls show
 -- their output (deep). Only what is on screen is marked (culling); text
@@ -178,7 +178,6 @@ marks_with g v l c selected opened now chat sys at =
     edge_marks (&mut out) (&mut over) g v l c (&seen) opened now (&rows)
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Region)).for_each (\kv -> region_marks (&mut out) g l kv.0 kv.1 c d)
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Region)).for_each (\kv -> region_figures (&mut out) g kv.0 kv.1 c d sys at)
-  (bodies.iter ().filter (\kv -> kv.1.role == Role::Container)).for_each (\kv -> container_marks (&mut out) g l kv.0 kv.1 c d (!chat.past))
   out.extend (over)
   -- A host that is its summary (far out) says what is in it there: its
   -- sessions and chips draw nothing of their own, and the chain no arrow.
@@ -188,6 +187,7 @@ marks_with g v l c selected opened now chat sys at =
     chain_marks (&mut out) l c (&selected) (&seen)
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Chip && !in_told l (&told) kv.0)).for_each (\kv -> chip_marks (&mut out) g kv.0 kv.1 c d)
   (bodies.iter ().filter (\kv -> kv.1.role == Role::Folder && !in_told l (&told) kv.0)).for_each (\kv -> folder_marks (&mut out) l kv.0 kv.1 c d)
+  (bodies.iter ().filter (\kv -> kv.1.role == Role::Add && !in_told l (&told) kv.0)).for_each (\kv -> add_marks (&mut out) kv.0 kv.1 c d (!chat.past))
   (cards.into_iter ().filter (\cm -> !in_told l (&told) (&cm.0))).for_each (\cm -> out.extend (cm.1))
   shown = (selected.as_ref ().filter (\id -> !opened.contains (id.as_str ()))).and_then (\id -> l.bodies.get (id.as_str ()))
   | shown is Some b =
@@ -739,34 +739,22 @@ folder_marks out l id b c d =
     text_end out (s.0 + s.2 - 10.0 * z) cy (11.0 * z) (faint ()) (&"{count}") 400
     out.push (Hot s.0 s.1 s.2 s.3 "dir:{row}")
   ()
--- A slot: a dashed outline with its label sitting on the top border; an
--- empty one is the button that starts a session there. A host's own
--- sessions have no outline, nor has a plain slot (its label is empty).
-container_marks : &mut Vec Mark -> &Graph -> &Layout -> &String -> &Body -> &Camera -> Detail -> bool -> ()
-container_marks out g l id b c d acts =
-  bare = !(l.bodies.values ().any (\x -> x.parent.as_deref () == Some (id.as_str ())))
+-- A host list's add button, under its last session: a dashed outline,
+-- "+ New session" in its middle; a click starts a session on the host
+-- (`hot new`). Not in the past (`acts` false): the past starts nothing.
+add_marks : &mut Vec Mark -> &String -> &Body -> &Camera -> Detail -> bool -> ()
+add_marks out id b c d acts =
   z = c.zoom
-  | d >= Hosts && !id.starts_with "group:" && !b.label.is_empty () =
+  | d >= Hosts && acts =
     s = screen_box b c
-    out.push (Rect s.0 s.1 (s.2 + 2.0) (s.3 + 2.0) (11.0 * z) 0x00000000 (line2 ()) 1.0 true)
-    -- Not in the past (`acts` false): an empty slot there is only empty.
-    | bare && d >= Glance && acts =
-      num =((g.nodes.get (id.as_str ())).and_then (\n -> node_prop n "slot")).unwrap_or ((id.trim_start_matches "slot:").to_string ())
-      text = "Start a session in slot {num}"
-      size = 12.0 * z
-      w = tw (&text) size 400 + 20.0 * z
-      x0 = s.0 + (s.2 - w) / 2.0
-      icon_at out Icon::Plus x0 (s.1 + s.3 / 2.0 - 7.0 * z) (14.0 * z) (faint ())
-      text_at out (x0 + 20.0 * z) (s.1 + s.3 / 2.0) size (faint ()) (&text) 400 (s.2 - 20.0)
-      out.push (Hot s.0 s.1 s.2 s.3 "start:{id}")
-    | !bare && 11.0 * z >= 9.0 =
-      size = 11.0 * z
-      tx = s.0 + 12.0 * z
-      label = fitted_text (&b.label) (s.2 - 60.0 * z) size
-      w = 6.0 * z + 14.0 * z + 5.0 * z + tw (&label) size 400 + 6.0 * z
-      out.push (Rect tx (s.1 - 9.0 * z) w (18.0 * z) 0.0 (bg ()) 0x00000000 0.0 false)
-      icon_at out Icon::SlotIcon (tx + 6.0 * z) (s.1 - 7.0 * z) (14.0 * z) (faint ())
-      out.push (Text (tx + 25.0 * z) s.1 size (faint ()) label 400 Align::Start)
+    out.push (Rect s.0 s.1 s.2 s.3 (9.0 * z) 0x00000000 (line2 ()) 1.0 true)
+    size = 12.0 * z
+    w = tw (&b.label) size 500 + 20.0 * z
+    x0 = s.0 + (s.2 - w) / 2.0
+    icon_at out Icon::Plus x0 (s.1 + s.3 / 2.0 - 7.0 * z) (14.0 * z) (mute ())
+    text_at out (x0 + 20.0 * z) (s.1 + s.3 / 2.0) size (mute ()) (&b.label) 500 (s.2 - 20.0)
+    host = id.trim_start_matches "new:"
+    out.push (Hot s.0 s.1 s.2 s.3 "new:{host}")
   ()
 
 -- A chip: a thing a session touched (a branch, a file), or what lives
@@ -2699,7 +2687,8 @@ test "the zoom picks the level of detail"
   assert_eq! \-> card_detail Deep false \-> Glance
 
 test "far out a session is a state icon, what needs you glows"
-  ms = at_zoom 0.12
+  -- (So far out that no host is big enough for its summary.)
+  ms = at_zoom 0.08
   dots = (ms.iter ().filter (\m -> matches!(m, Glyph(..)))).count ()
   glows = (ms.iter ().filter (\m -> matches!(m, Glow(..)))).count ()
   sessions = ((design ()).0.nodes.values ().filter (\n -> n.kind == Kind::Agent)).count ()
@@ -2805,9 +2794,10 @@ test "the chain's arrows: one per link, its head at the left of what is used; th
   mut plain = Vec::new ()
   chain_marks (&mut plain) l (&cam) (&None) (&all)
   assert_eq! \-> (l.chain.len (), heads (&plain) (crate::theme::edge ())) \-> (21, 21)
-  -- Each a bend; the four that leave a card first run level to the gap, as
-  -- do the thirteen to a file's row (set in under its folder's).
-  assert_eq! \-> (plain.iter ().filter (\m -> matches!(m, Curve(..)))).count () \-> 21 + 4 + 13
+  -- Each a bend; the thirteen to a file's row (set in under its folder's)
+  -- first run level to the gap. A card's right side is at the gap (no slot
+  -- box around it, changes/0707-host-list): its arrows bend at once.
+  assert_eq! \-> (plain.iter ().filter (\m -> matches!(m, Curve(..)))).count () \-> 21 + 13
   assert! \-> l.chain.iter ().all (\k -> k.lane.is_none ())
   -- A head's tip is on the left side of the chip, at its middle; its curve leaves the card's right side.
   repo = screen_box (&l.bodies["repo:id_vatlas"]) (&cam)
@@ -2986,7 +2976,8 @@ test "the model chip carries the effort; only a mode other than default is a chi
   assert_eq! \-> mode_chip (Some ("default".to_string ())) \-> None
   assert_eq! \-> mode_chip (Some ("plan".to_string ())) \-> Some ("plan".to_string ())
 
--- The target morning with s2 open, at 100 %.
+-- The target morning with s2 open, at 100 %, the board's corner where
+-- `--demo target` opens it (src/shot.vlt: 20, 18 off the origin).
 @cfg test
 target_open : Vec Mark
 target_open = target_open_with (&Chat::default ())
@@ -3000,7 +2991,9 @@ target_open_with chat =
   l = laid_out (&g) (&v) (&opened)
   c = crate::view::Camera {
     zoom = 1.0,
-    ...fitted (camera 1384.0 818.0) (&l)
+    x = 1384.0 / 2.0 - 20.0,
+    y = 818.0 / 2.0 - 18.0,
+    ...camera 1384.0 818.0
   }
   marks (&g) (&v) (&l) (&c) None (&opened) (crate::demo::target_now ()) chat
 
@@ -3030,9 +3023,12 @@ target_board =
 -- (changes/0704-graph-chain) left one where the target has it: "on branch"
 -- and "edited" are arrows without words now, and "opened" leaves from the
 -- branch's chip, which is in the chain's column and no longer beside the card.
+-- With no slot box round drakkar's sessions (changes/0707-host-list) the
+-- card and its subagent sit 8 left and 18 up of the target's, and so does
+-- the label (Target.png is redrawn there).
 test "an open card's edge label sits in its curve's bend as in the target"
   ms = crate::state::marks_of (&target_board ().1)
-  want = [("spawned", 580.0, 672.0)]
+  want = [("spawned", 572.0, 654.0)]
   want.iter ().for_each (\w -> label_near (&ms) w.0 w.1 w.2)
   ts = texts (&ms)
   assert! \-> !ts.contains (&"on branch".to_string ()) && !ts.contains (&"edited".to_string ())
@@ -3065,7 +3061,9 @@ test "a change note's colours: a count with passed or failed takes its colour, o
 -- The board as `atlas --screenshot F --demo target --size 1440x900` draws
 -- it, against docs/mockups/target/Target.png: over the canvas, at most this
 -- share of pixels may be off by more than 24 in a channel (0.8.0: 8.0 %,
--- after the scene stream's fixes 4.5 %: antialiased text never matches).
+-- after the scene stream's fixes 4.5 %: antialiased text never matches;
+-- changes/0707-host-list redrew the picture where the host list changed
+-- the board: 0.3 %).
 test "the target board's canvas matches Target.png"
   board = target_board ()
   s = (crate::app::shot_by crate::cli::Shell::Dioxus (crate::wiring::Wiring { initial = board.1, ...board.0 }) 1440 900).expect "a shot"
@@ -4093,7 +4091,8 @@ test "the whole canvas with figures: the blocks at the host level, none of their
   }) None (&BTreeSet::new ()) at (&Chat::default ()) (&f.3) at
   near = shot 0.67
   assert! \-> says (&near) "CPU" && says (&near) "42/64 GB" && says (&near) "stale · 45s ago"
-  far = shot 0.2
+  -- (Farther than a summary with room for figure rows: drakkar's one list is tall.)
+  far = shot 0.12
   assert! \-> !says (&far) "CPU" && !(texts (&far)).iter ().any (\t -> t.starts_with "stale")
   -- Every host is still named, beside its bars.
   assert! \-> says (&far) "drakkar" && says (&far) "muninn" && says (&far) "mimir"

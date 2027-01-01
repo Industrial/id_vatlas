@@ -293,6 +293,7 @@ role_name r =
   | *r == Role::Card      = "card".to_string ()
   | *r == Role::Chip      = "chip".to_string ()
   | *r == Role::Folder    = "folder".to_string ()
+  | *r == Role::Add       = "add".to_string ()
   | _                     = "content".to_string ()
 
 hot_probe : &Mark -> &Camera -> f64 -> f64 -> Option Probe

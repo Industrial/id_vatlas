@@ -167,7 +167,7 @@ sessions a host =
   out.sort_by_key (\n -> (state_rank (session_state n), n.since, n.id.clone ()))
   out
 
-state_rank : &str -> u8
+pub state_rank : &str -> u8
 state_rank st =
   | st == "waiting" = 0
   | st == "running" = 1

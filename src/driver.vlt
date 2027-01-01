@@ -486,7 +486,8 @@ test "click: a card twice opens it in place, its chat's hotspots appear"
   ctx = evening_ctx ()
   mut doc = headless (&ctx) 1440 900
   d0 = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"
-  assert! \-> (node_in (&d0) "hot:allow:perm:s2/2").is_none ()
+  -- Closed, the card has no chat: no Stop (its Allow once shows when the fit is close enough).
+  assert! \-> (node_in (&d0) "hot:stop:agent:s2").is_none ()
   c1 = ask (&mut doc) (&ctx) "{{\"click\":{{\"sel\":\"#node:agent:s2\"}}}}"
   assert_eq! \-> c1["ok"] \-> true
   d1 = ask (&mut doc) (&ctx) "{{\"dump\":{{}}}}"

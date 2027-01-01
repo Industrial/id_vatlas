@@ -188,7 +188,7 @@ handlers = [
   handler "history.scrub.drag" "src/ui.vlt:history_drawer" "onmousemove" (&["scrubbing", "=released-elsewhere"]) "drag the playhead: rewinds once per minute moved; the button found up ends the scrub",
   handler "history.scrub.end" "src/ui.vlt:history_drawer" "onmouseup" (&["=at-end", "=earlier"]) "release: live again at the end of the track, else rewound there",
   -- The popover under a selected thing that is not a session.
-  handler "popover.act" "src/ui.vlt:popover" "onclick" (&["=allow", "=always", "=deny", "=start"]) "an action button of the selected request or slot",
+  handler "popover.act" "src/ui.vlt:popover" "onclick" (&["=allow", "=always", "=deny"]) "an action button of the selected request",
   -- A request has no box of its own: its popover goes where its Allow once is drawn (src/nav.vlt).
   handler "popover.request" "src/nav.vlt:request_popover" "hot allow" (&["open"]) "a selected request's popover sits under its answers in the open thread: its answers again, as buttons",
   -- Nothing to show.
@@ -228,7 +228,7 @@ hotspots : Vec Entry
 hotspots = [
   handler "canvas.minimap" "src/scene.vlt:minimap_marks" "hot minimap" (&[]) "a click on the minimap moves the camera there",
   handler "files.folder" "src/scene.vlt:folder_marks" "hot dir" (&["=open", "=closed"]) "a folder's row among the files a host's sessions use (the chain's last column, when it is long): a click puts its files away, the next shows them",
-  handler "slot.start" "src/scene.vlt:container_marks" "hot start" (&[]) "Start a session in slot N: a click starts one there (not drawn while History has rewound)",
+  handler "host.add" "src/scene.vlt:add_marks" "hot new" (&["=free-slot", "=no-slot"]) "a host list's add button: a click starts a session in the host's idle slot, or says there is none (not drawn while History has rewound)",
   handler "card.allow" "src/scene.vlt:glance_marks" "hot allow" (&["waiting-answer"]) "a closed card's Allow once answers its pending request",
   handler "card.fork" "src/scene.vlt:open_marks" "hot fork" (&["open"]) "an open card's Fork: a new session with its conversation",
   handler "card.stop.arm" "src/scene.vlt:open_marks" "hot stop" (&["=disarmed", "armed"]) "an open card's Stop arms (again: disarms); it never stops by itself",
