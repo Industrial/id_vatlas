@@ -1,0 +1,147 @@
+-- The jump palette (⌘K, or the search box): a text box over the canvas's
+-- top, how many hits the query has, and the hits (src/nav.vlt, `search`).
+-- Enter flies to the first, a click to the one clicked, Esc closes it
+-- (src/ui.vlt's `palette`, assets/atlas.css's `.palette`).
+
+import crate::egui_box::{Part, Piece, piece, shown as put, size_of, word}
+import crate::egui_drawers::{ground, prompt_high, text_box}
+import crate::egui_edge::changed
+import crate::egui_ids::{el, named}
+import crate::egui_paint::area
+import crate::egui_shell::Shell
+import crate::nav::Hit
+import crate::state::Atlas
+import crate::theme::{faint, fg, line2, mute, panel}
+
+-- The palette's width, and inside its padding and outline.
+wide : f64
+wide = 560.0
+
+inner : f64
+inner = 560.0 - 22.0
+
+-- How many hits are listed at most.
+most : usize
+most = 12
+
+-- What the palette says under the box.
+pub count_of : usize -> &str -> String
+count_of n q = "{n} for “{q}” · Enter jumps to the first · Esc closes"
+
+-- A hit: its kind, its label, a snippet of its text (cut where it ends).
+pub hit_row : &Hit -> bool -> Piece
+hit_row h hovered =
+  kind = Piece {
+    wide = Some 70.0,
+    ...piece (el "" "span" "k") ([word (&h.kind) 11.0 400 (faint ()), Part::Grow].to_vec ())
+  }
+  snip = Piece {
+    gives = true,
+    ...piece (el "" "span" "snip") ([word (&h.snippet) 12.5 400 (mute ()), Part::Grow].to_vec ())
+  }
+  Piece {
+    wide = Some (inner ()),
+    pad = (8.0, 5.0, 8.0, 5.0),
+    gap = 8.0,
+    radius = 6.0,
+    fill = crate::egui_shell::pick hovered (crate::theme::raised ()) 0,
+    clicks = true,
+    ...piece (el (&"hit-{h.id}") "div" "hit") ([Part::Sub kind, word (&h.label) 12.5 600 (fg ()), Part::Sub snip, Part::Grow].to_vec ())
+  }
+
+-- The lines under the box: the count, the hits, and that nothing matches.
+pub listed : &str -> &[Hit] -> Vec Piece
+listed q hits =
+  count = Piece {
+    wide = Some (inner ()),
+    pad = (8.0, 2.0, 8.0, 2.0),
+    ...piece (el "palette-count" "div" "count") ([word (&count_of (hits.len ()) q) 11.0 400 (faint ()), Part::Grow].to_vec ())
+  }
+  mut out = [count].to_vec ()
+  out.extend (hits.iter ().map (\h -> hit_row h false))
+  | !q.trim ().is_empty () && hits.is_empty () =
+    out.push (Piece {
+      wide = Some (inner ()),
+      ...piece (el "palette-empty" "div" "empty") ([word "Nothing matches." 12.5 400 (mute ()), Part::Grow].to_vec ())
+    })
+  out
+
+-- The palette while it is open, over the canvas's top in the middle.
+pub shown : &mut egui::Ui -> &mut Shell -> &Atlas -> egui::Rect -> ()
+shown ui shell a canvas =
+  | (&a.palette) is Some q =
+    hub = shell.hub.clone ()
+    hits = crate::nav::search (crate::state::shown a) (&a.chat) (q.as_str ()) (most ())
+    lines = listed (q.as_str ()) (&hits)
+    box_h = prompt_high (ui.ctx ())
+    gaps = 4.0 * (lines.len () as f64)
+    high = 22.0 + box_h + gaps + crate::egui_drawers::height_of (ui.ctx ()) (&lines)
+    x = (f64::from canvas.min.x + f64::from (canvas.width ()) / 2.0 - 280.0).floor ()
+    y = f64::from canvas.min.y + 24.0
+    frame = area x y (wide ()) high
+    _ = ui.painter ().add (egui::Shape::Rect (egui::epaint::RectShape::new frame 10.0 (crate::egui_look::colour (panel ())) (crate::egui_paint::stroke 1.0 (line2 ())) egui::StrokeKind::Inside))
+    ground ui shell "palette" frame
+    named ui frame (&el "palette" "div" "palette")
+    -- The box keeps the keys while the palette is open.
+    focus = !shell.was.0 || (ui.ctx ().memory (\m -> m.focused ())).is_none ()
+    typed = text_box ui (&el "palette-input" "input" "prompt") (area (x + 11.0) (y + 11.0) (inner ()) box_h) (q.clone ()) "Jump to a session, a message, a file…" focus
+    hit = each_line ui (&lines) (x + 11.0) (y + 11.0 + box_h + 4.0)
+    shell.was := (true, shell.was.1)
+    first = (hits.first ()).map (\h -> h.id.clone ())
+    | typed.0 != *q =
+      text = typed.0.clone ()
+      changed (&hub) (move \n -> crate::nav::with_query n (text.clone ()))
+    | typed.1 && first is Some id =
+      changed (&hub) (move \n -> crate::nav::flown_to n (id.clone ()))
+    | typed.2 =
+      changed (&hub) (\n -> crate::nav::closed_palette n)
+    | (hit.as_ref ()).and_then (\h -> h.strip_prefix "hit-") is Some id =
+      to = id.to_string ()
+      changed (&hub) (move \n -> crate::nav::flown_to n (to.clone ()))
+  | _ =
+    shell.was := (false, shell.was.1)
+  ()
+
+-- The lines one under another, 4 apart: the id clicked.
+each_line : &mut egui::Ui -> &[Piece] -> f64 -> f64 -> Option String
+each_line ui lines x y = (lines.iter ().fold ((None, y)) (\acc p -> line_at (&mut *ui) p x acc)).0
+
+line_at : &mut egui::Ui -> &Piece -> f64 -> (Option String, f64) -> (Option String, f64)
+line_at ui p x acc =
+  s = size_of (ui.ctx ()) p
+  r = area x acc.1 s.0 s.1
+  lit =
+    | p.el.classes == "hit" && ui.rect_contains_pointer r = Piece {
+      fill = crate::theme::raised (),
+      ...p.clone ()
+    }
+    | _ = p.clone ()
+  hit = put ui (&lit) r
+  (acc.0.or hit, acc.1 + s.1 + 4.0)
+
+test "the palette's lines: the count, a row per hit, and that nothing matches"
+  hit = Hit {
+    id = "agent:s2".to_string (),
+    kind = "session".to_string (),
+    label = "s2".to_string (),
+    snippet = "vgateway".to_string (),
+  }
+  ls = listed "vg" (std::slice::from_ref (&hit))
+  assert_eq! \-> ls.len () \-> 2
+  assert_eq! \-> crate::egui_box::words_of (&ls[0]) \-> "1 for “vg” · Enter jumps to the first · Esc closes"
+  assert_eq! \-> ls[1].el.id \-> "hit-agent:s2"
+  assert_eq! \-> crate::egui_box::words_of (&hit_row (&hit) true) \-> "session s2 vgateway"
+  none = listed "zqxj" (&[])
+  assert_eq! \-> none[1].el.id \-> "palette-empty"
+  assert_eq! \-> (listed " " (&[])).len () \-> 1
+
+test "a frame with the palette open names it and its box; closed, nothing"
+  hub = crate::egui_edge::quiet_hub "evening"
+  changed (&hub) (\s -> crate::nav::with_query (crate::nav::opened_palette s) ("vgate".to_string ()))
+  mut sh = crate::egui_shell::shell_of (hub.clone ())
+  a = crate::egui_edge::read (&hub)
+  crate::egui_drawers::framed (&mut sh) (&a) (Vec::new ())
+  assert! \-> sh.was.0
+  shut = crate::nav::closed_palette a
+  crate::egui_drawers::framed (&mut sh) (&shut) (Vec::new ())
+  assert! \-> !sh.was.0

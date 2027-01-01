@@ -305,6 +305,7 @@ events = [
   event "egui.source.blob" "src/egui_acts.vlt:blob_fetch" "source blob" (&["driven"]) "the egui shell's fetch of a long text an open chat needs; a failure in the status bar",
   event "egui.source.partials" "src/egui_acts.vlt:following" "source partials" (&["driven"]) "the egui shell's following of what the assistant is writing, until the stream ends",
   event "source.as-of" "src/ui.vlt:rewind" "source as_of" (&["=answer", "=failed", "=superseded"]) "a rewind's answer: shown unless a newer rewind or live came since",
+  event "egui.source.as-of" "src/egui_history.vlt:rewind" "source as_of" (&["=answer", "=failed", "=superseded"]) "the egui shell's rewind: its answer shown unless a newer rewind or live came since",
   event "source.blob" "src/ui.vlt:fetch_blob" "source blob" (&["=text", "=failed"]) "a long text an open chat needs",
   event "source.partials" "src/ui.vlt:follow_partials" "source partials" (&["=text", "=ended"]) "what the assistant is writing, until the stream ends",
   event "source.blob.screenshot" "src/app.vlt:fetched_now" "source blob" (&["headless"]) "a screenshot's open chats get their long texts first",
