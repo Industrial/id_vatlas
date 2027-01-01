@@ -13,7 +13,7 @@
 import std::io::{BufRead, Write}
 import std::sync::{Arc, Mutex}
 
-import id_effect::{Effect, HNil, Never}
+import id_effect::{Effect, HNil, Never, Queue, Stream, succeed}
 
 import crate::egui_ids::{El, read_back}
 import crate::egui_raster::{Textures, pictured, with_delta}
@@ -66,19 +66,24 @@ under node =
   out
 
 -- An element as the dump says it. The root and the canvas say what is in
--- motion (`data-anim`); the canvas says its camera.
+-- motion (`data-anim`); the canvas says its camera; a drawer its own slide
+-- (`data-anim`) and its offset as the Dioxus shell's inline `style`.
 probe_from : &(El, (f64, f64, f64, f64)) -> &crate::state::Atlas -> Probe
 probe_from found a =
   e = &found.0
   moving = crate::motion::anims (&a.motion)
   of_canvas = ((moving.iter ().filter (\m -> !m.0.starts_with "drawer")).cloned ()).collect () : Vec (String, f64)
+  drawer = drawer_of (e.id.as_str ())
   anim =
     | e.id == "app"    = Some (crate::motion::anim_attr (&moving))
     | e.id == "canvas" = Some (crate::motion::anim_attr (&of_canvas))
+    | drawer.is_some () = Some (crate::motion::anim_attr (&(crate::motion::anims_of (&moving) (e.id.as_str ()))))
     | _                = None
   mut attrs = ((anim.iter ()).map (\s -> ("data-anim".to_string (), s.clone ()))).collect () : Vec (String, String)
   | e.id == "canvas" =
     attrs.push (("camera".to_string (), camera_line (&crate::state::camera_now a)))
+  | drawer is Some d =
+    attrs.push (("style".to_string (), crate::motion::slide_css (crate::state::drawer_now a) d))
   Probe {
     id = e.id.clone (),
     tag = e.tag.clone (),
@@ -90,16 +95,26 @@ probe_from found a =
     attrs,
   }
 
+-- The drawer an element is, by its id.
+drawer_of : &str -> Option crate::state::Drawer
+drawer_of id =
+  | id == "drawer-lenses"  = Some crate::state::Drawer::Lenses
+  | id == "drawer-history" = Some crate::state::Drawer::History
+  | _                      = None
 -- Every node of the dump: the shell's elements, then the canvas's (in the
 -- Columns view the pane's chat: its hotspots and its text), then the
 -- notices kept.
 pub probes : &Rig -> &Ctx -> Vec Probe
-probes rig ctx =
-  a = crate::egui_edge::read (&rig.harness.state ().hub)
-  mut out = (((under (rig.harness.kittest_state ().root ())).iter ()).map (\f -> probe_from f (&a))).collect () : Vec Probe
-  out.extend (canvas_probes (&a) (canvas_left ()) (canvas_top ()))
+probes rig ctx = probes_of (under (rig.harness.kittest_state ().root ())) (&crate::egui_edge::read (&rig.harness.state ().hub)) ctx rig.width
+
+-- The dump's nodes from the elements egui's tree names, the state and the
+-- notices kept, in a window `width` wide.
+pub probes_of : Vec (El, (f64, f64, f64, f64)) -> &crate::state::Atlas -> &Ctx -> u32 -> Vec Probe
+probes_of named a ctx width =
+  mut out = ((named.iter ()).map (\f -> probe_from f a)).collect () : Vec Probe
+  out.extend (canvas_probes a (canvas_left ()) (canvas_top ()))
   kept = (ctx.wiring.shared.lock ().map (\s -> s.notices.clone ())).unwrap_or_default ()
-  out.extend (notice_probes (&kept) (f64::from rig.width))
+  out.extend (notice_probes (&kept) (f64::from width))
   out
 
 found : &Rig -> &Ctx -> &str -> Result Probe String
@@ -108,9 +123,14 @@ found rig ctx sel = (picked (&probes rig ctx) sel).ok_or_else (\-> "nothing matc
 -- Where to point at a node: inside the canvas for what the canvas draws,
 -- inside the window for the rest.
 aimed : &Rig -> &Probe -> (f64, f64)
-aimed rig p =
-  | p.tag == "node" || p.tag == "hot" = aim p (canvas_left (), canvas_top (), f64::from rig.width - canvas_left (), f64::from rig.height - canvas_top () - crate::theme::status_h ())
-  | _ = aim p (0.0, 0.0, f64::from rig.width, f64::from rig.height)
+aimed rig p = aimed_in (rig.width, rig.height) p
+
+pub aimed_in : (u32, u32) -> &Probe -> (f64, f64)
+aimed_in size p =
+  w = f64::from size.0
+  h = f64::from size.1
+  | p.tag == "node" || p.tag == "hot" = aim p (canvas_left (), canvas_top (), w - canvas_left (), h - canvas_top () - crate::theme::status_h ())
+  | _ = aim p (0.0, 0.0, w, h)
 
 at : (f64, f64) -> egui::Pos2
 at p = egui::pos2 (p.0 as f32) (p.1 as f32)
@@ -228,7 +248,8 @@ stepped rig ctx cmd =
   | cmd is Cmd::Move sel =
     p = (found rig ctx (&sel))?
     xy = aimed rig (&p)
-    sent rig ([egui::Event::PointerMoved (at xy)].to_vec ())
+    held = rig.harness.ctx.input (\i -> i.pointer.primary_down ())
+    sent rig (moved_to xy held)
     Ok (ok_json (obj ([("id", serde_json::Value::from (p.id.clone ())), ("at", point xy)].to_vec ())))
   | cmd is Cmd::Drag from to up =
     a = aimed rig (&(found rig ctx (&from))?)
@@ -247,17 +268,36 @@ stepped rig ctx cmd =
     (crate::picture::png_to (&pixels) rig.width rig.height (&path))?
     Ok (ok_json (obj ([("path", serde_json::Value::from path), ("size", serde_json::Value::from ([rig.width, rig.height].to_vec ()))].to_vec ())))
   | cmd is Cmd::Cut why =
-    q = (((ctx.wiring.shared.lock ().ok ()).and_then (\s -> s.cuts.clone ())).ok_or_else (\-> "cut: this source is not held by the driver".to_string ()))?
-    offer = q.try_offer ((why.map Cutting::Failed).unwrap_or Cutting::Ended) : Effect bool Never HNil
-    _ = offer.try_block_on ()
+    answer = (cut_by ctx why)?
     rig.harness.step ()
-    Ok (ok_json (obj (Vec::new ())))
-  | cmd is Cmd::Rewinding r =
-    held = (((ctx.wiring.shared.lock ().ok ()).and_then (\s -> s.rewinds.clone ())).ok_or_else (\-> "rewinds: this source is not held by the driver".to_string ()))?
-    | held.lock () is Ok kept =
-      mut m = kept
-      *m := r
-    Ok (ok_json (obj (Vec::new ())))
+    Ok answer
+  | cmd is Cmd::Rewinding r = rewinds_set ctx r
+
+-- The pointer moved to `xy`, no button held: one still held from a drag
+-- let go outside the window came up there first (the person's button is
+-- up; egui heard nothing of it).
+pub moved_to : (f64, f64) -> bool -> Vec egui::Event
+moved_to xy held =
+  mut out = (held.then_some (button ((-1.0, -1.0)) false egui::Modifiers::NONE)).into_iter ().collect () : Vec egui::Event
+  out.push (egui::Event::PointerMoved (at xy))
+  out
+
+-- The subscription of the source the driver holds ended, or failed.
+cut_by : &Ctx -> Option String -> Result String String
+cut_by ctx why =
+  q = (((ctx.wiring.shared.lock ().ok ()).and_then (\s -> s.cuts.clone ())).ok_or_else (\-> "cut: this source is not held by the driver".to_string ()))?
+  offer = q.try_offer ((why.map Cutting::Failed).unwrap_or Cutting::Ended) : Effect bool Never HNil
+  _ = offer.try_block_on ()
+  Ok (ok_json (obj (Vec::new ())))
+
+-- How the source the driver holds answers a rewind from now on.
+rewinds_set : &Ctx -> crate::probe::Rewinds -> Result String String
+rewinds_set ctx r =
+  held = (((ctx.wiring.shared.lock ().ok ()).and_then (\s -> s.rewinds.clone ())).ok_or_else (\-> "rewinds: this source is not held by the driver".to_string ()))?
+  | held.lock () is Ok kept =
+    mut m = kept
+    *m := r
+  Ok (ok_json (obj (Vec::new ())))
 
 -- One step of the test clock, and its frame.
 ticked : &mut Rig -> &Ctx -> u64 -> ()
@@ -269,10 +309,15 @@ ticked rig ctx ms =
 -- A kept notice is no element: its click is the notification's Show.
 shown_notice : &mut Rig -> &Ctx -> &Probe -> (f64, f64) -> Result String String
 shown_notice rig ctx p xy =
+  answer = (show_offered ctx p xy)?
+  rig.harness.step ()
+  Ok answer
+
+show_offered : &Ctx -> &Probe -> (f64, f64) -> Result String String
+show_offered ctx p xy =
   q = (((ctx.wiring.shared.lock ().ok ()).and_then (\s -> s.shows.clone ())).ok_or_else (\-> "click: this app keeps no notices".to_string ()))?
   offer = q.try_offer ((p.id.trim_start_matches "notice:").to_string ()) : Effect bool Never HNil
   _ = offer.try_block_on ()
-  rig.harness.step ()
   Ok (ok_json (obj ([("id", serde_json::Value::from (p.id.clone ())), ("at", point xy)].to_vec ())))
 
 -- The last frame as pixels.
@@ -302,6 +347,142 @@ said out answer =
   _ = out.write_all ("{answer}\n".as_bytes ())
   _ = out.flush ()
   ()
+
+-- The real window driven (`--test-driver --window`) ---------------------------
+
+-- Where the window's answers go.
+pub type Sink = Arc (Mutex (Box (dyn std::io::Write + Send)))
+
+-- The driver of the real window: a plugin on its context. A line is taken
+-- at a frame's start (the reader offers them to `lines`, None at the end);
+-- what it sends is that frame's input, and its answer is written after the
+-- frames it waits for. A dump is the last frame's AccessKit tree, a
+-- snapshot its shapes on the CPU. The lines' end closes the window.
+pub data Driving
+  pub ctx    Ctx
+  pub lines  (Queue (Option String))
+  pub out    Sink
+  pub size   (u32, u32)
+  -- The answer to the line taken, and how many frames it still waits.
+  pub answer (Option (String, u32))
+  -- The last frame's named elements, shapes and textures.
+  pub named  (Vec (El, (f64, f64, f64, f64)))
+  pub shapes (Vec egui::epaint::ClippedShape)
+  pub tex    Textures
+
+instance egui::Plugin Driving
+  debug_name : &Self -> &'static str
+  debug_name _it = "vatlas test driver"
+  setup : &mut Self -> &egui::Context -> ()
+  setup _it ctx = ctx.enable_accesskit ()
+  input_hook : &mut Self -> &egui::Context -> &mut egui::RawInput -> ()
+  input_hook it ctx input = took_line it ctx input
+  output_hook : &mut Self -> &egui::Context -> &mut egui::FullOutput -> ()
+  output_hook it _ctx out = kept_frame it out
+
+pub driving_of : Ctx -> Queue (Option String) -> Sink -> (u32, u32) -> Driving
+driving_of ctx lines out size = Driving {
+  ctx,
+  lines,
+  out,
+  size,
+  answer = None,
+  named = Vec::new (),
+  shapes = Vec::new (),
+  tex = Textures::default (),
+}
+
+-- A frame's start: the next line taken, when the last one is answered and
+-- a frame has named what it shows; its events into this frame. Frames keep
+-- coming while the window is driven (`pacing`).
+pub took_line : &mut Driving -> &egui::Context -> &mut egui::RawInput -> ()
+took_line d ctx input =
+  next =
+    | d.answer.is_some () || d.named.is_empty () = None
+    | _ = ((d.lines.poll () : Effect (Option (Option String)) id_effect::QueueError HNil).block_on ()).into_result ().ok ().flatten ()
+  line = (next.clone ()).flatten ().filter (\l -> !l.trim ().is_empty ())
+  | line is Some l =
+    taken = window_step d ctx (l.as_str ())
+    input.events.extend (taken.0)
+    d.answer := Some ((taken.1, taken.2))
+  | next is Some None =
+    ctx.send_viewport_cmd egui::ViewportCommand::Close
+  ()
+
+-- A frame's end: what it named and painted kept; the answer written once
+-- its frames have run.
+pub kept_frame : &mut Driving -> &mut egui::FullOutput -> ()
+kept_frame d out =
+  | (&out.platform_output.accesskit_update) is Some tree =
+    d.named := ((tree.nodes.iter ()).filter_map (\n -> read_back (&n.1))).collect ()
+  d.shapes := out.shapes.clone ()
+  mut delta = out.textures_delta.clone ()
+  d.tex := with_delta (std::mem::take (&mut d.tex)) (&mut delta)
+  delta.clear ()
+  due = (&d.answer).as_ref ().is_some_and (\w -> w.1 == 0)
+  | due =
+    text = ((&d.answer).as_ref ().map (\w -> w.0.clone ())).unwrap_or_default ()
+    | d.out.lock () is Ok held =
+      mut w = held
+      _ = w.write_all ("{text}\n".as_bytes ())
+      _ = w.flush ()
+    d.answer := None
+  | _ =
+    d.answer := (d.answer.take ()).map (\w -> (w.0, w.1 - 1))
+  ()
+
+-- The driven window's frames: one asked for every 16 ms of the wall clock,
+-- whatever the window does (a line on stdin wakes nothing; the frames poll
+-- for it, and an answer waits for frames). An id_effect stream on the real
+-- clock, started with the window; it ends with the process.
+pub pacing : egui::Context -> Effect () Never HNil
+pacing ctx =
+  clock = crate::clock::real_clock ()
+  ticks = Stream::unfold_effect () (move \_u -> (clock.0.sleep 16).map (\_d -> Some (((), ())))) : Stream () Never HNil
+  ticks.run_for_each_effect (move \_t -> woken (&ctx))
+
+woken : &egui::Context -> Effect () Never HNil
+woken ctx =
+  ctx.request_repaint ()
+  succeed (())
+
+-- A line in the window: the events it sends, its answer, and how many
+-- frames run before it is written.
+pub window_step : &mut Driving -> &egui::Context -> &str -> (Vec egui::Event, String, u32)
+window_step d ctx line =
+  r = (command_of line).and_then (\cmd -> window_cmd d ctx cmd)
+  | r is Ok done = done
+  | _ = (Vec::new (), error_json (&((r.err ()).unwrap_or_default ())), 0)
+
+window_cmd : &mut Driving -> &egui::Context -> Cmd -> Result (Vec egui::Event, String, u32) String
+window_cmd d ctx cmd =
+  a = (d.ctx.wiring.shared.lock ().ok ()).and_then (\s -> s.atlas.clone ())
+  ps = (a.map (\s -> probes_of (d.named.clone ()) (&s) (&d.ctx) d.size.0)).unwrap_or_default ()
+  find = \sel: &str -> (picked (&ps) sel).ok_or_else (\-> "nothing matches {sel}")
+  | cmd is Cmd::Dump = Ok ((Vec::new (), dump_json (&ps) (crate::clock::AtlasClock::now_ms (&d.ctx.clock)), 0))
+  | cmd is Cmd::Click sel mods =
+    p = (find (&sel))?
+    xy = aimed_in d.size (&p)
+    | p.tag == "notice" = Ok ((Vec::new (), (show_offered (&d.ctx) (&p) xy)?, 2))
+    | _ =
+      m = modifiers (&mods)
+      Ok (([egui::Event::PointerMoved (at xy), button xy true m, button xy false m].to_vec (), ok_json (obj ([("id", serde_json::Value::from (p.id.clone ())), ("at", point xy)].to_vec ())), 2))
+  | cmd is Cmd::Key name mods = Ok (((key_events (&name) (modifiers (&mods)))?, ok_json (obj (Vec::new ())), 2))
+  | cmd is Cmd::Type text = Ok (((text.chars ().map (\c -> egui::Event::Text (c.to_string ()))).collect (), ok_json (obj (Vec::new ())), 2))
+  | cmd is Cmd::Move sel =
+    p = (find (&sel))?
+    xy = aimed_in d.size (&p)
+    Ok ((moved_to xy (ctx.input (\i -> i.pointer.primary_down ())), ok_json (obj ([("id", serde_json::Value::from (p.id.clone ())), ("at", point xy)].to_vec ())), 2))
+  | cmd is Cmd::Advance ms =
+    crate::clock::advanced (&d.ctx.clock) ms
+    Ok ((Vec::new (), ok_json (obj ([("now", serde_json::Value::from (crate::clock::AtlasClock::now_ms (&d.ctx.clock)))].to_vec ())), 2))
+  | cmd is Cmd::Snapshot path =
+    pixels = pictured ctx (&d.tex) (d.shapes.clone ()) d.size.0 d.size.1 1.0
+    (crate::picture::png_to (&pixels) d.size.0 d.size.1 (&path))?
+    Ok ((Vec::new (), ok_json (obj ([("path", serde_json::Value::from path), ("size", serde_json::Value::from ([d.size.0, d.size.1].to_vec ()))].to_vec ())), 0))
+  | cmd is Cmd::Cut why = Ok ((Vec::new (), (cut_by (&d.ctx) why)?, 2))
+  | cmd is Cmd::Rewinding r = Ok ((Vec::new (), (rewinds_set (&d.ctx) r)?, 0))
+  | _ = Err "the window's driver takes dump, click, key, type, move, advance, snapshot, cut and rewinds".to_string ()
 
 -- The evening demo as a state that is given (nothing runs beside the
 -- frames), driven at 1400×900.
@@ -427,6 +608,8 @@ test "cut and rewinds reach the source the driver holds, a kept notice's click i
     s.cuts := None
     s.rewinds := None
     s.shows := None
+    -- The Show above took its notice off (src/egui_notify.vlt): one more.
+    s.notices.push (("agent:s2".to_string (), "needs you".to_string (), "Bash".to_string ()))
   assert! \-> bare.is_ok ()
   assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"cut\":{{}}}}")["error"].as_str () \-> Some "cut: this source is not held by the driver"
   assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"rewinds\":{{}}}}")["error"].as_str () \-> Some "rewinds: this source is not held by the driver"
@@ -459,3 +642,56 @@ test "each line is answered on its own line until the lines end; an empty line i
   assert_eq! \-> (said_lines.len (), "{code:?}") \-> (2, "{fine:?}")
   assert! \-> said_lines[0].starts_with "{{\"nodes\":" || said_lines[0].contains "\"ok\":true"
   assert! \-> said_lines[1].contains "\"ok\":false"
+
+-- A frame of the shell in a plain context, 1400 × 900: the window's, for tests.
+@cfg test
+ran : &egui::Context -> &mut Shell -> ()
+ran eg shell =
+  mut out = eg.run_ui (egui::RawInput {
+    screen_rect = Some (egui::Rect::from_min_size egui::Pos2::ZERO (egui::vec2 1400.0 900.0)),
+    ...egui::RawInput::default ()
+  }) (\u -> crate::egui_shell::frame (&mut *shell) u)
+  out.textures_delta.clear ()
+  ()
+
+@cfg test
+offered : &Queue (Option String) -> Option String -> ()
+offered q l =
+  _ = (q.try_offer l : Effect bool Never HNil).try_block_on ()
+  ()
+
+test "the real window's driver: a line taken at a frame's start, its events in that frame, its answer after; the lines' end closes the window"
+  ctx = quiet_ctx ()
+  pid = std::process::id ()
+  dir = (std::env::temp_dir ()).join (&"vatlas-egui-window-{pid}")
+  _ = std::fs::create_dir_all (&dir)
+  path = dir.join "answers"
+  shot = (dir.join "shot.png").to_string_lossy ().to_string ()
+  out = Arc::new $ Mutex::new (Box::new ((std::fs::File::create (&path)).expect "a file") : Box (dyn std::io::Write + Send))
+  lines = Queue::unbounded ()
+  sent = ["{{\"dump\":{{}}}}", "{{\"click\":{{\"sel\":\"#view-columns\"}}}}", "{{\"key\":{{\"key\":\"v\"}}}}", "{{\"type\":{{\"text\":\"h\"}}}}", "{{\"move\":{{\"sel\":\"#logo\"}}}}", "{{\"advance\":{{\"ms\":32}}}}", &"{{\"snapshot\":{{\"path\":\"{shot}\"}}}}", "{{\"cut\":{{}}}}", "{{\"rewinds\":{{}}}}", "{{\"click\":{{\"sel\":\"#nothing\"}}}}", "{{\"wheel\":{{\"sel\":\"#canvas\",\"dy\":-2}}}}", "nope", ""]
+  sent.iter ().for_each (\l -> offered (&lines) (Some (l.to_string ())))
+  offered (&lines) None
+  -- A fresh context: the driver sees every texture from the first frame on.
+  eg = egui::Context::default ()
+  mut shell = crate::egui_app::shell_in (&eg) (ctx.wiring.clone ())
+  eg.add_plugin (driving_of (ctx.clone ()) lines out (1400, 900))
+  (0..60).for_each (\_i -> ran (&eg) (&mut shell))
+  got = (std::fs::read_to_string (&path)).unwrap_or_default ()
+  png = (std::fs::read (&shot)).unwrap_or_default ()
+  _ = std::fs::remove_dir_all (&dir)
+  said_lines = got.lines ().collect () : Vec (&str)
+  assert_eq! \-> said_lines.len () \-> 12
+  assert! \-> said_lines[0].contains "\"nodes\""
+  assert! \-> said_lines[1].contains "view-columns"
+  assert! \-> said_lines[5].contains "\"now\":32"
+  assert! \-> png.starts_with (&[0x89, 0x50, 0x4e, 0x47])
+  assert! \-> said_lines[9].contains "nothing matches #nothing"
+  assert! \-> said_lines[10].contains "the window's driver takes"
+  assert! \-> said_lines[11].contains "\"ok\":false"
+  assert! \-> (crate::egui_edge::read (&shell.hub)).drawer.is_some ()
+  assert_eq! \-> moved_to ((1.0, 2.0)) true \-> [button ((-1.0, -1.0)) false egui::Modifiers::NONE, egui::Event::PointerMoved (egui::pos2 1.0 2.0)].to_vec ()
+  -- A tick of the window's pacing asks for a frame.
+  _ = eg.run_ui (egui::RawInput::default ()) (\_ui -> ())
+  _ = (woken (&eg)).block_on ()
+  assert! \-> eg.has_requested_repaint ()

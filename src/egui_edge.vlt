@@ -158,13 +158,16 @@ landed hub batch =
 
 -- A batch into the state. What newly needs the person is kept for the
 -- dump under the test driver (`notice:{id}`); in the window it is the
--- desktop's notification (package c of docs/decisions/0003-egui.md).
+-- desktop's notification (src/egui_notify.vlt).
 pub taken : &Hub -> Vec Delta -> ()
 taken hub batch =
   before = read hub
   changed hub (move \a -> received a (batch.clone ()))
+  newly = crate::nav::newly_needing (&before.graph) (&(read hub).graph)
   | hub.wiring.driven =
-    (crate::nav::newly_needing (&before.graph) (&(read hub).graph)).iter ().for_each (\n -> noticed (&hub.wiring.shared) n)
+    newly.iter ().for_each (\n -> noticed (&hub.wiring.shared) n)
+  | hub.wiring.live =
+    newly.iter ().for_each (\n -> crate::egui_notify::notified hub n)
   ()
 
 pub closed : &Hub -> Exit () SourceError -> ()
