@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0
+
+### Features
+
+- feat(egui): the Columns view, its chat, composer and New session form (package a) (#86) (507e34a)
+
 ## 0.13.0
 
 ### Features
