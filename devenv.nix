@@ -44,6 +44,12 @@
     pkgs.xorg.libXrandr
   ];
 
+  # OpenGL on a private Xvfb (spec/cli/window.sh; the egui window is glow):
+  # Mesa's software drivers, which a host without a driver of its own (CI's
+  # runner) does not have. window.sh points libglvnd at them; the person's
+  # own windows keep the host's driver.
+  env.VATLAS_XVFB_MESA = "${pkgs.mesa}";
+
   scripts = {
     # The development loop: one vatlas window that takes every edit while it
     # runs. `dev [VATLAS ARGS]` (default: the live graph or vpilot), e.g.

@@ -314,6 +314,17 @@ scratched cmd root display = rust
       cmd.env_remove("DISPLAY");
   } else {
       cmd.env("DISPLAY", display);
+      // OpenGL on the Xvfb is Mesa's, in software (devenv.nix
+      // `VATLAS_XVFB_MESA`, as spec/cli/window.sh): an Xvfb has no GPU, and
+      // the host may have no driver at all (CI's runner).
+      if let Some(mesa) = std::env::var_os("VATLAS_XVFB_MESA").map(|m| m.to_string_lossy().to_string()) {
+          let libs = std::env::var("LD_LIBRARY_PATH").map(|l| format!("{mesa}/lib:{l}")).unwrap_or_else(|_| format!("{mesa}/lib"));
+          cmd.env("__EGL_VENDOR_LIBRARY_FILENAMES", format!("{mesa}/share/glvnd/egl_vendor.d/50_mesa.json"))
+              .env("__GLX_VENDOR_LIBRARY_NAME", "mesa")
+              .env("LIBGL_DRIVERS_PATH", format!("{mesa}/lib/dri"))
+              .env("LIBGL_ALWAYS_SOFTWARE", "1")
+              .env("LD_LIBRARY_PATH", libs);
+      }
   }
 
 -- A free loopback TCP port (the daemon's graph).
