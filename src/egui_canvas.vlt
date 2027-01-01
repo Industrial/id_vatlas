@@ -10,8 +10,9 @@
 -- Shift-click marks; a click closes an unpinned lens drawer; a chip let go
 -- on a composer is mentioned), the pointer moving with no button (a
 -- prompt row's actions show under it), a wheel or a pinch (zooms about the
--- pointer, or scrolls an open chat's thread). What a hotspot runs is
--- src/egui_acts.vlt's. The canvas takes only what is over it and over no
+-- pointer, or scrolls an open chat's thread). What a hotspot runs and
+-- what an open chat fetches are src/egui_acts.vlt's (the Columns view's
+-- pane runs the same). The canvas takes only what is over it and over no
 -- widget laid on it (the text boxes, the popover, a drawer): egui's own
 -- hover (`Response::hovered`) says which is on top.
 --
@@ -133,7 +134,7 @@ took ui hub a p over inside x y =
     -- The hotspot a click runs is read off the state it was clicked in.
     hot = (pointed (a.clone ()) p over x y).1
     changed hub (move \s -> (pointed s (&pc) over x y).0)
-    (hot.iter ()).for_each (\h -> crate::egui_acts::hot_run hub a (h.as_str ()))
+    (hot.iter ()).for_each (\h -> crate::egui_acts::hot_ran hub a (h.as_str ()))
   | !p.down && p.moved && (hover_moved a over x y) is Some _n =
     changed hub (move \s -> (hover_moved (&s) over x y).unwrap_or s)
   turns = ui.input (\i -> (i.events.iter ().filter_map (\e -> turn_of e)).collect ()) : Vec (f64, bool)

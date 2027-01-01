@@ -196,7 +196,7 @@ typed_in hub card got =
 composer_keys : &Hub -> &str -> &Edit -> ()
 composer_keys hub card got =
   n = ((shown (&read hub)).nodes.get (card)).cloned ()
-  | got.enter && n is Some node = crate::egui_chat::acted hub node crate::actions::Action::SendPrompt
+  | got.enter && n is Some node = crate::egui_acts::acted hub node crate::actions::Action::SendPrompt
   | got.escape = esc_key hub (Some (card.to_string ()))
   ()
 
@@ -206,7 +206,7 @@ pub esc_key : &Hub -> Option String -> ()
 esc_key hub focus =
   a = read hub
   running = (crate::state::esc_interrupts (&a) focus).and_then (\id -> ((shown (&a)).nodes.get (id.as_str ())).cloned ())
-  | running is Some n = crate::egui_chat::acted hub n crate::actions::Action::Interrupt
+  | running is Some n = crate::egui_acts::acted hub n crate::actions::Action::Interrupt
   | _ = changed hub (\s -> crate::state::escaped s)
   ()
 
@@ -271,7 +271,7 @@ reason_field ui hub a canvas =
 reason_keys : &Hub -> crate::model::Node -> &Edit -> ()
 reason_keys hub n got =
   | got.changed = changed hub (\s -> crate::state::with_reason_text s (got.text.clone ()))
-  | got.enter = crate::egui_chat::denied hub n (got.text.clone ())
+  | got.enter = crate::egui_acts::denied hub n (got.text.clone ())
   | got.escape = esc_key hub None
   ()
 
@@ -298,7 +298,7 @@ cwd_keys : &Hub -> crate::model::Node -> &Edit -> ()
 cwd_keys hub n got =
   | got.back && !got.changed = changed hub (\s -> crate::state::cwd_backspaced s)
   | got.changed = changed hub (\s -> crate::state::with_cwd_text s (got.text.clone ()))
-  | got.enter = crate::egui_chat::dir_entered hub n
+  | got.enter = crate::egui_acts::dir_entered hub n
   | got.escape = esc_key hub None
   ()
 

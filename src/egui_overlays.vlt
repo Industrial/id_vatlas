@@ -1,42 +1,35 @@
 -- What the egui shell shows over the Graph view's canvas, in its box, as
--- the Dioxus shell does (src/ui.vlt): each open card's composer (a text box
--- over the painted one, its `/` and `@` suggestions above it), a request's
--- reason field, a session's directory field, the popover of a selected
--- thing that is not a session, the marked set's bar, and the card that says
--- there is nothing to show. The ids, classes and tags are the Dioxus
--- shell's (spec/ids.md).
+-- the Dioxus shell does (src/ui.vlt): each open card's text boxes (the
+-- composer with its suggestions, a request's reason field, a session's
+-- directory field: src/egui_composer.vlt's, the same as the Columns view's
+-- pane), the popover of a selected thing that is not a session, the marked
+-- set's bar, and the card that says there is nothing to show. The ids,
+-- classes and tags are the Dioxus shell's (spec/ids.md).
 --
 -- Each is laid over the canvas after it is painted, so egui's hover puts it
 -- on top: a click on one is never the canvas's (src/egui_canvas.vlt asks
--- `Response::hovered`). What is typed and clicked goes through the hub: the
--- state's transitions, and src/egui_acts.vlt's effects for a command.
+-- `Response::hovered`). What is clicked goes through the hub: the state's
+-- transitions, and src/egui_acts.vlt's effects for a command.
 --
 -- A text box shows only once the state's camera is the canvas's box (a
 -- live window's first frames can lag a resize), so it sits on the painted
--- field from its first frame; and none while History shows the past.
+-- field from its first frame.
 
 import crate::actions::{Action, action_label, action_slug, actions_for, is_primary}
 import crate::egui_box::{Part, Piece, piece, size_of, word}
 import crate::egui_edge::{Hub, changed}
-import crate::egui_ids::{el, named, saying}
-import crate::egui_look::colour
-import crate::egui_paint::{area, stroke}
-import crate::state::{Atlas, chat_zoom, composer_boxes, reply_of, shown as graph_of, with_reply}
+import crate::egui_ids::{el, named}
+import crate::egui_paint::area
+import crate::state::{Atlas, composer_boxes, reply_of, shown as graph_of}
 import crate::theme::{Rgba, amber, amberink, faint, fg, line, line2, mute, panel, raised}
-
--- The field of a box that holds typing (#0b1117, as the Dioxus shell's).
-typing_bg : Rgba
-typing_bg = 0x0b1117ff
 
 -- The overlays in the canvas's `rect`, from the state; what they do goes
 -- through the hub. After the canvas is painted, under the drawers.
 pub shown : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
 shown ui hub a rect =
   | synced hub a rect =
-    | a.as_of.is_none () =
-      (composer_boxes a).into_iter ().for_each (\b -> composer ui hub a rect b)
-      reason ui hub a rect
-    cwd ui hub a rect
+    composers_held ui a rect
+    crate::egui_composer::boxes ui hub a rect
   hits = [popover_shown ui a rect, marked_shown ui a rect, empty_shown ui a rect].to_vec ()
   (hits.into_iter ().flatten ()).for_each (\id -> click_ran hub a (id.as_str ()))
   ()
@@ -49,199 +42,31 @@ synced hub a rect = !hub.wiring.live || ((f64::from (rect.width ()) - a.camera.w
 at_canvas : egui::Rect -> f64 -> f64 -> f64 -> f64 -> egui::Rect
 at_canvas rect x y w h = area (f64::from rect.min.x + x) (f64::from rect.min.y + y) w h
 
--- A text's size in a chat's text box: the chat's zoom, kept readable.
-pub text_size : &Atlas -> f64 -> f64
-text_size a base = (base * chat_zoom a).clamp 9.0 22.0
-
--- A single line of typing at `r`, over a painted field: no frame of its
--- own (the painted field is it), the chat's font, 10 px in.
-typing : &mut egui::Ui -> egui::Rect -> &mut String -> egui::Id -> f64 -> u16 -> egui::Response
-typing ui r text id size weight =
-  plain = ((egui::TextEdit::singleline text).id id).frame (egui::Frame::NONE.inner_margin (egui::Margin::symmetric 10 0))
-  fonted = (plain.font (crate::egui_look::font size weight)).text_color (colour (fg ()))
-  ui.put r (fonted.vertical_align egui::Align::Center)
-
--- Enter in the text box `resp` (a single line gives its focus up at Enter).
-entered : &egui::Ui -> &egui::Response -> bool
-entered ui resp = resp.lost_focus () && ui.input (\i -> i.key_pressed egui::Key::Enter)
-
--- A box painted: its fill, a 1 px outline inside, its corners.
-boxed : &egui::Ui -> egui::Rect -> Rgba -> Rgba -> f64 -> ()
-boxed ui r fill edge radius =
-  _ = ui.painter ().add (egui::Shape::Rect (egui::epaint::RectShape::new r (radius as f32) (colour fill) (stroke 1.0 edge) egui::StrokeKind::Inside))
+-- Each open card's composer as the Dioxus shell names it
+-- (`composer-box-{card}`), and the place of its suggestions held from the
+-- canvas: they take clicks only, and egui would give a press there to the
+-- canvas under them as a drag, the click with it (`laid_over`).
+composers_held : &mut egui::Ui -> &Atlas -> egui::Rect -> ()
+composers_held ui a rect =
+  | a.as_of.is_none () =
+    (composer_boxes a).into_iter ().for_each (\b -> composer_held ui a rect b)
   ()
 
--- Nothing focused: a field that opens takes the keys (Dioxus's autofocus).
-unfocused : &egui::Ui -> bool
-unfocused ui = (ui.ctx ().memory (\m -> m.focused ())).is_none ()
-
--- An open card's composer: `composer-box-{card}` holding `composer-{card}`
--- (what is typed), a caret while it holds text, and the suggestions above.
--- Enter sends the draft (`SendPrompt`); a sent one empties it, one that
--- failed is kept (src/egui_acts.vlt, `acted`).
-composer : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> (String, f64, f64, f64, f64) -> ()
-composer ui hub a rect b =
+composer_held : &mut egui::Ui -> &Atlas -> egui::Rect -> (String, f64, f64, f64, f64) -> ()
+composer_held ui a rect b =
   (card, x, y, w, h) = b
-  | (graph_of a).nodes.get (&card) is Some n =
-    size = text_size a 13.0
-    prompt = reply_of a (&card)
-    r = at_canvas rect x y w h
-    fill =
-      | prompt.is_empty () = 0
-      | _                  = typing_bg ()
-    boxed ui r fill (line2 ()) 9.0
-    named ui r (&el (&"composer-box-{card}") "div" "composer-box")
-    mut typed = prompt.clone ()
-    resp = typing ui r (&mut typed) (egui::Id::new (("vatlas-composer", card.as_str ()))) size 400
-    named ui r (&saying (el (&"composer-{card}") "input" "composer composer-text") (&typed))
-    caret ui (at_canvas rect x y w h) (&card) (&typed) size
-    drafted hub (&card) (&resp) (&typed)
-    | entered ui (&resp) =
-      crate::egui_acts::acted hub (n.clone ()) Action::SendPrompt
-      resp.request_focus ()
-    hints = crate::chat::suggestions (graph_of a) (&typed)
-    above = y - 6.0 - 24.0 * (hints.len () as f64)
-    | !hints.is_empty () =
-      picked = laid_over ui (&suggest_piece (&card) (&hints) w) rect x above
-      (picked.and_then (\id -> hint_of (&card) (&hints) (&id))).iter ().for_each (\t -> completed hub (&card) t)
+  named ui (at_canvas rect x y w h) (&el (&"composer-box-{card}") "div" "composer-box")
+  n = (crate::chat::suggestions (graph_of a) (&reply_of a (&card))).len () as f64
+  | n > 0.0 =
+    _ = ui.interact (at_canvas rect x (y - 6.0 - 24.0 * n) w (24.0 * n)) ((egui::Id::new "vatlas-suggest").with (card.as_str ())) (egui::Sense::click_and_drag ())
   ()
 
--- The caret where typing leaves it, at the draft's end (`caret-{card}`),
--- while the composer `r` holds text.
-caret : &egui::Ui -> egui::Rect -> &str -> &str -> f64 -> ()
-caret ui r card typed size =
-  | !typed.is_empty () =
-    end = (crate::egui_paint::measured (ui.ctx ()) typed size 400).min (f64::from (r.width ()) - 22.0)
-    named ui (area (f64::from r.min.x + 10.0 + end + 1.0) (f64::from r.min.y + (f64::from (r.height ()) - size * 1.05) / 2.0) 1.5 (size * 1.05)) (&el (&"caret-{card}") "div" "caret")
-  ()
-
--- What was typed into a session's composer is its draft.
-drafted : &Hub -> &str -> &egui::Response -> &str -> ()
-drafted hub card resp typed =
-  | resp.changed () =
-    key = card.to_string ()
-    now = typed.to_string ()
-    changed hub (move \s -> with_reply s (key.clone ()) (now.clone ()))
-  ()
-
--- A field that opens takes the keys while nothing else has them (not
--- when Enter just took them from it).
-focused_first : &egui::Ui -> &egui::Response -> bool -> ()
-focused_first ui resp done =
-  | !done && unfocused ui =
-    resp.request_focus ()
-  ()
-
--- A suggestion clicked: the draft is what it completes to.
-completed : &Hub -> &str -> &String -> ()
-completed hub card text =
-  key = card.to_string ()
-  now = text.clone ()
-  changed hub (move \s -> with_reply s (key.clone ()) (now.clone ()))
-  ()
-
--- The suggestions above a composer: `suggest-{card}`, a 24 px row each
--- (`suggest-{card}-{i}`, class `s`), in mono.
-pub suggest_piece : &str -> &[(String, String)] -> f64 -> Piece
-suggest_piece card hints w =
-  rows = ((hints.iter ().enumerate ()).map (\h -> Part::Sub (hint_piece card h.0 (&(h.1).0) w))).collect () : Vec Part
-  Piece {
-    down = true,
-    pad = (1.0, 1.0, 1.0, 1.0),
-    wide = Some w,
-    fill = panel (),
-    line = line2 (),
-    radius = 7.0,
-    ...piece (el (&"suggest-{card}") "div" "suggest") rows
-  }
-
-hint_piece : &str -> usize -> &str -> f64 -> Piece
-hint_piece card i label w = Piece {
-  pad = (10.0, 0.0, 10.0, 0.0),
-  wide = Some (w - 2.0),
-  high = Some 24.0,
-  clicks = true,
-  ...piece (el (&"suggest-{card}-{i}") "div" "s") ([word label 12.0 (crate::scene::mono ()) (mute ()), Part::Grow].to_vec ())
-}
-
--- What the suggestion clicked (its id) completes to.
-pub hint_of : &str -> &[(String, String)] -> &str -> Option String
-hint_of card hints id =
-  i = ((id.strip_prefix (&"suggest-{card}-")).and_then (\n -> n.parse ().ok ())) : Option usize
-  i.and_then (\k -> (hints.get k).map (\h -> h.1.clone ()))
-
--- A request's reason field (after "Deny with a reason"), `reason-{req}`:
--- Enter denies with what is typed (empty: a plain deny).
-reason : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
-reason ui hub a rect =
-  | (crate::state::reason_box a) is Some b && (graph_of a).nodes.get (&b.0) is Some n =
-    (req, x, y, w, h) = b.clone ()
-    text = ((a.chat.reason.as_ref ()).map (\r -> r.1.clone ())).unwrap_or_default ()
-    r = at_canvas rect x y w h
-    | !text.is_empty () =
-      boxed ui r (typing_bg ()) (line2 ()) 9.0
-    mut typed = text.clone ()
-    resp = typing ui r (&mut typed) (egui::Id::new (("vatlas-reason", req.as_str ()))) (text_size a 12.0) 400
-    named ui r (&saying (el (&"reason-{req}") "input" "composer") (&typed))
-    -- Enter first: the field gave its focus up for it.
-    done = entered ui (&resp)
-    focused_first ui (&resp) done
-    | resp.changed () =
-      now = typed.clone ()
-      changed hub (move \s -> crate::state::with_reason_text s (now.clone ()))
-    | done =
-      crate::egui_acts::denied_with hub (n.clone ()) typed
-  ()
-
--- A session's directory field (its chip clicked, or `/cd` sent), `cwd-{card}`:
--- what is typed goes on after the path it opened with (painted there);
--- Backspace with nothing typed takes from that path. Enter asks vpilot to
--- add the directory (src/egui_acts.vlt, `dir_entered`).
-cwd : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
-cwd ui hub a rect =
-  | (crate::state::cwd_box a) is Some b && (graph_of a).nodes.get (&b.0) is Some n =
-    (card, x, y, w, h) = b.clone ()
-    text = crate::chat::typed_of (&a.chat)
-    r = at_canvas rect x y w h
-    mut typed = text.clone ()
-    resp = typing ui r (&mut typed) (egui::Id::new (("vatlas-cwd", card.as_str ()))) (text_size a 12.0) (crate::scene::mono ())
-    named ui r (&saying (el (&"cwd-{card}") "input" "composer mono") (&typed))
-    done = entered ui (&resp)
-    focused_first ui (&resp) done
-    | resp.has_focus () && text.is_empty () && ui.input (\i -> i.key_pressed egui::Key::Backspace) =
-      changed hub crate::state::cwd_backspaced
-    | resp.changed () =
-      now = typed.clone ()
-      changed hub (move \s -> crate::state::with_cwd_text s (now.clone ()))
-    | done =
-      crate::egui_acts::dir_entered hub (n.clone ())
-  ()
-
--- A button (`.btn`, `.btn.pri` amber): 30 high, its label in 12.5 px.
+-- A button (`.btn`, `.btn.pri` amber): src/egui_forms.vlt's, 30 high, its
+-- label in 12.5 px.
 pub button : &str -> &str -> bool -> Piece
 button id label pri =
-  classes =
-    | pri = "btn pri"
-    | _   = "btn"
-  Piece {
-    high = Some 30.0,
-    pad = (10.0, 0.0, 10.0, 0.0),
-    radius = 7.0,
-    fill = either pri (amber ()) (raised ()),
-    line = either pri (amber ()) (line ()),
-    clicks = true,
-    ...piece (el id "span" classes) ([word label 12.5 (either_w pri 700 400) (either pri (amberink ()) (fg ()))].to_vec ())
-  }
-
-either : bool -> Rgba -> Rgba -> Rgba
-either yes a b =
-  | yes = a
-  | _   = b
-
-either_w : bool -> u16 -> u16 -> u16
-either_w yes a b =
-  | yes = a
-  | _   = b
+  | pri = crate::egui_forms::button id "btn pri" label (amber ()) (amber ()) (amberink ()) 700
+  | _   = crate::egui_forms::button id "btn" label (raised ()) (line ()) (fg ()) 400
 
 -- An action's button, `{prefix}-{slug}`.
 action_button : &str -> Action -> Piece
@@ -360,15 +185,13 @@ marked_piece ctx a =
 pub empty_piece : &Atlas -> Option Piece
 empty_piece a =
   | !a.layout.bodies.is_empty () = None
-  | (graph_of a).nodes.is_empty () = Some (empty_card ([line_of "" "Not connected to vpilot" 13.0 700 (fg ()), line_of "sub" (a.status.as_str ()) 12.0 400 (mute ())].to_vec ()))
-  | _ = Some (empty_card ([line_of "" "Nothing matches this lens" 13.0 700 (fg ()), Part::Sub (across (button "empty-clear" "Clear filter" false))].to_vec ()))
+  | (graph_of a).nodes.is_empty () = Some (empty_card ([card_line "" "Not connected to vpilot" 13.0 700 (fg ()), card_line "sub" (a.status.as_str ()) 12.0 400 (mute ())].to_vec ()))
+  | _ = Some (empty_card ([card_line "" "Nothing matches this lens" 13.0 700 (fg ()), Part::Sub (across (button "empty-clear" "Clear filter" false))].to_vec ()))
 
--- A line of the empty card, from its left edge (a block in a column).
-line_of : &str -> &str -> f64 -> u16 -> Rgba -> Part
-line_of classes text size weight c = Part::Sub Piece {
-  wide = Some 332.0,
-  ...piece (el "" "div" classes) ([word text size weight c, Part::Grow].to_vec ())
-}
+-- A line of the empty card, from its left edge (a block in a column):
+-- src/egui_forms.vlt's line, cut at the card's inside.
+card_line : &str -> &str -> f64 -> u16 -> Rgba -> Part
+card_line classes text size weight c = Part::Sub (crate::egui_forms::line_of (el "" "div" classes) text size weight c 332.0)
 
 -- A button across the empty card (a flex child stretched), its label at the left.
 across : Piece -> Piece
@@ -435,15 +258,6 @@ click_ran hub a id =
   | (id.strip_prefix "marked-") is Some slug =
     ((crate::nav::batch_actions a).into_iter ().filter (\x -> action_slug (*x) == slug)).for_each (\x -> crate::egui_acts::batch_acted hub x)
   ()
-
-test "a suggestion's id is what it completes to; another id or index is none"
-  hints = [("/compact".to_string (), "/compact ".to_string ()), ("/clear".to_string (), "/clear ".to_string ())].to_vec ()
-  assert_eq! \-> hint_of "agent:s2" (&hints) "suggest-agent:s2-1" \-> Some ("/clear ".to_string ())
-  assert_eq! \-> hint_of "agent:s2" (&hints) "suggest-agent:s2-7" \-> None
-  assert_eq! \-> hint_of "agent:s2" (&hints) "suggest-agent:s1-0" \-> None
-  p = suggest_piece "agent:s2" (&hints) 300.0
-  ids = ((crate::egui_box::elements (&p)).into_iter ().map (\e -> e.id)).collect () : Vec String
-  assert_eq! \-> ids \-> ["suggest-agent:s2", "suggest-agent:s2-0", "suggest-agent:s2-1"].to_vec ()
 
 test "a button is the Dioxus shell's: btn, btn pri for the primary action"
   assert_eq! \-> (button "x" "Go" true).el.classes \-> "btn pri"
