@@ -446,9 +446,10 @@ frame shell ui =
   now = hub.wiring.clock.0.now_ms ()
   full = ui.max_rect ()
   (top, side, middle, bottom) = parts_of full
-  -- Time moves what is in motion, and asks for the next frame.
+  -- Time moves what is in motion (the frame clock: src/state.vlt,
+  -- `clocked`), and asks for the next frame.
   | crate::state::in_motion (&read (&hub)) =
-    changed (&hub) (\a -> crate::state::framed a now)
+    changed (&hub) (\a -> crate::state::clocked a now)
     ui.ctx ().request_repaint ()
   -- The camera is the size of the canvas.
   size = (f64::from (middle.width ()), f64::from (middle.height ()))

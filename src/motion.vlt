@@ -108,6 +108,9 @@ pub data Motion
   -- The log's cursor the last tick saw, and when the dot's pulse began.
   pub events u64
   pub pulse  (Option f64)
+  -- When the egui shell's frame clock started, while it runs
+  -- (src/state.vlt, `clocked`); the Dioxus shell's is a timer of its own.
+  pub clock  (Option f64)
 
 -- Motion for the window.
 pub moving_on : Motion
@@ -334,6 +337,7 @@ ticked m target drawer cursor now =
       slide = sliding,
       events = cursor,
       pulse,
+      clock = m.clock,
     }
 
 @cfg test
