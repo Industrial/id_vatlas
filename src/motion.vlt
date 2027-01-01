@@ -25,6 +25,11 @@ camera_ms = 220.0
 pub pulse_ms : f64
 pulse_ms = 600.0
 
+-- The least time between two pulses' starts (ms): a steady stream of
+-- events pulses the dot once every few seconds, never without end.
+pulse_gap_ms : f64
+pulse_gap_ms = 5000.0
+
 -- The frame clock's period (ms).
 pub frame_ms : u64
 frame_ms = 16
@@ -182,7 +187,7 @@ drawer_shown m drawer =
 
 -- The minimap dot's pulse, 0 (begun) to 1 (over), while it runs.
 pub pulse_shown : &Motion -> Option f64
-pulse_shown m = (m.pulse.filter (\_s -> m.on)).map (\s -> progress s m.now pulse_ms)
+pulse_shown m = ((m.pulse.filter (\_s -> m.on)).map (\s -> progress s m.now pulse_ms)).filter (\p -> *p < 1.0)
 
 -- How far a drawer `open` (0 to 1) sits off its edge, in pixels: the lens
 -- drawer slides from the left, History from the bottom; hidden, its shadow
@@ -232,8 +237,9 @@ pub anims : &Motion -> Vec (String, f64)
 anims m =
   flight = (m.flight.filter (\_f -> m.on)).map (\f -> ("camera".to_string (), thousandths (progress f.start m.now camera_ms)))
   slide = (m.slide.filter (\_s -> m.on)).map (\s -> (drawer_anim s.drawer, thousandths (progress s.start m.now drawer_ms)))
-  pulse = (m.pulse.filter (\_p -> m.on)).map (\p -> ("pulse".to_string (), thousandths (progress p m.now pulse_ms)))
-  ((flight.into_iter ().chain slide).chain pulse).collect ()
+  pulse = ((m.pulse.filter (\_p -> m.on)).map (\p -> progress p m.now pulse_ms)).filter (\p -> *p < 1.0)
+  pulse_anim = pulse.map (\p -> ("pulse".to_string (), thousandths p))
+  ((flight.into_iter ().chain slide).chain pulse_anim).collect ()
 
 drawer_anim : Drawer -> String
 drawer_anim d =
@@ -274,7 +280,11 @@ test "the animations under way, as the dump shows them, step through their keyfr
 -- Whether the frame clock has to keep running: something moves, or a tick
 -- has yet to see what the transitions left.
 pub moving : &Motion -> &Camera -> Option Drawer -> u64 -> bool
-moving m target drawer cursor = m.on && (m.flight.is_some () || m.slide.is_some () || m.pulse.is_some () || m.rest != Some (*target) || m.drawn != drawer || m.events != cursor)
+moving m target drawer cursor = m.on && (m.flight.is_some () || m.slide.is_some () || pulsing m || m.rest != Some (*target) || m.drawn != drawer || m.events != cursor)
+
+-- The dot's pulse is under way (a pulse resting out its gap is not).
+pulsing : &Motion -> bool
+pulsing m = (m.pulse.map (\s -> progress s m.now pulse_ms < 1.0)).unwrap_or false
 
 -- One frame at `now`: start what the transitions asked for (from what is on
 -- screen), drop what has ended.
@@ -306,9 +316,12 @@ ticked m target drawer cursor now =
         start = now,
       })
     sliding = slide.filter (\s -> progress s.start now drawer_ms < 1.0)
+    -- A pulse, once begun, is kept (shown, then resting) for `pulse_gap_ms`:
+    -- events in that time start no new one.
     pulse =
+      | m.pulse is Some s && now - s < pulse_gap_ms = Some s
       | cursor > m.events && m.events > 0 = Some now
-      | _ = m.pulse.filter (\s -> progress (*s) now pulse_ms < 1.0)
+      | _ = None
     rest =
       | flying.is_some () = m.rest
       | _ = Some (*target)
@@ -431,6 +444,23 @@ test "a new event pulses the minimap dot once"
   assert! \-> !(moving (&m3) (&c) None 41)
   -- The first events seen (a window opening on its history) do not pulse.
   assert_eq! \-> pulse_shown (&(ticked (ticked moving_on (&c) None 0 0.0) (&c) None 500 16.0)) \-> None
+
+test "a stream of events pulses the dot at most once every five seconds"
+  c = cam 0.0 0.0 1.0
+  m0 = ticked (ticked moving_on (&c) None 40 0.0) (&c) None 41 100.0
+  assert_eq! \-> pulse_shown (&m0) \-> Some 0.0
+  -- Events inside the gap start no new pulse, and the clock rests.
+  m1 = ticked m0 (&c) None 42 800.0
+  assert_eq! \-> pulse_shown (&m1) \-> None
+  assert_eq! \-> anims (&m1) \-> Vec::new ()
+  m2 = ticked m1 (&c) None 43 3000.0
+  assert_eq! \-> pulse_shown (&m2) \-> None
+  assert! \-> !(moving (&m2) (&c) None 43)
+  -- After the gap, the next event pulses again.
+  m3 = ticked m2 (&c) None 43 5200.0
+  assert_eq! \-> pulse_shown (&m3) \-> None
+  m4 = ticked m3 (&c) None 44 5300.0
+  assert_eq! \-> pulse_shown (&m4) \-> Some 0.0
 
 test "an open drawer sits at its edge, a hidden one fully off it, shadow and all"
   assert! \-> near (drawer_offset Drawer::Lenses 1.0) 0.0
