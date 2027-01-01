@@ -936,6 +936,50 @@ framed a now = Atlas {
   ...a
 }
 
+-- A frame of the egui shell at `now`, while something moves: its frame
+-- clock, the Dioxus shell's (src/ui.vlt, `frame_clock`) in frames. The
+-- clock starts at the first frame that wants motion and ticks a frame's
+-- time later, then at each time it moved to (a frame at the last tick's
+-- time is no tick: egui draws a frame after each input, the test clock
+-- where it was); it stops when nothing moves. So what a click or an event
+-- starts begins at the next tick, in both shells.
+pub clocked : Atlas -> f64 -> Atlas
+clocked a now =
+  m = a.motion
+  | m.rest.is_some () && m.clock.is_none () = Atlas {
+    motion = Motion {
+      clock = Some now,
+      ...m
+    },
+    ...a
+  }
+  | m.rest.is_some () && (now <= m.now || m.clock.is_some_and (\s -> now < s + (crate::motion::frame_ms () as f64))) = a
+  | _ = stopped_clock (framed a now)
+
+-- The egui frame clock let go once nothing moves.
+stopped_clock : Atlas -> Atlas
+stopped_clock a =
+  | in_motion (&a) = a
+  | _ = Atlas {
+    motion = Motion {
+      clock = None,
+      ...a.motion
+    },
+    ...a
+  }
+
+test "the egui frame clock ticks a frame after it starts, once a time, and stops when nothing moves"
+  a = framed (moving_in (sized ((crate::picture::demo_wiring crate::lens::Lens::Everything None 800.0 600.0).initial) 800.0 600.0) true) 0.0
+  z = zoomed a 1.25
+  started = clocked z 0.0
+  assert_eq! \-> (started.motion.clock, crate::motion::anims (&started.motion)) \-> (Some 0.0, Vec::new ())
+  assert! \-> clocked (started.clone ()) 8.0 == started
+  b = clocked started 16.0
+  assert_eq! \-> crate::motion::anim_attr (&crate::motion::anims (&b.motion)) \-> "camera:0"
+  assert! \-> clocked (b.clone ()) 16.0 == b
+  done = clocked (clocked b 200.0) 260.0
+  assert_eq! \-> (done.motion.clock, in_motion (&done)) \-> (None, false)
+
 -- The camera stopped where it is on screen (a press stops a flight).
 halted : Atlas -> Atlas
 halted a =

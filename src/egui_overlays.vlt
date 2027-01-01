@@ -1,20 +1,339 @@
--- What the egui shell shows over the Graph view's canvas, in its box: an
--- open card's composer and its text boxes, popovers, the minimap's
--- pointer. Package (b) of docs/decisions/0003-egui.md ports them here
--- (with what a click on a hotspot runs, hover, marks and drags, in
--- src/egui_canvas.vlt); until then nothing is over the canvas but what the
--- canvas itself draws.
+-- What the egui shell shows over the Graph view's canvas, in its box, as
+-- the Dioxus shell does (src/ui.vlt): each open card's text boxes (the
+-- composer with its suggestions, a request's reason field, a session's
+-- directory field: src/egui_composer.vlt's, the same as the Columns view's
+-- pane), the popover of a selected thing that is not a session, the marked
+-- set's bar, and the card that says there is nothing to show. The ids,
+-- classes and tags are the Dioxus shell's (spec/ids.md).
+--
+-- Each is laid over the canvas after it is painted, so egui's hover puts it
+-- on top: a click on one is never the canvas's (src/egui_canvas.vlt asks
+-- `Response::hovered`). What is clicked goes through the hub: the state's
+-- transitions, and src/egui_acts.vlt's effects for a command.
+--
+-- A text box shows only once the state's camera is the canvas's box (a
+-- live window's first frames can lag a resize), so it sits on the painted
+-- field from its first frame.
 
-import crate::egui_edge::Hub
-import crate::state::Atlas
+import crate::actions::{Action, action_label, action_slug, actions_for, is_primary}
+import crate::egui_box::{Part, Piece, piece, size_of, word}
+import crate::egui_edge::{Hub, changed}
+import crate::egui_ids::{el, named}
+import crate::egui_paint::area
+import crate::state::{Atlas, composer_boxes, reply_of, shown as graph_of}
+import crate::theme::{Rgba, amber, amberink, faint, fg, line, line2, mute, panel, raised}
 
 -- The overlays in the canvas's `rect`, from the state; what they do goes
 -- through the hub. After the canvas is painted, under the drawers.
 pub shown : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
-shown _ui _hub _a _rect = ()
+shown ui hub a rect =
+  | synced hub a rect =
+    composers_held ui a rect
+    crate::egui_composer::boxes ui hub a rect
+  hits = [popover_shown ui a rect, marked_shown ui a rect, empty_shown ui a rect].to_vec ()
+  (hits.into_iter ().flatten ()).for_each (\id -> click_ran hub a (id.as_str ()))
+  ()
 
-test "nothing is over the canvas yet"
-  hub = crate::egui_edge::quiet_hub "evening"
-  a = crate::egui_edge::read (&hub)
-  crate::egui_box::in_frame (\ui -> shown ui (&hub) (&a) (crate::egui_paint::area 56.0 52.0 300.0 100.0))
-  assert_eq! \-> crate::egui_edge::rev_of (&hub) \-> 1
+-- The state's camera is the canvas's box (a given state is always).
+pub synced : &Hub -> &Atlas -> egui::Rect -> bool
+synced hub a rect = !hub.wiring.live || ((f64::from (rect.width ()) - a.camera.width).abs () <= 0.5 && (f64::from (rect.height ()) - a.camera.height).abs () <= 0.5)
+
+-- A box in canvas pixels, in the window.
+at_canvas : egui::Rect -> f64 -> f64 -> f64 -> f64 -> egui::Rect
+at_canvas rect x y w h = area (f64::from rect.min.x + x) (f64::from rect.min.y + y) w h
+
+-- Each open card's composer as the Dioxus shell names it
+-- (`composer-box-{card}`), and the place of its suggestions held from the
+-- canvas: they take clicks only, and egui would give a press there to the
+-- canvas under them as a drag, the click with it (`laid_over`).
+composers_held : &mut egui::Ui -> &Atlas -> egui::Rect -> ()
+composers_held ui a rect =
+  | a.as_of.is_none () =
+    (composer_boxes a).into_iter ().for_each (\b -> composer_held ui a rect b)
+  ()
+
+composer_held : &mut egui::Ui -> &Atlas -> egui::Rect -> (String, f64, f64, f64, f64) -> ()
+composer_held ui a rect b =
+  (card, x, y, w, h) = b
+  named ui (at_canvas rect x y w h) (&el (&"composer-box-{card}") "div" "composer-box")
+  n = (crate::chat::suggestions (graph_of a) (&reply_of a (&card))).len () as f64
+  | n > 0.0 =
+    _ = ui.interact (at_canvas rect x (y - 6.0 - 24.0 * n) w (24.0 * n)) ((egui::Id::new "vatlas-suggest").with (card.as_str ())) (egui::Sense::click_and_drag ())
+  ()
+
+-- A button (`.btn`, `.btn.pri` amber): src/egui_forms.vlt's, 30 high, its
+-- label in 12.5 px.
+pub button : &str -> &str -> bool -> Piece
+button id label pri =
+  | pri = crate::egui_forms::button id "btn pri" label (amber ()) (amber ()) (amberink ()) 700
+  | _   = crate::egui_forms::button id "btn" label (raised ()) (line ()) (fg ()) 400
+
+-- An action's button, `{prefix}-{slug}`.
+action_button : &str -> Action -> Piece
+action_button prefix act_now = button (&"{prefix}-{action_slug act_now}") (action_label act_now) (is_primary act_now)
+
+-- Buttons in rows of `room` px, 6 px apart (`.btns` wraps), from the left:
+-- each row as wide as the widest (and `least`), and that width.
+pub wrapped : &egui::Context -> Vec Piece -> f64 -> f64 -> (f64, Vec Part)
+wrapped ctx btns room least =
+  rows = btns.into_iter ().fold (Vec::new ()) (\acc b -> fitted ctx acc b room) : Vec (Vec Piece)
+  wide = (rows.iter ().map (\r -> row_width ctx r)).fold least f64::max
+  (wide, (rows.into_iter ().map (\r -> Part::Sub (btn_row r wide))).collect ())
+
+row_width : &egui::Context -> &[Piece] -> f64
+row_width ctx r = (r.iter ().map (\p -> (size_of ctx p).0)).fold 0.0 (\a b -> a + b) + 6.0 * ((r.len ().max 1 - 1) as f64)
+
+btn_row : Vec Piece -> f64 -> Piece
+btn_row r wide =
+  mut parts = ((r.into_iter ().map Part::Sub).collect ()) : Vec Part
+  parts.push Part::Grow
+  Piece {
+    gap = 6.0,
+    wide = Some wide,
+    ...piece (el "" "div" "") parts
+  }
+
+fitted : &egui::Context -> Vec (Vec Piece) -> Piece -> f64 -> Vec (Vec Piece)
+fitted ctx rows b room =
+  mut out = rows
+  w = (size_of ctx (&b)).0
+  used = ((out.last ()).map (\r -> (r.iter ().map (\p -> (size_of ctx p).0 + 6.0)).sum ())).unwrap_or room : f64
+  | used + w <= room =
+    n = out.len ()
+    out[n - 1].push b
+  | _ =
+    out.push ([b].to_vec ())
+  out
+
+-- The popover of the selected thing (not a session): its icon and name, up
+-- to eight properties, and its actions (none in the past), under it.
+pub popover_piece : &egui::Context -> &Atlas -> Option Piece
+popover_piece ctx a = (crate::nav::popover_at a).map (\p -> popover_of ctx a (&p.2))
+
+popover_of : &egui::Context -> &Atlas -> &crate::model::Node -> Piece
+popover_of ctx a n =
+  title = Piece {
+    gap = 7.0,
+    pad = (0.0, 0.0, 0.0, 4.0),
+    wide = Some 256.0,
+    ...piece (el "" "div" "ptitle") ([Part::Glyph (crate::icons::node_icon n) 14.0 (crate::icons::kind_colour (&n.kind)), word (n.label.as_str ()) 12.0 700 (fg ()), Part::Grow].to_vec ())
+  }
+  props = ((n.props.iter ().filter (\p -> p.0 != "output" && p.0 != "text")).take 8).map (\p -> Part::Sub (prop_row (&p.0) (&p.1)))
+  acts =
+    | a.as_of.is_some () = Vec::new ()
+    | _ = ((actions_for n).into_iter ().map (\x -> action_button "popover" x)).collect ()
+  mut parts = [Part::Sub title].to_vec ()
+  parts.extend props
+  | !acts.is_empty () =
+    parts.push (Part::Space 6.0)
+    parts.extend ((wrapped ctx acts 256.0 256.0).1)
+  Piece {
+    down = true,
+    pad = (12.0, 10.0, 12.0, 10.0),
+    gap = 4.0,
+    wide = Some 280.0,
+    fill = panel (),
+    line = line2 (),
+    radius = 10.0,
+    ...piece (el "popover" "div" "popover") parts
+  }
+
+-- A property: its name in 80 px, its value cut to what is left.
+prop_row : &str -> &str -> Piece
+prop_row k v =
+  name = Piece {
+    wide = Some 80.0,
+    ...piece (el "" "span" "k") ([word k 12.0 400 (faint ()), Part::Grow].to_vec ())
+  }
+  value = Piece {
+    gives = true,
+    ...piece (el "" "span" "v") ([word v 12.0 400 (fg ())].to_vec ())
+  }
+  Piece {
+    gap = 8.0,
+    wide = Some 256.0,
+    ...piece (el "" "div" "row") ([Part::Sub name, Part::Sub value, Part::Grow].to_vec ())
+  }
+
+-- The marked set's bar, top left: how many, the commands some of them offer
+-- (`marked-{slug}`, each sent to every marked node that offers it), Clear.
+pub marked_piece : &egui::Context -> &Atlas -> Option Piece
+marked_piece ctx a =
+  count = crate::nav::marked_count a
+  | count == 0 = None
+  | _ =
+    mut btns = ((crate::nav::batch_actions a).into_iter ().map (\x -> action_button "marked" x)).collect () : Vec Piece
+    btns.push (button "marked-clear" "Clear" false)
+    (wide, rows) = wrapped ctx btns 520.0 0.0
+    head = Piece {
+      wide = Some wide,
+      ...piece (el "" "div" "h") ([word (&"Marked · {count}") 12.0 600 (fg ()), Part::Grow].to_vec ())
+    }
+    mut parts = [Part::Sub head, Part::Space 6.0].to_vec ()
+    parts.extend rows
+    Some Piece {
+      down = true,
+      pad = (12.0, 10.0, 12.0, 12.0),
+      fill = panel (),
+      line = line2 (),
+      radius = 10.0,
+      ...piece (el "marked" "div" "marked") parts
+    }
+
+-- Nothing on the canvas: not connected (and why), or a lens that matches
+-- nothing (and Clear filter).
+pub empty_piece : &Atlas -> Option Piece
+empty_piece a =
+  | !a.layout.bodies.is_empty () = None
+  | (graph_of a).nodes.is_empty () = Some (empty_card ([card_line "" "Not connected to vpilot" 13.0 700 (fg ()), card_line "sub" (a.status.as_str ()) 12.0 400 (mute ())].to_vec ()))
+  | _ = Some (empty_card ([card_line "" "Nothing matches this lens" 13.0 700 (fg ()), Part::Sub (across (button "empty-clear" "Clear filter" false))].to_vec ()))
+
+-- A line of the empty card, from its left edge (a block in a column):
+-- src/egui_forms.vlt's line, cut at the card's inside.
+card_line : &str -> &str -> f64 -> u16 -> Rgba -> Part
+card_line classes text size weight c = Part::Sub (crate::egui_forms::line_of (el "" "div" classes) text size weight c 332.0)
+
+-- A button across the empty card (a flex child stretched), its label at the left.
+across : Piece -> Piece
+across b =
+  mut parts = b.parts.clone ()
+  parts.push Part::Grow
+  Piece {
+    wide = Some 332.0,
+    parts,
+    ...b
+  }
+
+empty_card : Vec Part -> Piece
+empty_card parts = Piece {
+  down = true,
+  pad = (14.0, 14.0, 14.0, 14.0),
+  gap = 8.0,
+  wide = Some 360.0,
+  fill = raised (),
+  line = line2 (),
+  radius = 11.0,
+  ...piece (el "empty" "div" "empty-card") parts
+}
+
+-- A piece over the canvas at (x, y) of its box: a click on it is its own,
+-- never the canvas's. The id clicked, if any. Under its buttons it takes
+-- a drag too: egui gives a drag to the top widget that senses one, and
+-- that widget counts as hovered, so a piece that only took clicks would
+-- leave the canvas under it hovered, and the click the canvas's as well.
+laid_over : &mut egui::Ui -> &Piece -> egui::Rect -> f64 -> f64 -> Option String
+laid_over ui p rect x y =
+  s = size_of (ui.ctx ()) p
+  r = at_canvas rect x y s.0 s.1
+  _ = ui.interact r ((egui::Id::new "vatlas-over").with (p.el.id.as_str ())) (egui::Sense::click_and_drag ())
+  crate::egui_box::shown ui p r
+
+popover_shown : &mut egui::Ui -> &Atlas -> egui::Rect -> Option String
+popover_shown ui a rect =
+  at = crate::nav::popover_at a
+  | (popover_piece (ui.ctx ()) a) is Some p && at is Some q = laid_over ui (&p) rect q.0 q.1
+  | _ = None
+
+marked_shown : &mut egui::Ui -> &Atlas -> egui::Rect -> Option String
+marked_shown ui a rect =
+  | (marked_piece (ui.ctx ()) a) is Some p = laid_over ui (&p) rect 14.0 14.0
+  | _ = None
+
+empty_shown : &mut egui::Ui -> &Atlas -> egui::Rect -> Option String
+empty_shown ui a rect =
+  | (empty_piece a) is Some p =
+    laid_over ui (&p) rect (f64::from (rect.width ()) / 2.0 - 180.0) (f64::from (rect.height ()) * 0.4)
+  | _ = None
+
+-- What a click on an overlay's button runs: a popover's action on its
+-- node, the marked set's on each that offers it, Clear, Clear filter.
+pub click_ran : &Hub -> &Atlas -> &str -> ()
+click_ran hub a id =
+  | id == "marked-clear" =
+    changed hub crate::nav::cleared_marks
+  | id == "empty-clear" =
+    changed hub (\s -> crate::state::picked_lens s crate::lens::Lens::Everything)
+  | (id.strip_prefix "popover-") is Some slug && (crate::nav::popover_at a) is Some p =
+    ((actions_for (&p.2)).into_iter ().filter (\x -> action_slug (*x) == slug)).for_each (\x -> crate::egui_acts::acted hub (p.2.clone ()) x)
+  | (id.strip_prefix "marked-") is Some slug =
+    ((crate::nav::batch_actions a).into_iter ().filter (\x -> action_slug (*x) == slug)).for_each (\x -> crate::egui_acts::batch_acted hub x)
+  ()
+
+test "a button is the Dioxus shell's: btn, btn pri for the primary action"
+  assert_eq! \-> (button "x" "Go" true).el.classes \-> "btn pri"
+  assert_eq! \-> (button "x" "Go" false).el.classes \-> "btn"
+  assert_eq! \-> (action_button "popover" Action::Stop).el.id \-> "popover-stop"
+
+test "the empty card: nothing known says why, a lens that hides everything offers Clear filter, a canvas with boxes has none"
+  a = crate::egui_edge::read (&crate::egui_edge::quiet_hub "evening")
+  assert! \-> (empty_piece (&a)).is_none ()
+  bare = Atlas {
+    layout = crate::layout::Layout::default (),
+    ...a.clone ()
+  }
+  words = crate::egui_box::words_of (&(empty_piece (&bare)).expect "a card")
+  assert! \-> words.starts_with "Nothing matches this lens"
+
+-- The evening demo in the egui shell, driven at 1400×900 (nothing runs
+-- beside the frames).
+@cfg test
+pub driven_evening : crate::probe::Ctx
+driven_evening =
+  clock = crate::clock::test_clock ()
+  crate::probe::Ctx {
+    wiring = crate::probe::driven (crate::picture::scene_wiring "evening" crate::lens::Lens::Everything None 900.0 600.0) (&clock) 1400 900,
+    clock,
+  }
+
+-- A driver line's answer.
+@cfg test
+pub asked : &mut crate::egui_driver::Rig -> &crate::probe::Ctx -> &str -> serde_json::Value
+asked rig ctx cmd = (serde_json::from_str (&crate::egui_driver::step rig ctx cmd)).expect "an answer is JSON"
+
+-- The dump's node with this id (null when there is none).
+@cfg test
+pub node_of : &mut crate::egui_driver::Rig -> &crate::probe::Ctx -> &str -> serde_json::Value
+node_of rig ctx id =
+  d = asked rig ctx "{{\"dump\":{{}}}}"
+  (((d["nodes"].as_array ()).and_then (\ns -> (ns.iter ().find (\n -> n["id"] == id)).cloned ()))).unwrap_or_default ()
+
+@cfg test
+click : &str -> String
+click sel = "{{\"click\":{{\"sel\":\"{sel}\"}}}}"
+
+test "an open card's composer takes what is typed, shows a caret, and a suggestion clicked completes it"
+  ctx = driven_evening ()
+  mut rig = crate::egui_driver::rig_of (&ctx) 1400 900
+  assert! \-> (node_of (&mut rig) (&ctx) "composer-agent:s2").is_null ()
+  _ = asked (&mut rig) (&ctx) (&click "#node:agent:s2")
+  _ = asked (&mut rig) (&ctx) (&click "#node:agent:s2")
+  _ = asked (&mut rig) (&ctx) "{{\"advance\":{{\"ms\":400}}}}"
+  assert_eq! \-> (node_of (&mut rig) (&ctx) "composer-agent:s2")["text"].as_str () \-> Some ""
+  assert! \-> !(node_of (&mut rig) (&ctx) "composer-box-agent:s2").is_null ()
+  _ = asked (&mut rig) (&ctx) (&click "#composer-agent:s2")
+  _ = asked (&mut rig) (&ctx) "{{\"type\":{{\"text\":\"/co\"}}}}"
+  assert_eq! \-> (node_of (&mut rig) (&ctx) "composer-agent:s2")["text"].as_str () \-> Some "/co"
+  assert! \-> !(node_of (&mut rig) (&ctx) "caret-agent:s2").is_null ()
+  assert! \-> !(node_of (&mut rig) (&ctx) "suggest-agent:s2-0").is_null ()
+  _ = asked (&mut rig) (&ctx) (&click "#suggest-agent:s2-0")
+  assert! \-> ((node_of (&mut rig) (&ctx) "composer-agent:s2")["text"].as_str ()).is_some_and (\t -> t.starts_with "/co" && t.ends_with " ")
+
+test "Shift-click marks cards: the marked bar counts them, Clear unmarks them all"
+  ctx = driven_evening ()
+  mut rig = crate::egui_driver::rig_of (&ctx) 1400 900
+  shift = \sel: &str -> "{{\"click\":{{\"sel\":\"{sel}\",\"mods\":[\"shift\"]}}}}"
+  _ = asked (&mut rig) (&ctx) (&shift "#node:agent:s2")
+  _ = asked (&mut rig) (&ctx) (&shift "#node:agent:s1")
+  assert! \-> ((node_of (&mut rig) (&ctx) "marked")["text"].as_str ()).is_some_and (\t -> t.starts_with "Marked · 2")
+  assert! \-> !(node_of (&mut rig) (&ctx) "marked-clear").is_null ()
+  _ = asked (&mut rig) (&ctx) (&click "#marked-clear")
+  assert! \-> (node_of (&mut rig) (&ctx) "marked").is_null ()
+
+test "a selected thing that is not a session shows its popover, a click on it stays its own"
+  ctx = driven_evening ()
+  mut rig = crate::egui_driver::rig_of (&ctx) 1400 900
+  _ = asked (&mut rig) (&ctx) (&click "#node:pr:2")
+  pop = node_of (&mut rig) (&ctx) "popover"
+  assert! \-> (pop["text"].as_str ()).is_some_and (\t -> t.contains "PR #2")
+  _ = asked (&mut rig) (&ctx) (&click "#popover")
+  assert! \-> !(node_of (&mut rig) (&ctx) "popover").is_null ()

@@ -85,6 +85,8 @@ voltaic!(egui_forms);
 #[cfg(feature = "egui")]
 voltaic!(egui_overlays);
 #[cfg(feature = "egui")]
+voltaic!(egui_acts);
+#[cfg(feature = "egui")]
 voltaic!(egui_drawers);
 #[cfg(feature = "egui")]
 voltaic!(egui_shell);

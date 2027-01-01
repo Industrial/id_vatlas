@@ -73,6 +73,12 @@ tool_result =
     -- call's row (CI opened Read's, and never saw the todos' result).
     shows (contains "Writing up the cards"),
     shows (lacks "Todos have been modified successfully."),
+    -- The thread sorts a call by its result's time, and a call with no
+    -- result yet last. The partial above comes over vpilot's watch socket,
+    -- not the graph, so it can show before the graph has TodoWrite's
+    -- result: Read's row is then the first `.row` and the click opens it
+    -- (both CI failures ended at "Read"). TodoWrite's row first, then.
+    shows (contains "TodoWrite\nRead"),
     clicks (&["chat.tool-row@open", "graph.tool-result", "graph.edge.result-of"]) ".row",
     shows (contains "Todos have been modified successfully."),
   ].to_vec ()].concat ()
@@ -163,7 +169,8 @@ blob_failed =
     settle 400,
     given_act (run_cli (&["vpilot", "send", "$S", "Show me the cards"])),
     shows (contains "TodoWrite"),
-    let_go (&["source.blob@=failed"]),
+    -- The egui shell's fetch too: bdd-egui runs this scenario on it.
+    let_go (&["source.blob@=failed", "egui.source.blob@driven"]),
     has ".card.agent.waiting",
     shows (contains "failed: "),
     shows (contains "HTTP 404"),
@@ -192,7 +199,8 @@ demo_step =
 graph_turn : Scenario
 graph_turn =
   steps = [open_graph (), [
-    first_turn (&["graph.session@running", "graph.turn@running", "graph.edge.working-on@=opened", "graph.edge.part-of", "graph.thinking", "graph.tool-call", "graph.command", "graph.url", "graph.file", "graph.commit", "graph.pull-request", "graph.subagent", "source.partials@=text", "vpilot.watch.state@running", "vpilot.watch.partial@=text"]),
+    -- egui.source.partials: the egui shell's following (bdd-egui runs this on it).
+    first_turn (&["graph.session@running", "graph.turn@running", "graph.edge.working-on@=opened", "graph.edge.part-of", "graph.thinking", "graph.tool-call", "graph.command", "graph.url", "graph.file", "graph.commit", "graph.pull-request", "graph.subagent", "source.partials@=text", "egui.source.partials@driven", "vpilot.watch.state@running", "vpilot.watch.partial@=text"]),
     has ".card.agent.running",
     shows (contains "Show me the cards"),
     shows (contains "Thought for"),
