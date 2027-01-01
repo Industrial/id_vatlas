@@ -40,6 +40,9 @@ cleanup() {
 trap cleanup EXIT INT TERM
 export DISPLAY=$display
 unset WAYLAND_DISPLAY
+# What the window keeps between runs (its zoom, its view) stays here, not in
+# the person's own state.
+export XDG_STATE_HOME=$out/state
 
 # dev in a process group of its own, so the cleanup stops dx and the window.
 DEV_INTERACTIVE=false setsid dev --shell "$shell" --demo evening >"$out/dev.log" 2>&1 &

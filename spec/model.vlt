@@ -398,4 +398,6 @@ clis = [
   cli "cli.env.state-home" "src/mesh.vlt:default_mesh_dir" "env XDG_STATE_HOME | env HOME" (&[]) "vpilot's mesh directory, the default",
   cli "cli.env.state-home.window" "src/app.vlt:state_home" "env XDG_STATE_HOME | env HOME" (&[]) "where the window keeps its zoom and its view (the graph, or the columns) between runs",
   cli "cli.env.home" "src/mesh.vlt:default_key" "env HOME" (&[]) "vpilot's signing key, the default",
+  cli "cli.env.dev-server" "src/egui_hmr.vlt:dev_server" "env DIOXUS_DEVSERVER_IP | env DIOXUS_DEVSERVER_PORT" (&[]) "dx's devserver, read only by `dev`'s build (the `hmr` feature): the egui window takes its hot patches (docs/decisions/0002-hmr.md); a release never connects",
+  cli "cli.env.dev-build" "src/egui_hmr.vlt:listened" "env DIOXUS_BUILD_ID" (&[]) "the build dx gave the process it started, sent back with the window's connection to the devserver",
 ].to_vec ()
