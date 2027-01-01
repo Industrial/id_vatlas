@@ -12,7 +12,7 @@
 
 import std::sync::{Arc, Mutex}
 
-import id_effect::{Effect, Exit, HNil, Never, succeed, suspend}
+import id_effect::{Effect, Exit, HNil, Never, Stream, succeed, suspend}
 
 import crate::common::SourceError
 import crate::lens::{Lens, lens_query}
@@ -107,14 +107,37 @@ launched eff =
   ()
 
 -- Everything a window on this hub needs running: the source's driver (the
--- graph's watch, vpilot's poll, the demo's live script) and the
--- subscription. Nothing for a state that is given (a screenshot).
+-- graph's watch, vpilot's poll, the demo's live script), the subscription,
+-- and this machine's own figures when the wiring has a meter. Nothing for a
+-- state that is given (a screenshot).
 pub started : &Hub -> ()
 started hub =
   | hub.wiring.live =
     (hub.wiring.driver.iter ()).for_each (\d -> launched ((d.0.drive (hub.wiring.clock.clone ())).map (\_d -> ())))
     launched (feeding (hub.clone ()))
+    (crate::wiring::meter_of (&hub.wiring.shared)).into_iter ().for_each (\m -> launched (sampling (hub.clone ()) m))
   ()
+
+-- This machine's own figures (src/sys.vlt), as the Dioxus shell samples
+-- them (src/ui.vlt, `sampling`): one at once, then one every two seconds of
+-- the wiring's clock, each into the state (`sampled_here`).
+pub sampling : Hub -> crate::sys::Meter -> Effect () Never HNil
+sampling hub meter =
+  clock = hub.wiring.clock.clone ()
+  samples = Stream::unfold_effect true (move \first -> next_sample (meter.clone ()) (clock.clone ()) first)
+  samples.run_for_each_effect (move \s -> sample_in (hub.clone ()) s)
+
+next_sample : crate::sys::Meter -> crate::clock::ClockTool -> bool -> Effect (Option (crate::sys::Sample, bool)) Never HNil
+next_sample m clock first =
+  wait =
+    | first = succeed (())
+    | _     = clock.0.sleep (crate::sys::sample_ms ())
+  (wait.flat_map (move \_u -> crate::sys::read_here (m.clone ()))).map (\s -> Some ((s, false)))
+
+sample_in : Hub -> crate::sys::Sample -> Effect () Never HNil
+sample_in hub s =
+  changed (&hub) (move \a -> crate::state::sampled_here a (s.0.clone ()) (s.1.clone ()))
+  succeed (())
 
 -- The subscription: every batch into the state, until the source closes it
 -- or it fails (the status bar says which).
@@ -203,3 +226,13 @@ test "started on a live source, the subscription takes its batches; cut, it says
   taken (&hub) (crate::demo::scene_history "crowded")
   assert! \-> rev_of (&hub) > 2
   started (&hub)
+
+test "this machine's figures: the first sample at once, into the state on its host"
+  hub = quiet_hub "figures"
+  m = crate::sys::demo_meter (crate::demo::scene_now "figures")
+  first = ((next_sample m (hub.wiring.clock.clone ()) true).block_on ()).into_result ()
+  s = ((first.ok ()).flatten ()).expect "a sample"
+  assert! \-> !s.1
+  before = rev_of (&hub)
+  _ = (sample_in (hub.clone ()) s.0).block_on ()
+  assert_eq! \-> rev_of (&hub) \-> before + 1
