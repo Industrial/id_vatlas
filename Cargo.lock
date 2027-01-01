@@ -4060,8 +4060,8 @@ dependencies = [
 
 [[package]]
 name = "id_vpilot"
-version = "0.13.0"
-source = "git+https://github.com/Industrial/id_vpilot?tag=v0.13.0#3e819dabb1e565bf09f9a545f2e2fc3dbb334caa"
+version = "0.14.0"
+source = "git+https://github.com/Industrial/id_vpilot?tag=v0.14.0#9fa1d241e4c97660ccedaef6c9d389f534b85611"
 dependencies = [
  "axum",
  "id_effect",
