@@ -265,6 +265,21 @@ pub const SIZE : &str = "1400x900"
 pub shell_args : Option std::ffi::OsString -> Vec String
 shell_args named = (named.map (\s -> ["--shell".to_string (), s.to_string_lossy ().to_string ()].to_vec ())).unwrap_or_default ()
 
+-- A CLI run's arguments on that shell: `--shell NAME` first, unless the run
+-- is a subcommand (`vatlas fleet …`) or names its own shell later (the
+-- last `--shell` wins).
+pub shelled : Option std::ffi::OsString -> Vec String -> Vec String
+shelled named args =
+  | (args.first ()).is_some_and (\a -> !a.starts_with "-") = args
+  | _ =
+    mut out = shell_args named
+    out.extend args
+    out
+
+-- $VATLAS in a scenario's script: vatlas, on that shell.
+pub vatlas_var : Option std::ffi::OsString -> &str -> String
+vatlas_var named path = ((shelled named (Vec::new ())).into_iter ().fold (path.to_string ()) (\s a -> "{s} {a}"))
+
 -- vatlas's command line for a setup.
 pub vatlas_args : &Setup -> &str -> &str -> bool -> Vec String
 vatlas_args s root graph window =
@@ -338,7 +353,7 @@ prepared p fixture mode = rust
   lab.vars = BTreeMap::from([
       ("ROOT".to_string(), root_s.clone()),
       ("WORK".to_string(), at("work")),
-      ("VATLAS".to_string(), p.vatlas.clone()),
+      ("VATLAS".to_string(), vatlas_var(std::env::var_os("VATLAS_BDD_SHELL"), &p.vatlas)),
       ("SPEC".to_string(), concat!(env!("CARGO_MANIFEST_DIR"), "/spec").to_string()),
   ]);
   lab.last = Answer::default();
@@ -453,7 +468,7 @@ command_line p args = rust
           Ok((p.vpilot.clone(), out))
       }
       Some((first, rest)) if first == "sh" => Ok((shell_on_path(), rest.to_vec())),
-      _ => Ok((p.vatlas.clone(), args)),
+      _ => Ok((p.vatlas.clone(), shelled(std::env::var_os("VATLAS_BDD_SHELL"), args))),
   }
 
 -- A CLI run on the fixture, as an answer.
@@ -1024,6 +1039,12 @@ test "a fixture named NAME+window runs NAME in the window, whatever the run's mo
 test "the scenarios run on vatlas's default shell, or on the one $VATLAS_BDD_SHELL names"
   assert_eq! \-> shell_args None \-> (Vec::new () : Vec String)
   assert_eq! \-> shell_args (Some (std::ffi::OsString::from "egui")) \-> ["--shell".to_string (), "egui".to_string ()].to_vec ()
+  egui = Some (std::ffi::OsString::from "egui")
+  assert_eq! \-> shelled (egui.clone ()) (["--demo".to_string ()].to_vec ()) \-> ["--shell".to_string (), "egui".to_string (), "--demo".to_string ()].to_vec ()
+  assert_eq! \-> shelled (egui.clone ()) (["fleet".to_string ()].to_vec ()) \-> ["fleet".to_string ()].to_vec ()
+  assert_eq! \-> shelled None (["--demo".to_string ()].to_vec ()) \-> ["--demo".to_string ()].to_vec ()
+  assert_eq! \-> vatlas_var egui "/bin/vatlas" \-> "/bin/vatlas --shell egui"
+  assert_eq! \-> vatlas_var None "/bin/vatlas" \-> "/bin/vatlas"
 
 test "vatlas's arguments follow the fixture"
   ev = (setup_of "evening").unwrap ()
