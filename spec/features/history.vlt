@@ -98,7 +98,7 @@ spans =
 earlier : Scenario
 earlier =
   steps = joined (opened ()) ([
-    clicks (&["history.scrub.start@history", "history.scrub.end@=earlier", "source.as-of@=answer"]) "#lane-0",
+    clicks (&["history.scrub.start@history", "history.scrub.end@=earlier", "source.as-of@=answer", "egui.source.as-of@=answer"]) "#lane-0",
     settle 50,
     sees ".host.past",
     status_reads "As of 18:04",
@@ -172,7 +172,7 @@ failed : Scenario
 failed =
   steps = joined (opened ()) ([
     given_act (inject "{{\"rewinds\":{{\"fail\":\"the graph is gone\"}}}}"),
-    clicks (&["history.scrub.start@history", "history.scrub.end@=earlier", "source.as-of@=failed"]) "#lane-0",
+    clicks (&["history.scrub.start@history", "history.scrub.end@=earlier", "source.as-of@=failed", "egui.source.as-of@=failed"]) "#lane-0",
     settle 50,
     sees ".hints.err",
     shows (contains "as of 18:04 failed"),
@@ -191,7 +191,7 @@ superseded =
     settle 50,
     status_reads "Live",
     clicks (&["history.live@live"]) "#history-live",
-    act (&["timer.rewind-wait@driven", "source.as-of@=superseded"]) (advance 600),
+    act (&["timer.rewind-wait@driven", "source.as-of@=superseded", "egui.source.as-of@=superseded"]) (advance 600),
     status_reads "Live",
     lacks_node ".host.past",
     given_act (click "#lane-0"),

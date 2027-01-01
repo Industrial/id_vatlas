@@ -23,7 +23,7 @@ import crate::theme::{Rgba, accent, accentbg, accentline, amber, amberbg, amberi
 import crate::wiring::{Shared, Shortcut, fresh_error, hint_for, is_error, published, shortcut, switched, zone_offset_ms}
 
 -- A button of the bar: its box (30 high, 7 round, raised), lit when `on`.
-button : El -> Vec Part -> bool -> Piece
+pub button : El -> Vec Part -> bool -> Piece
 button e parts on = Piece {
   high = Some 30.0,
   pad = (10.0, 0.0, 10.0, 0.0),
@@ -35,13 +35,13 @@ button e parts on = Piece {
   ...piece e parts
 }
 
-pick : bool -> Rgba -> Rgba -> Rgba
+pub pick : bool -> Rgba -> Rgba -> Rgba
 pick yes a b =
   | yes = a
   | _   = b
 
 -- A class list with `on` (or another state) added when it holds.
-classes : &str -> bool -> &str -> String
+pub classes : &str -> bool -> &str -> String
 classes base yes state =
   | yes = "{base} {state}"
   | _   = base.to_string ()
@@ -70,7 +70,7 @@ choice id kind i label on =
     ...piece (el id "span" (&classes (&"vb {kind}") on "on")) parts
   }
 
-weight_of : bool -> u16
+pub weight_of : bool -> u16
 weight_of strong =
   | strong = 600
   | _      = 400
@@ -364,11 +364,22 @@ clicked shared a id =
   | (id.strip_prefix "rail-lens-") is Some slug && (lenses ()).into_iter ().find (\l -> lens_slug (*l) == slug) is Some l = picked_lens a l
   | _                      = a
 
--- What a key does while no text box has it: `name` is the character typed,
--- or "Backspace" (src/wiring.vlt, `shortcut`).
+-- What a key does: `name` is the character typed, "Backspace", "Escape",
+-- "cmd+k" (Ctrl K or ⌘K), "alt+left" and "alt+right" (`keys_of`). ⌘K
+-- opens the palette and never types; Esc closes the palette, then a drawer,
+-- then the open card (the running session it interrupts is `pressed`'s);
+-- Alt and an arrow go back and forward; the rest are shortcuts
+-- (src/wiring.vlt, `shortcut`). The arrows and Enter are the Columns
+-- view's (src/egui_columns.vlt, `column_keys`), not the shell's.
 pub keyed : &Arc (Mutex Shared) -> Atlas -> &str -> Atlas
 keyed shared a name =
   s = shortcut (&a) name
+  | name == "cmd+k" && a.palette.is_some () = a
+  | name == "cmd+k"          = crate::nav::opened_palette a
+  | name == "Escape"         = crate::state::escaped a
+  | name == "alt+left"       = crate::nav::went_back a
+  | name == "alt+right"      = crate::nav::went_forward a
+  | is_column_key name       = a
   | s is Shortcut::Back      = crate::nav::went_back a
   | s is Shortcut::Toggle d  = toggled_drawer a d
   | s is Shortcut::Fitted    = fit a
@@ -377,41 +388,105 @@ keyed shared a name =
   | s is Shortcut::Queried q = crate::nav::with_query a q
   | _                        = a
 
--- The keys of a frame that are the shell's: what was typed and Backspace,
--- none of them while a text box has the keyboard or Ctrl, Alt or ⌘ is held.
+is_column_key : &str -> bool
+is_column_key name = ["left", "right", "up", "down", "enter"].contains (&name)
+
+-- A key into the state through the hub. Esc on a running session (the
+-- selected open one, else the last open one that runs, with nothing over
+-- it) interrupts it (src/egui_acts.vlt) and changes nothing else.
+pub pressed : &Hub -> &str -> ()
+pressed hub name =
+  shared = hub.wiring.shared.clone ()
+  a = read hub
+  stops = (crate::state::esc_interrupts (&a) None).filter (\_id -> name == "Escape")
+  | stops is Some id && ((crate::state::shown (&a)).nodes.get (id.as_str ())).cloned () is Some n =
+    crate::egui_acts::acted hub n crate::actions::Action::Interrupt
+  | _ =
+    changed hub (\s -> keyed (&shared) s name)
+  ()
+-- The keys of a frame that are the shell's, by name (`keyed`). ⌘K and
+-- Alt with an arrow are the shell's wherever the keys are; the rest only
+-- while no text box has them, and none while Ctrl, Alt or ⌘ is held.
 pub keys_of : &egui::Ui -> Vec String
 keys_of ui =
-  | ui.ctx ().text_edit_focused () = Vec::new ()
-  | _ = ui.input (\i -> (i.events.iter ().filter_map (\e -> key_name e)).collect ())
+  typing = !(ui.ctx ().text_edit_focused ())
+  ui.input (\i -> (i.events.iter ().filter_map (\e -> key_name e typing)).collect ())
 
-key_name : &egui::Event -> Option String
-key_name e =
-  | e is egui::Event::Text t = Some (t.clone ())
-  | e is egui::Event::Key { key, pressed, modifiers, .. } && *pressed && *key == egui::Key::Backspace && !modifiers.ctrl && !modifiers.alt && !modifiers.command = Some ("Backspace".to_string ())
+pub key_name : &egui::Event -> bool -> Option String
+key_name e typing =
+  | e is egui::Event::Text t && typing = Some (t.clone ())
+  | e is egui::Event::Key { key, pressed, modifiers, .. } && *pressed = pressed_name (*key) (*modifiers) typing
   | _ = None
 
+pressed_name : egui::Key -> egui::Modifiers -> bool -> Option String
+pressed_name k m typing =
+  held = m.ctrl || m.command || m.mac_cmd
+  | k == egui::Key::K && held            = Some ("cmd+k".to_string ())
+  | k == egui::Key::ArrowLeft && m.alt   = Some ("alt+left".to_string ())
+  | k == egui::Key::ArrowRight && m.alt  = Some ("alt+right".to_string ())
+  | !typing || held || m.alt             = None
+  | k == egui::Key::Escape               = Some ("Escape".to_string ())
+  | k == egui::Key::Backspace            = Some ("Backspace".to_string ())
+  | k == egui::Key::ArrowLeft            = Some ("left".to_string ())
+  | k == egui::Key::ArrowRight           = Some ("right".to_string ())
+  | k == egui::Key::ArrowUp              = Some ("up".to_string ())
+  | k == egui::Key::ArrowDown            = Some ("down".to_string ())
+  | k == egui::Key::Enter                = Some ("enter".to_string ())
+  | _                                    = None
+
 -- The window's frame state beside the hub: the status last seen, and the
--- error on show with the clock's time it goes at.
+-- error on show with the clock's time it goes at; what the drawers keep
+-- between frames that is no state's (a lens being written, History's
+-- scrub, the last rewind asked for, the errors' log).
 pub data Shell
   pub hub  Hub
   pub seen (u64, String)
   pub err  (Option (String, f64))
+  -- A lens is being written (the drawer's +), until it is saved or dropped.
+  pub drafting bool
+  -- Where History's playhead is being dragged (0 to 1), while it is.
+  pub scrub (Option f64)
+  -- The last rewind asked for: an answer to an older one is dropped.
+  pub asked (Arc (Mutex u64))
+  -- The errors the status bar showed, when they happened: History's log.
+  pub errs (Vec (i64, String))
+  -- The newest fact's time, and the clock's when it came.
+  pub latest_seen (i64, f64)
+  -- Whether the palette and the lens box were there at the last frame (a
+  -- text box that comes takes the keys).
+  pub was (bool, bool)
+  -- What the drawers and the palette cover over the canvas, this frame (at
+  -- a frame's start: the last one's): the canvas takes no press there.
+  pub covers (Vec egui::Rect)
 
 pub shell_of : Hub -> Shell
-shell_of hub = Shell {
-  hub,
-  seen = (0, String::new ()),
-  err = None,
-}
+shell_of hub =
+  Shell {
+    hub,
+    seen = (0, String::new ()),
+    err = None,
+    drafting = false,
+    scrub = None,
+    asked = Arc::new $ Mutex::new 0,
+    errs = Vec::new (),
+    latest_seen = (i64::MIN, 0.0),
+    was = (false, false),
+    covers = Vec::new (),
+  }
 
 -- The error the status bar shows now: a status that is an error and was
--- not seen yet shows for 6 s of the wiring's clock; a state that is given
--- (a screenshot) shows its own.
+-- not seen yet shows for 6 s of the wiring's clock (and goes into
+-- History's log, at the time it happened); a state that is given (a
+-- screenshot) shows its own.
 pub error_now : &mut Shell -> &Atlas -> f64 -> Option String
 error_now shell a now =
+  | shell.latest_seen.0 != a.latest =
+    shell.latest_seen := (a.latest, now)
   fresh = fresh_error (&shell.seen) a.said (&a.status)
   shell.seen := (a.said, a.status.clone ())
   | fresh is Some e =
+    since = (now - shell.latest_seen.1) as i64
+    shell.errs.push ((crate::history::happened_at a.latest since, e.clone ()))
     shell.err := Some ((e, now + 6000.0))
   | shell.err.as_ref ().is_some_and (\e -> now >= e.1) =
     shell.err := None
@@ -456,8 +531,22 @@ frame shell ui =
   | crate::wiring::size_of (&shared) != size || (read (&hub)).camera.width != size.0 || (read (&hub)).camera.height != size.1 =
     sized_to (&shared) size
     changed (&hub) (\a -> crate::state::sized a size.0 size.1)
-  (keys_of ui).iter ().for_each (\k -> changed (&hub) (\a -> keyed (&shared) a (k.as_str ())))
-  crate::egui_canvas::handled ui (&hub) middle
+  -- Esc while a lens is being written drops it (egui lets go of the box's
+  -- focus on Esc before the frame sees it); the drawer stays.
+  keys = keys_of ui
+  drafted = shell.was.1
+  (keys.iter ().filter (\k -> !drafted || k.as_str () != "Escape")).for_each (\k -> pressed (&hub) (k.as_str ()))
+  | drafted && keys.iter ().any (\k -> k.as_str () == "Escape") =
+    changed (&hub) (\s -> crate::nav::with_draft s (String::new ()))
+    shell.drafting := false
+  -- What the drawers and the palette covered at the last frame is theirs:
+  -- the canvas under them takes no press and no wheel (one it holds still
+  -- moves it). A click on the graph closes the lens drawer: the canvas's.
+  before = read (&hub)
+  covers = std::mem::take (&mut shell.covers)
+  held = before.press.is_some () || before.drag.is_some ()
+  | !(covered (&covers) (&crate::egui_canvas::pointer_of ui)) || held =
+    crate::egui_canvas::handled ui (&hub) middle
   a = read (&hub)
   err = error_now shell (&a) now
   zone =
@@ -470,11 +559,15 @@ frame shell ui =
   ground ui side ((pos (f64::from side.max.x - 0.5) (f64::from side.min.y), pos (f64::from side.max.x - 0.5) (f64::from side.max.y)))
   ground ui bottom ((pos (f64::from bottom.min.x) (f64::from bottom.min.y + 0.5), pos (f64::from bottom.max.x) (f64::from bottom.min.y + 0.5)))
   hit = ((shown ui (&top_bar (&a)) top).or (shown ui (&rail (&a)) side)).or (shown ui (&status_bar (&a) zone err) bottom)
-  crate::egui_drawers::shown ui (&hub) (&a) full
+  crate::egui_drawers::shown ui (&mut *shell) (&a) middle
   | hit is Some id =
     changed (&hub) (\s -> clicked (&shared) s (id.as_str ()))
   _ = published (&shared) (&read (&hub))
   ()
+
+-- Whether the pointer is over one of these boxes.
+pub covered : &[egui::Rect] -> &crate::egui_canvas::Pointer -> bool
+covered boxes p = (p.at).is_some_and (\at -> boxes.iter ().any (\r -> r.contains (pos at.0 at.1)))
 
 -- The canvas's size, said to what shares it (the driver aims by it).
 sized_to : &Arc (Mutex Shared) -> (f64, f64) -> ()

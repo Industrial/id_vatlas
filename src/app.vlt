@@ -178,7 +178,7 @@ test "the view is kept beside the zoom and read back between runs; anything else
   assert! \-> (view_file ()).is_none_or (\f -> f.ends_with "vatlas/view")
   assert! \-> (home_dir ()).is_none_or (\h -> (view_file ()).is_some () || h.is_empty ())
   -- The window starts in the kept view, and says so when it is not the graph.
-  w = crate::shot::demo_wiring crate::lens::Lens::Everything None 900.0 600.0
+  w = crate::picture::demo_wiring crate::lens::Lens::Everything None 900.0 600.0
   assert_eq! \-> (viewed (w.clone ()) (Some crate::state::ViewMode::Columns)).initial.mode \-> crate::state::ViewMode::Columns
   assert_eq! \-> (viewed (w.clone ()) None).initial.mode \-> crate::state::ViewMode::Graph
   assert_eq! \-> view_said (Some crate::state::ViewMode::Columns) \-> "\nvatlas: the columns view, as it was left"
@@ -1046,7 +1046,7 @@ target_options scene drawer = Options {
 -- shoots (the canvas 1384x818).
 @cfg test
 board_of : &Options -> Atlas
-board_of o = framed o ((crate::shot::scene_wiring (&o.scene) o.lens None 1384.0 818.0).initial)
+board_of o = framed o ((crate::picture::scene_wiring (&o.scene) o.lens None 1384.0 818.0).initial)
 
 test "--drawer history on the target demo rewinds to the last request for you; nowhere else"
   h = board_of (&target_options "target" (Some ("history".to_string ())))
@@ -1112,12 +1112,11 @@ board_off_on shell drawer picture top =
   crate::scene::off_share (&s.pixels) (&(crate::scene::target_png picture)) 1440 (0, top, 1440, 900) 24
 
 -- The egui shell against the same pictures, by the same measure and under
--- the same limits. Its canvas (the painter of marks, src/egui_paint.vlt)
--- is held to Target.png's limit now. The boards are measured and said, and
--- held only to what they measure today (their drawers are not in the egui
--- shell yet: docs/decisions/0003-egui.md, package c): the Dioxus test's
--- limits above are theirs at the take-over.
-test "the egui shell against the reference pictures: its canvas matches Target.png; the boards are measured"
+-- the same limits: its canvas (the painter of marks, src/egui_paint.vlt)
+-- to Target.png's, the boards with their drawers (src/egui_drawers.vlt,
+-- src/egui_history.vlt) to the Dioxus test's above (now: lenses 3.0 %,
+-- history 4.2 %; under the bar 2.4 % and 3.7 %).
+test "the egui shell against the reference pictures: its canvas matches Target.png, the Lenses and History boards theirs"
   w = crate::picture::scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0
   a = crate::state::opened_at (w.initial.clone ()) ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0
   s = (shot_by Shell::Egui (Wiring { initial = a, ...w }) 1440 900).expect "a shot"
@@ -1129,6 +1128,8 @@ test "the egui shell against the reference pictures: its canvas matches Target.p
   under = (boards.iter ().map (\b -> board_off_on Shell::Egui b.0 b.1 52)).collect () : Vec f64
   eprintln! \-> "egui pixels off: Target.png canvas {canvas}, whole {whole}; boards: lenses {offs[0]}, history {offs[1]}; under the bar: lenses {under[0]}, history {under[1]}"
   assert! \-> canvas < 0.05
+  assert! \-> under[0] < 0.04 && under[1] < 0.045
+  assert! \-> offs[0] < 0.05 && offs[1] < 0.055
 
 -- A directory of this test's own, under the temp dir.
 @cfg test
@@ -1178,7 +1179,7 @@ far_away = [("far".to_string (), "127.0.0.1:9".to_string ())].to_vec ()
 -- The evening's board, as a screenshot starts from it.
 @cfg test
 evening : Atlas
-evening = (crate::shot::scene_wiring "evening" crate::lens::Lens::Everything None 1384.0 818.0).initial
+evening = (crate::picture::scene_wiring "evening" crate::lens::Lens::Everything None 1384.0 818.0).initial
 
 -- A PNG file's width and height.
 @cfg test
@@ -1226,7 +1227,7 @@ shut_wiring why = Wiring {
   source = SourceTool $ Arc::new $ Shut {
     why = why.map (\w -> w.to_string ()),
   },
-  ...crate::shot::scene_wiring "evening" crate::lens::Lens::Everything None 860.0 700.0
+  ...crate::picture::scene_wiring "evening" crate::lens::Lens::Everything None 860.0 700.0
 }
 
 test "the driven window closes when stdin ends, skips a blank line and answers any other"
@@ -1457,7 +1458,7 @@ test "--lens NAME opens the lens of that name; a name nobody has is said in the 
   }
   assert_eq! \-> (begun (&plain) 0 60000 860.0 700.0).lens \-> crate::lens::Lens::RunningNow
   -- A saved lens by its name: the target's first.
-  t = (crate::shot::scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0).initial
+  t = (crate::picture::scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0).initial
   first = Options {
     lens_name = (t.saved.first ()).map (\s -> s.name.clone ()),
     ...crate::cli::defaults ()
@@ -1539,11 +1540,11 @@ test "the long texts the open chats name are fetched before a screenshot; one th
   fetched = fetched_now (&shut_wiring None) (a.clone ())
   assert_eq! \-> (fetched.chat.blobs.get ("abcd")).cloned () \-> Some ("the long text abcd".to_string ())
   -- The demo keeps no long texts: the chat stays without it.
-  none = fetched_now (&crate::shot::scene_wiring "evening" crate::lens::Lens::Everything None 860.0 700.0) a
+  none = fetched_now (&crate::picture::scene_wiring "evening" crate::lens::Lens::Everything None 860.0 700.0) a
   assert! \-> none.chat.blobs.is_empty ()
 
 test "--act waits for the node, then acts as the window would: sent, refused, or said when the source ends or fails"
-  w = crate::shot::scene_wiring "evening" crate::lens::Lens::Everything None 860.0 700.0
+  w = crate::picture::scene_wiring "evening" crate::lens::Lens::Everything None 860.0 700.0
   assert_eq! \-> act_now (w.clone ()) ("perm:s2/2".to_string ()) crate::actions::Action::Allow (String::new ()) \-> (true, "Allow once on Bash · git push: sent to scripted vpilot".to_string ())
   -- By vpilot's session id.
   assert_eq! \-> act_now (w.clone ()) ("v1-2".to_string ()) crate::actions::Action::Stop (String::new ()) \-> (true, "Stop on s1 · transcript facts: sent to scripted vpilot".to_string ())

@@ -53,6 +53,12 @@
   env.LIBGL_DRIVERS_PATH = "${pkgs.mesa}/lib/dri";
   env.GBM_BACKENDS_PATH = "${pkgs.mesa}/lib/gbm";
 
+  # OpenGL on a private Xvfb (spec/cli/window.sh; the egui window is glow):
+  # Mesa's software drivers, which a host without a driver of its own (CI's
+  # runner) does not have. window.sh points libglvnd at them; the person's
+  # own windows keep the host's driver.
+  env.VATLAS_XVFB_MESA = "${pkgs.mesa}";
+
   scripts = {
     # The development loop: one vatlas window that takes every edit while it
     # runs. `dev [--shell egui|dioxus] [VATLAS ARGS]` (default: the egui
@@ -154,14 +160,13 @@
       fi
       exec cargo test --locked --features bdd --test vbdd -- vbdd "$@"
     '';
-    # The scenarios the egui shell passes already (`--shell egui`, by
-    # $VATLAS_BDD_SHELL: spec/driver.vlt): the canvas (the pointer, the
-    # wheel, selection, marks, what the source says), an open card's chat and
-    # composer, a session's acts, the camera's and the pulse's motion, the
-    # level and the chain, the top bar's pill and buttons, the view switch,
-    # the rail, the Columns view with its pane and New session form, the
-    # host figures. A list that only grows, to the whole tree at the take-over
-    # (docs/decisions/0003-egui.md); with arguments, `vbdd ARGS` on egui.
+    # The scenarios the egui shell passes (`--shell egui`, by
+    # $VATLAS_BDD_SHELL: spec/driver.vlt): since package (c), every area of
+    # the tree, each whole (what the list named before is in them). Run area
+    # by area: a filtered run does not count the model's coverage, whose
+    # egui.* and Dioxus entries each only one shell covers until the
+    # take-over (docs/decisions/0003-egui.md); with arguments, `vbdd ARGS`
+    # on egui.
     bdd-egui.exec = ''
       set -euo pipefail
       cd "$DEVENV_ROOT"
@@ -169,17 +174,8 @@
       if [ $# -gt 0 ]; then
         exec bdd "$@"
       fi
-      for scenarios in canvas/zoom canvas/camera canvas/select canvas/facts/live \
-        canvas/facts/gone-selected canvas/facts/closed canvas/facts/failed canvas/history \
-        cards session-acts animations/camera animations/pulse animations/frames/stop \
-        animations/frames/sync animations/errors views keyboard/back-forward/buttons \
-        keyboard/shortcuts/fit keyboard/shortcuts/lens-keys lenses/rail/picks \
-        permissions/allow permissions/always permissions/deny permissions/popover/start \
-        permissions/needs/pill composer \
-        columns/lists columns/keys columns/new columns/pane/chat columns/pane/send \
-        columns/pane/allow columns/pane/always columns/pane/deny columns/pane/stop \
-        columns/pane/file columns/pane/same columns/pane/dir columns/pane/add \
-        host-figures/graph host-figures/columns host-figures/chat host-figures/run/shot; do
+      for scenarios in animations canvas cards cli columns composer fleet history \
+        host-figures keyboard lenses permissions session-acts views; do
         bdd run --filter "$scenarios"
       done
     '';
