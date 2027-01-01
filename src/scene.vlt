@@ -769,15 +769,16 @@ container_marks out g l id b c d acts =
       out.push (Text (tx + 25.0 * z) s.1 size (faint ()) label 400 Align::Start)
   ()
 
--- A chip: a thing a session touched (a branch, a file), or what lives
--- elsewhere (a PR, an issue) as a small card.
+-- A chip: a thing a session touched (a branch, a file, a pull request of
+-- a repository the graph knows), or what lives elsewhere (a PR, an issue)
+-- as a small card.
 chip_marks : &mut Vec Mark -> &Graph -> &String -> &Body -> &Camera -> Detail -> ()
 chip_marks out g id b c d =
   s = screen_box b c
   z = c.zoom
   n = g.nodes.get (id.as_str ())
   kind = (n.map (\n -> n.kind.clone ())).unwrap_or (Kind::Other (String::new ()))
-  outside = kind == Kind::PullRequest || kind == Kind::Issue || kind == Kind::Task
+  outside = (kind == Kind::PullRequest || kind == Kind::Issue || kind == Kind::Task) && b.parent == Some (crate::layout::elsewhere ())
   note = (n.and_then (\n -> chip_note n)).unwrap_or_default ()
   icon = (n.map (\n -> chip_icon n (&note))).unwrap_or (Icon::File)
   col = kind_colour (&kind)
@@ -2804,30 +2805,30 @@ test "the chain's arrows: one per link, its head at the left of what is used; th
   cam = crate::state::camera_now (&a)
   mut plain = Vec::new ()
   chain_marks (&mut plain) l (&cam) (&None) (&all)
-  assert_eq! \-> (l.chain.len (), heads (&plain) (crate::theme::edge ())) \-> (21, 21)
+  assert_eq! \-> (l.chain.len (), heads (&plain) (crate::theme::edge ())) \-> (22, 22)
   -- Each a bend; the four that leave a card first run level to the gap, as
   -- do the thirteen to a file's row (set in under its folder's).
-  assert_eq! \-> (plain.iter ().filter (\m -> matches!(m, Curve(..)))).count () \-> 21 + 4 + 13
+  assert_eq! \-> (plain.iter ().filter (\m -> matches!(m, Curve(..)))).count () \-> 22 + 4 + 13
   assert! \-> l.chain.iter ().all (\k -> k.lane.is_none ())
   -- A head's tip is on the left side of the chip, at its middle; its curve leaves the card's right side.
   repo = screen_box (&l.bodies["repo:id_vatlas"]) (&cam)
   card = screen_box (&l.bodies["agent:c1"]) (&cam)
   assert! \-> plain.iter ().any (\m -> matches!(m, Arrow(x, y, _, _, _) if (*x - repo.0).abs() < 0.01 && (*y - repo.1 - repo.3 / 2.0).abs() < 0.01))
   assert! \-> plain.iter ().any (\m -> matches!(m, Curve(x, y, ..) if (*x - card.0 - card.2).abs() < 0.01 && *y > card.1 && *y < card.1 + card.3))
-  -- c1 selected: its arrow to id_vatlas, on to its branch, and to its six files.
+  -- c1 selected: its arrow to id_vatlas, on to its branch and its pull request, and to its six files.
   mut one = Vec::new ()
   chain_marks (&mut one) l (&cam) (&Some ("agent:c1".to_string ())) (&all)
-  assert_eq! \-> (heads (&one) (accent ()), heads (&one) (alpha (crate::theme::edge ()) 0x70), heads (&one) (crate::theme::edge ())) \-> (8, 13, 0)
+  assert_eq! \-> (heads (&one) (accent ()), heads (&one) (alpha (crate::theme::edge ()) 0x70), heads (&one) (crate::theme::edge ())) \-> (9, 13, 0)
   -- The accent's are drawn last, over the others.
   assert! \-> matches!(one.last (), Some(Arrow(_, _, _, _, c)) if *c == accent ())
   -- A repository selected: what ends at it and what leaves it.
   mut of_repo = Vec::new ()
   chain_marks (&mut of_repo) l (&cam) (&Some ("repo:id_vatlas".to_string ())) (&all)
-  assert_eq! \-> heads (&of_repo) (accent ()) \-> 4
+  assert_eq! \-> heads (&of_repo) (accent ()) \-> 5
   -- A session that uses nothing selected: nothing is lit, nothing is dimmed.
   mut none = Vec::new ()
   chain_marks (&mut none) l (&cam) (&Some ("agent:c2".to_string ())) (&all)
-  assert_eq! \-> heads (&none) (crate::theme::edge ()) \-> 21
+  assert_eq! \-> heads (&none) (crate::theme::edge ()) \-> 22
   -- Culled: with nothing on screen, no arrow; a link whose box is gone draws nothing.
   mut off = Vec::new ()
   chain_marks (&mut off) l (&cam) (&None) (&BTreeSet::new ())

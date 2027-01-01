@@ -501,20 +501,28 @@ linked g place = place.1.as_ref ().is_some_and (\c -> live g c)
 -- What sessions use ------------------------------------------------------------
 
 -- What each session uses, as a chain: session → repository → branch →
--- file. By session: its repositories, its branches, its files; and `within`,
--- a branch's or a file's repository.
+-- file. By session: its repositories, its branches, its files, the pull
+-- requests it opened of a repository the graph knows; and `within`, a
+-- branch's, a file's or a pull request's repository.
 @derive Debug Clone PartialEq Eq Default
 pub data Uses
   pub repos    (BTreeMap String (BTreeSet String))
   pub branches (BTreeMap String (BTreeSet String))
   pub files    (BTreeMap String (BTreeSet String))
+  pub prs      (BTreeMap String (BTreeSet String))
   pub within   (BTreeMap String String)
 
--- The chain's kinds.
+-- The chain's kinds: a pull request is of it once the graph says its
+-- repository (it is under that repository, as a branch is); else it is
+-- of the outside world, elsewhere.
 chained : &Graph -> &str -> bool
 chained g id =
   k = kind_named g id
-  k == "Repository" || k == "Branch" || k == "File"
+  k == "Repository" || k == "Branch" || k == "File" || (k == "PullRequest" && homed g id)
+
+-- Whether a thing has an edge of its own to a repository.
+homed : &Graph -> &str -> bool
+homed g id = g.edges.values ().any (\e -> e.from == id && kind_named g (&e.to) == "Repository")
 
 -- The sessions that use a thing: each card it shares an edge with, or whose
 -- content it shares one with (a tool call that edited a file).
@@ -558,6 +566,7 @@ uses g =
     repos = (pairs.iter ().filter_map (\p -> (within.get (p.2.as_str ())).map (\r -> (p.0.clone (), r.clone ())))).fold own (\acc p -> with_use acc (&p.0) (&p.1)),
     branches = uses_of_kind (&pairs) "Branch",
     files = uses_of_kind (&pairs) "File",
+    prs = uses_of_kind (&pairs) "PullRequest",
     within,
   }
 
@@ -582,9 +591,14 @@ used_branches u session repo = ((uses_in (&u.branches) session).into_iter ().fil
 pub used_files : &Uses -> &str -> Option (&str) -> Vec String
 used_files u session repo = ((uses_in (&u.files) session).into_iter ().filter (\f -> goes_with u f repo)).collect ()
 
--- Everything some session uses: repositories, branches and files.
+-- The pull requests a session opened that are `repo`'s, by id.
+pub used_prs : &Uses -> &str -> Option (&str) -> Vec String
+used_prs u session repo = ((uses_in (&u.prs) session).into_iter ().filter (\p -> goes_with u p repo)).collect ()
+
+-- Everything some session uses: repositories, branches, files and pull
+-- requests.
 pub used : &Uses -> BTreeSet String
-used u = ((((u.repos.values ()).chain (u.branches.values ())).chain (u.files.values ())).flatten ()).cloned ().collect ()
+used u = (((((u.repos.values ()).chain (u.branches.values ())).chain (u.files.values ())).chain (u.prs.values ())).flatten ()).cloned ().collect ()
 
 -- What the live sessions use: `uses`, without the sessions that stopped or
 -- ended. It is what both views show: the canvas's chain and the Columns
@@ -597,6 +611,7 @@ alive g u = Uses {
   repos = of_live g u.repos,
   branches = of_live g u.branches,
   files = of_live g u.files,
+  prs = of_live g u.prs,
   within = u.within,
 }
 
@@ -611,15 +626,17 @@ type Pair = (String, String, String)
 
 -- A session's chain as arrows: to each repository it uses from its card,
 -- to each branch it is on from that branch's repository (from its card when
--- the repository is not known), to each of its files from where the file
--- is taken to be (`file_from`).
+-- the repository is not known), to each pull request it opened from that
+-- one's repository, to each of its files from where the file is taken to
+-- be (`file_from`).
 chain_pairs : &Uses -> &str -> Vec Pair
 chain_pairs u s =
   branches = uses_in (&u.branches) s
   to_repos = ((used_repos u s).into_iter ().map (\r -> (s.to_string (), r, s.to_string ()))).collect () : Vec Pair
   to_branches = (branches.iter ().map (\b -> (((u.within.get (b.as_str ())).cloned ()).unwrap_or (s.to_string ()), b.clone (), s.to_string ()))).collect () : Vec Pair
+  to_prs = ((uses_in (&u.prs) s).iter ().map (\p -> (((u.within.get (p.as_str ())).cloned ()).unwrap_or (s.to_string ()), p.clone (), s.to_string ()))).collect () : Vec Pair
   to_files = ((uses_in (&u.files) s).iter ().flat_map (\f -> ((file_from u s f (&branches)).into_iter ().map (\from -> (from, f.clone (), s.to_string ()))).collect () : Vec Pair)).collect () : Vec Pair
-  ((to_repos.into_iter ().chain to_branches).chain to_files).collect ()
+  (((to_repos.into_iter ().chain to_branches).chain to_prs).chain to_files).collect ()
 
 -- Where a session's file is taken to be: the branches the session is on in
 -- the file's repository (every branch of the session when the file's
@@ -766,7 +783,8 @@ with_filed acc g keyed k x r folds =
 chain_block : &Graph -> &[Pair] -> &[String] -> &[(String, Body)] -> &String -> &Folds -> (Vec Column, BTreeMap String String)
 chain_block g pairs members boxes r folds =
   repos = of_kind g members "Repository"
-  branches = of_kind g members "Branch"
+  -- Pull requests go with the branches: under their repository.
+  branches = ((of_kind g members "Branch").into_iter ().chain (of_kind g members "PullRequest")).collect () : Vec String
   files = of_kind g members "File"
   step = chip_w + chain_gap
   x0 = chain_gap - col_gap
@@ -826,7 +844,7 @@ chip_place g ix card_group slot_host hosts c =
   card = chip_card g ix c 1
   kind = ((g.nodes.get (c)).map (\n -> kind_name (&n.kind))).unwrap_or_default ()
   region = (card.as_ref ().and_then (\k -> card_group.get (k.as_str ()))).and_then (\grp -> region_of_group grp slot_host)
-  | outside_kinds ().contains (&kind.as_str ()) = (elsewhere (), card)
+  | outside_kinds ().contains (&kind.as_str ()) && !(chained g c) = (elsewhere (), card)
   | region is Some r                           = (r, card)
   | card.is_none () && (host_up ix hosts c 2).is_some () = ((host_up ix hosts c 2).unwrap_or_default (), card)
   | _                                          = (elsewhere (), card)
@@ -1849,9 +1867,10 @@ test "the crowded host: only what its sessions use is laid out, a repository two
   l = t.1
   host = s "host:drakkar"
   own = \role -> (l.bodies.values ().filter (\b -> b.role == role && b.parent == Some (host.clone ()))).count ()
-  -- 3 repositories, 4 branches and 13 files of the 4, 24 and 24 there are.
+  -- 3 repositories, 4 branches and 13 files of the 4, 24 and 24 there are;
+  -- and the pull request c1 opened, with the branches.
   assert_eq! \-> l.tally[host.as_str ()] \-> (3, 4, 13)
-  assert_eq! \-> (own Chip, own Folder) \-> (20, 3)
+  assert_eq! \-> (own Chip, own Folder) \-> (21, 3)
   assert! \-> !l.bodies.contains_key ("repo:id_vpilot") && !l.bodies.contains_key ("branch:id_vatlas/agent/v03-work") && !l.bodies.contains_key ("file:id_vgateway/src/part2.vlt")
   -- id_vatlas is there once: c1's arrow and c5's both end at it, and it has an arrow to the branch of each.
   assert_eq! \-> arrow (&l) "agent:c1" "repo:id_vatlas" \-> Some ([s "agent:c1"].to_vec ())
@@ -1861,8 +1880,9 @@ test "the crowded host: only what its sessions use is laid out, a repository two
   assert_eq! \-> arrow (&l) "branch:id_vatlas/agent/v01-work" "file:id_vatlas/src/part1.vlt" \-> Some ([s "agent:c1"].to_vec ())
   -- c5 is on v02 and touched nothing of id_vatlas: no file under that branch.
   assert! \-> !l.chain.iter ().any (\k -> k.from == "branch:id_vatlas/agent/v02-work")
-  -- Four from a session to a repository, four on to a branch, thirteen to a file.
-  assert_eq! \-> l.chain.len () \-> 4 + 4 + 13
+  -- Four from a session to a repository, four on to a branch, one to c1's
+  -- pull request, thirteen to a file.
+  assert_eq! \-> l.chain.len () \-> 4 + 4 + 1 + 13
   -- Thirteen files are more than a column lists: rows by folder, each branch's first (its only) folder open.
   row = folder_id "branch:id_vatlas/agent/v01-work" "src/"
   assert_eq! \-> (l.tucked.len (), l.bodies[row.as_str ()].role) \-> (13, Folder)
@@ -1887,19 +1907,21 @@ test "the crowded host: only what its sessions use is laid out, a repository two
   shut = laid_with (&t.0) (&view_of (&t.0) Lens::Everything (&BTreeSet::new ())) (&BTreeSet::new ()) (&folds)
   assert! \-> !shut.bodies.contains_key ("file:id_vatlas/src/part1.vlt") && shut.bodies.contains_key (row.as_str ())
   assert_eq! \-> arrow (&shut) "branch:id_vatlas/agent/v01-work" (&row) \-> Some ([s "agent:c1"].to_vec ())
-  assert_eq! \-> (shut.chain.len (), shut.tally[host.as_str ()]) \-> (4 + 4 + 13 - 5, (3, 4, 13))
+  assert_eq! \-> (shut.chain.len (), shut.tally[host.as_str ()]) \-> (4 + 4 + 1 + 13 - 5, (3, 4, 13))
   -- Its sessions are one column right before the chain: every arrow's way is free.
   assert! \-> l.chain.iter ().all (\k -> k.lane.is_none ())
 
-test "what sessions that went opened is elsewhere; a branch on no host is nowhere"
+test "a pull request of a repository the graph knows is under it, as a branch is; one of a repository it does not know is elsewhere; a branch on no host is nowhere"
   t = crowded_laid ()
   l = t.1
-  assert_eq! \-> l.bodies["pr:71"].parent \-> Some (elsewhere ())
+  assert_eq! \-> l.bodies["pr:71"].parent \-> l.bodies["branch:id_vatlas/agent/v01-work"].parent
+  assert_eq! \-> arrow (&l) "repo:id_vatlas" "pr:71" \-> Some ([s "agent:c1"].to_vec ())
+  assert_eq! \-> (used_prs (&live_uses (&t.0)) "agent:c1" (Some "repo:id_vatlas"), used_prs (&live_uses (&t.0)) "agent:c1" (Some "repo:id_vbdd")) \-> (["pr:71".to_string ()].to_vec (), Vec::new ())
   assert_eq! \-> l.bodies["pr:73"].parent \-> Some (elsewhere ())
   assert! \-> !l.bodies.contains_key ("branch:gone/agent/left-behind")
-  -- Elsewhere holds the PRs and nothing else.
+  -- Elsewhere holds the PR it does not know and nothing else.
   there = (l.bodies.values ().filter (\b -> b.parent == Some (elsewhere ()))).count ()
-  assert_eq! \-> there \-> 2
+  assert_eq! \-> there \-> 1
 
 test "a lens that leaves the sessions out still shows what the live ones use: the things, the arrows between them, none from a card"
   t = demo_laid ()

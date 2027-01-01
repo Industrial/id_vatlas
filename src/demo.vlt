@@ -381,9 +381,10 @@ test "the target's saved lenses parse"
 -- id_vatlas and edited its six files, c3 the same in id_vbdd, c5 is on
 -- another branch of id_vatlas and on one of id_vgateway, where it edited
 -- one file. The rest (id_vpilot whole, 20 branches, 11 files) no session
--- uses: neither view shows it. Two PRs earlier sessions opened are
--- elsewhere; a branch of a repository on no host is nowhere (layout.vlt,
--- `stray`).
+-- uses: neither view shows it. c1 opened PR #71, of id_vatlas: it is under
+-- that repository, as a branch is; PR #73 is of a repository vatlas does not
+-- know, elsewhere. A branch of a repository on no host is nowhere
+-- (layout.vlt, `stray`).
 crowded_repos : Vec (&'static str)
 crowded_repos = ["id_vatlas", "id_vbdd", "id_vgateway", "id_vpilot"].to_vec ()
 
@@ -394,8 +395,10 @@ crowded_changes =
           ].to_vec ()
   sessions = ((1..6).flat_map (\i -> crowded_session i)).collect () : Vec (i64, Change)
   repos = ((crowded_repos ().into_iter ().enumerate ()).flat_map (\p -> crowded_repo (p.0 as i64) p.1)).collect () : Vec (i64, Change)
-  rest = [ (at 40 0, n "pr:71" PullRequest "PR #71  the history wraps into a grid" (&[("state", "green"), ("checks", "checks ✓")]) (at 40 0))
-         , (at 41 0, n "pr:73" PullRequest "PR #73  fit keeps the sessions readable" (&[("state", "open")]) (at 41 0))
+  rest = [ (at 40 0, n "pr:71" PullRequest "PR #71  the history wraps into a grid" (&[("state", "green"), ("checks", "checks ✓"), ("url", "https://github.com/Industrial/id_vatlas/pull/71")]) (at 40 0))
+         , (at 40 1, r "agent:c1" "opened" "pr:71" (at 40 1))
+         , (at 40 1, r "pr:71" "part_of" "repo:id_vatlas" (at 40 1))
+         , (at 41 0, n "pr:73" PullRequest "PR #73  fit keeps the sessions readable" (&[("state", "open"), ("url", "https://github.com/Industrial/id_vcache/pull/73")]) (at 41 0))
          , (at 42 0, n "branch:gone/agent/left-behind" (kind_of "Branch") "agent/left-behind" (&[]) (at 42 0))
          ].to_vec ()
   ((((hosts.into_iter ().chain sessions).chain repos).chain (crowded_uses ())).chain rest).collect ()

@@ -1545,8 +1545,8 @@ own_chips a host = (a.layout.bodies.values ().filter (\b -> b.role == crate::lay
 
 test "what no live session uses is not on the canvas: no box, no pile, no word of it"
   a = crowded_demo ()
-  -- Of drakkar's 4 repositories, 24 branches and 24 files: the 3, 4 and 13 its sessions use.
-  assert_eq! \-> (own_chips (&a) "host:drakkar", a.layout.tally["host:drakkar"]) \-> (20, (3, 4, 13))
+  -- Of drakkar's 4 repositories, 24 branches and 24 files: the 3, 4 and 13 its sessions use; and c1's pull request.
+  assert_eq! \-> (own_chips (&a) "host:drakkar", a.layout.tally["host:drakkar"]) \-> (21, (3, 4, 13))
   assert! \-> !a.layout.bodies.contains_key ("repo:id_vpilot") && !a.layout.bodies.keys ().any (\k -> k.starts_with "pile:")
   assert! \-> !says (&a) "Unfold" && !says (&a) "24 branches without a session" && says (&a) "id_vatlas" && !says (&a) "id_vpilot"
   assert! \-> !(marks_of (&a)).iter ().any (\m -> matches!(m, Mark::Hot(_, _, _, _, h) if h.starts_with("pile:")))

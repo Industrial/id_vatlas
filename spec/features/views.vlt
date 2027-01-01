@@ -232,6 +232,18 @@ arrows = scenario "arrows" "session to repository to branch to file: a repositor
     lacks_node "#link:agent:c2>repo:id_vatlas",
   ].to_vec ()))
 
+-- c1 opened PR #71, of id_vatlas; PR #73 is of a repository vatlas does
+-- not know.
+prs : Scenario
+prs = scenario "prs" "a pull request is in the chain under its repository, as a branch is: an arrow from the repository to it; one of a repository vatlas does not know stays elsewhere" (joined (crowded ()) ([
+    sees "#node:pr:71",
+    sees "#link:repo:id_vatlas>pr:71",
+    lacks_node "#link:agent:c1>pr:71",
+    lacks_node "#link:branch:id_vatlas/agent/v01-work>pr:71",
+    sees "#node:pr:73",
+    lacks_node "#link:repo:id_vatlas>pr:73",
+  ].to_vec ()))
+
 lit : Scenario
 lit = scenario "selected" "the selected session's arrows are in the accent, down to its files; a repository selected lights what ends at it and what leaves it" (joined (crowded ()) ([
     lacks_node ".link.lit",
@@ -320,7 +332,7 @@ area =
   rules = [
     rule "switch" "The view switch, first in the top bar: the graph, or the columns; V is its key; the choice is kept" ([switch_click (), switch_key (), switch_kept ()].to_vec ()),
     rule "level" "Fleet, Host, Session: the bar's control flies to that level of detail and shows where the camera is" ([level_host (), level_host_selected (), level_session (), level_session_selected (), level_wheel ()].to_vec ()),
-    rule "chain" "What live sessions use is a chain right of their host's sessions: repositories, branches, files, an arrow from each to the next; what no session uses is not listed" ([used_only (), chain_evening (), arrows (), lit (), far ()].to_vec ()),
+    rule "chain" "What live sessions use is a chain right of their host's sessions: repositories, branches (and pull requests), files, an arrow from each to the next; what no session uses is not listed" ([used_only (), chain_evening (), arrows (), prs (), lit (), far ()].to_vec ()),
     rule "files" "A long column of files is rows by folder" ([files_by_folder ()].to_vec ()),
     rule "fleet" "Far out a host is its summary" ([summary ()].to_vec ()),
   ].to_vec ()
