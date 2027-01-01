@@ -1,0 +1,330 @@
+-- The egui shell's text boxes over a painted chat: each open chat's
+-- composer (with its `/` and `@` suggestions above it), a request's reason
+-- field, a session's directory field. The canvas paints their boxes
+-- (src/scene.vlt); an egui `TextEdit` is laid over each, with no frame of
+-- its own, its text where the painted one is. The same places as the
+-- Dioxus shell's inputs (src/ui.vlt: `composer_input`, `reason_input`,
+-- `cwd_input`) and the same state: a draft is its own session's.
+--
+-- A text box has the keys while it has egui's focus: no shortcut and no
+-- key of the Columns view fires under it (`egui_shell::keys_of` and the
+-- columns' keys ask `text_edit_focused`). Esc stays its own (its event
+-- filter keeps egui from taking the focus away first), so it interrupts a
+-- running session from its composer, or closes a field. Its caret does not
+-- blink: it is always where typing goes.
+--
+-- `edited` is every text box of the shell: the composer, the fields, the
+-- New session form's (src/egui_forms.vlt). `boxes` is what the Columns
+-- view's pane and the graph's open cards lay over their marks.
+
+import crate::egui_edge::{Hub, changed, read}
+import crate::egui_ids::{El, egui_id, el, named, saying}
+import crate::egui_look::{colour, font}
+import crate::egui_paint::{area, measured}
+import crate::state::{Atlas, chat_zoom, composer_boxes, cwd_box, reason_box, reply_of, shown, with_reply}
+import crate::theme::{bg, fg, line2, mute, panel}
+
+-- What a text box did this frame.
+@derive Debug Clone PartialEq
+pub data Edit
+  -- What it holds now, and whether that changed.
+  pub text    String
+  pub changed bool
+  pub focused bool
+  -- Where its caret is (on screen), while it has the keys.
+  pub caret   (Option egui::Rect)
+  -- Enter, Esc, Backspace pressed while it had the keys.
+  pub enter   bool
+  pub escape  bool
+  pub back    bool
+
+-- How a text box looks: its text's size and weight, where the text
+-- starts in it, and whether it takes the keys as it shows (a field opened
+-- by a click on the canvas: what is typed next is its own).
+@derive Debug Clone Copy PartialEq
+pub data Look
+  pub size   f64
+  pub weight u16
+  pub left   f64
+  pub grab   bool
+
+-- The keys a text box keeps while it has the focus: the arrows are its
+-- caret's, Esc is its own.
+pub kept_keys : egui::EventFilter
+kept_keys = egui::EventFilter {
+  tab = false,
+  horizontal_arrows = true,
+  vertical_arrows = true,
+  escape = true,
+}
+
+-- A one-line text box in `rect`, named `e` (saying what it holds), its
+-- text `text`: what it did.
+pub edited : &mut egui::Ui -> egui::Rect -> &El -> &str -> Look -> Edit
+edited ui rect e text look =
+  mut s = text.to_string ()
+  tid = (egui_id e rect).with "edit"
+  had = ui.memory (\m -> m.has_focus tid)
+  enter = had && ui.input (\i -> i.key_pressed egui::Key::Enter)
+  escape = had && ui.input (\i -> i.key_pressed egui::Key::Escape)
+  back = had && ui.input (\i -> i.key_pressed egui::Key::Backspace)
+  | look.grab && !had && !(ui.ctx ().text_edit_focused ()) = ui.memory_mut (\m -> m.request_focus tid)
+  e0 = egui::TextEdit::singleline (&mut s)
+  e1 = e0.id tid
+  e2 = e1.font (font look.size look.weight)
+  e3 = e2.text_color (colour (fg ()))
+  -- A box given a frame takes its text's margin from it, not `margin`.
+  e5 = e3.frame ((egui::Frame::NONE).inner_margin (egui::Margin {
+    left = look.left.round () as i8,
+    right = 4,
+    top = 0,
+    bottom = 0,
+  }))
+  e6 = e5.desired_width (rect.width ())
+  e7 = e6.min_size (rect.size ())
+  e8 = e7.vertical_align egui::Align::Center
+  e9 = e8.return_key (None : Option egui::KeyboardShortcut)
+  e10 = e9.event_filter (kept_keys ())
+  e11 = e10.background_color egui::Color32::TRANSPARENT
+  inner = ui.scope_builder ((egui::UiBuilder::new ()).max_rect rect) (\u -> edit_in u e11)
+  out = inner.inner
+  focused = out.response.response.has_focus ()
+  caret = (out.cursor_range.filter (\_c -> focused)).map (\c -> caret_at ((out.galley.pos_from_cursor c.primary).translate (out.galley_pos.to_vec2 ())))
+  named ui rect (&saying (e.clone ()) (&s))
+  Edit {
+    changed = s != text,
+    text = s,
+    focused,
+    caret,
+    enter,
+    escape,
+    back,
+  }
+
+-- A text box shown in its own ui, cut to its rectangle, its caret a thin
+-- line in the text's colour that does not blink.
+edit_in : &mut egui::Ui -> egui::TextEdit -> egui::text_edit::TextEditOutput
+edit_in u edit =
+  cut = (u.clip_rect ()).intersect (u.max_rect ())
+  u.set_clip_rect cut
+  v = u.visuals_mut ()
+  v.text_cursor.stroke := egui::Stroke::new 1.5 (colour (fg ()))
+  v.text_cursor.blink := false
+  edit.show u
+
+-- A caret's box: as high as the text, 1.5 wide (a box with no width is
+-- not seen).
+caret_at : egui::Rect -> egui::Rect
+caret_at r = egui::Rect::from_min_size r.min (egui::vec2 1.5 (r.height ()))
+
+-- Where the caret of a box that does not have the keys would be: after
+-- its text.
+caret_after : egui::Rect -> &egui::Context -> &str -> Look -> egui::Rect
+caret_after rect ctx text look =
+  x = (f64::from rect.min.x + look.left + measured ctx text look.size look.weight).min (f64::from rect.max.x - 4.0)
+  h = look.size * 1.05
+  mid = rect.center ()
+  caret_at (area x (f64::from mid.y - h / 2.0) 1.5 h)
+
+-- The part of a box right of `from` covered with the ground: what the
+-- canvas painted under a text box that holds text (its border stays).
+covered : &egui::Ui -> egui::Rect -> f64 -> ()
+covered ui rect from =
+  _ = ui.painter ().add (egui::Shape::rect_filled (area (f64::from rect.min.x + from) (f64::from rect.min.y + 1.0) (f64::from (rect.width ()) - from - 1.0) (f64::from (rect.height ()) - 2.0)) 0.0 (colour (bg ())))
+  ()
+
+either_left : bool -> f64 -> f64 -> f64
+either_left yes a b =
+  | yes = a
+  | _   = b
+
+-- Every text box over the marks drawn in `canvas`: the open chats'
+-- composers (none in the past: it offers nothing), the reason field, the
+-- directory field.
+pub boxes : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
+boxes ui hub a canvas =
+  | a.as_of.is_none () =
+    (composer_boxes a).iter ().for_each (\b -> composer (&mut *ui) hub a canvas b)
+    reason_field ui hub a canvas
+  cwd_field ui hub a canvas
+  ()
+
+-- A box of the marks (canvas pixels) on screen.
+placed : egui::Rect -> &(String, f64, f64, f64, f64) -> egui::Rect
+placed canvas b = area (f64::from canvas.min.x + b.1) (f64::from canvas.min.y + b.2) b.3 b.4
+
+-- A session's composer: its draft, typed; Enter sends it (queued while a
+-- turn runs), Esc interrupts a running session; a suggestion above it
+-- fills it.
+composer : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> &(String, f64, f64, f64, f64) -> ()
+composer ui hub a canvas b =
+  z = chat_zoom a
+  rect = placed canvas b
+  card = b.0.clone ()
+  prompt = reply_of a (&card)
+  -- Typed in, the box covers the painted draft and the @ (the text starts
+  -- 10 in, as in the Dioxus input).
+  typed = !prompt.is_empty ()
+  | typed = covered ui rect 1.0
+  look = Look {
+    size = (13.0 * z).clamp 9.0 22.0,
+    weight = 400,
+    left = either_left typed (10.0 * z) (35.0 * z),
+    grab = false,
+  }
+  got = edited ui rect (&el (&"composer-{card}") "input" "composer composer-text") (&prompt) look
+  caret_named ui rect (&card) (&got) look
+  typed_in hub (&card) (&got)
+  composer_keys hub (&card) (&got)
+  suggested ui hub a rect (&card) (&got.text)
+  ()
+
+-- The caret's element (`#caret-{card}`) while the draft is not empty.
+caret_named : &egui::Ui -> egui::Rect -> &str -> &Edit -> Look -> ()
+caret_named ui rect card got look =
+  at = got.caret.unwrap_or_else (\-> caret_after rect (ui.ctx ()) (&got.text) look)
+  | !got.text.is_empty () = named ui at (&el (&"caret-{card}") "div" "caret")
+  ()
+
+-- What is typed is the session's draft.
+typed_in : &Hub -> &str -> &Edit -> ()
+typed_in hub card got =
+  | got.changed = changed hub (\s -> with_reply s (card.to_string ()) (got.text.clone ()))
+  ()
+
+-- Enter sends the session's draft; Esc interrupts it while it runs.
+composer_keys : &Hub -> &str -> &Edit -> ()
+composer_keys hub card got =
+  n = ((shown (&read hub)).nodes.get (card)).cloned ()
+  | got.enter && n is Some node = crate::egui_chat::acted hub node crate::actions::Action::SendPrompt
+  | got.escape = esc_key hub (Some (card.to_string ()))
+  ()
+
+-- Esc in a text box: it interrupts the session it is for while that runs
+-- (nothing over it), else it is the state's Esc (a field closes).
+pub esc_key : &Hub -> Option String -> ()
+esc_key hub focus =
+  a = read hub
+  running = (crate::state::esc_interrupts (&a) focus).and_then (\id -> ((shown (&a)).nodes.get (id.as_str ())).cloned ())
+  | running is Some n = crate::egui_chat::acted hub n crate::actions::Action::Interrupt
+  | _ = changed hub (\s -> crate::state::escaped s)
+  ()
+
+-- The `/` and `@` suggestions for a draft, above its composer: a click on
+-- one fills the draft.
+suggested : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> &str -> &str -> ()
+suggested ui hub a rect card prompt =
+  hints = crate::chat::suggestions (shown a) prompt
+  n = hints.len () as f64
+  list = suggestions_piece card (&hints) (f64::from (rect.width ()))
+  at = area (f64::from rect.min.x) (f64::from rect.min.y - 6.0 - 24.0 * n) (f64::from (rect.width ())) (24.0 * n)
+  hit = ((!hints.is_empty ()).then (\-> crate::egui_box::shown (&mut *ui) (&list) at)).flatten ()
+  chosen = (hit.and_then (\id -> picked_of (&id))).and_then (\i -> (hints.get i).cloned ())
+  | chosen is Some (_label, text) = changed hub (\s -> with_reply s (card.to_string ()) (text.clone ()))
+  ()
+
+-- Which suggestion an id is: the number after its last `-`.
+picked_of : &str -> Option usize
+picked_of id = ((id.rsplit_once '-').map (\p -> p.1)).and_then (\n -> n.parse ().ok ())
+
+-- The suggestions as a column of rows, 24 high, in the mono face.
+pub suggestions_piece : &str -> &[(String, String)] -> f64 -> crate::egui_box::Piece
+suggestions_piece card hints wide =
+  rows = ((hints.iter ().enumerate ()).map (\p -> crate::egui_box::Part::Sub (suggestion card p.0 (&p.1.0) wide))).collect () : Vec crate::egui_box::Part
+  crate::egui_box::Piece {
+    down = true,
+    wide = Some wide,
+    radius = 7.0,
+    fill = panel (),
+    line = line2 (),
+    ...crate::egui_box::piece (el (&"suggest-{card}") "div" "suggest") rows
+  }
+
+suggestion : &str -> usize -> &str -> f64 -> crate::egui_box::Piece
+suggestion card i label wide = crate::egui_box::Piece {
+  wide = Some wide,
+  high = Some 24.0,
+  pad = (10.0, 0.0, 10.0, 0.0),
+  clicks = true,
+  ...crate::egui_box::piece (el (&"suggest-{card}-{i}") "div" "s") ([crate::egui_box::word label 12.0 (crate::scene::mono ()) (mute ()), crate::egui_box::Part::Grow].to_vec ())
+}
+
+-- A request's reason field (after "Deny with a reason"): what is typed is
+-- the reason; Enter denies with it (empty: a plain deny), Esc closes it.
+reason_field : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
+reason_field ui hub a canvas =
+  found = (reason_box a).and_then (\b -> (((shown a).nodes.get (b.0.as_str ())).cloned ()).map (\n -> (b, n)))
+  | found is Some (b, n) =
+    rect = placed canvas (&b)
+    text = ((a.chat.reason.as_ref ()).map (\r -> r.1.clone ())).unwrap_or_default ()
+    | !text.is_empty () = covered ui rect 0.0
+    look = Look {
+      size = (12.0 * chat_zoom a).clamp 9.0 22.0,
+      weight = 400,
+      left = 10.0,
+      grab = true,
+    }
+    got = edited ui rect (&el (&"reason-{b.0}") "input" "composer") (&text) look
+    reason_keys hub n (&got)
+  ()
+
+reason_keys : &Hub -> crate::model::Node -> &Edit -> ()
+reason_keys hub n got =
+  | got.changed = changed hub (\s -> crate::state::with_reason_text s (got.text.clone ()))
+  | got.enter = crate::egui_chat::denied hub n (got.text.clone ())
+  | got.escape = esc_key hub None
+  ()
+
+-- A session's directory field: its text box holds what is typed after the
+-- path it opened with (painted before it); Backspace in the empty box
+-- takes from that path; Enter asks vpilot to add the directory; Esc
+-- closes it.
+cwd_field : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
+cwd_field ui hub a canvas =
+  found = (cwd_box a).and_then (\b -> (((shown a).nodes.get (b.0.as_str ())).cloned ()).map (\n -> (b, n)))
+  | found is Some (b, n) =
+    z = chat_zoom a
+    look = Look {
+      size = (12.0 * z).clamp 9.0 22.0,
+      weight = crate::scene::mono (),
+      left = 10.0 * z,
+      grab = true,
+    }
+    got = edited ui (placed canvas (&b)) (&el (&"cwd-{b.0}") "input" "composer mono") (&crate::chat::typed_of (&a.chat)) look
+    cwd_keys hub n (&got)
+  ()
+
+cwd_keys : &Hub -> crate::model::Node -> &Edit -> ()
+cwd_keys hub n got =
+  | got.back && !got.changed = changed hub (\s -> crate::state::cwd_backspaced s)
+  | got.changed = changed hub (\s -> crate::state::with_cwd_text s (got.text.clone ()))
+  | got.enter = crate::egui_chat::dir_entered hub n
+  | got.escape = esc_key hub None
+  ()
+
+@cfg test
+look_of : f64 -> Look
+look_of left = Look {
+  size = 13.0,
+  weight = 400,
+  left,
+  grab = false,
+}
+
+test "a text box says what it holds; with no keys nothing changes; a caret is where typing goes, never without width"
+  crate::egui_box::in_frame (\ui -> assert_eq! \-> (edited ui (area 10.0 10.0 300.0 40.0) (&el "f" "input" "cols-input") "abc" (look_of 10.0)).text \-> "abc")
+  crate::egui_box::in_frame (\ui -> assert! \-> !(edited ui (area 10.0 10.0 300.0 40.0) (&el "f" "input" "cols-input") "abc" (look_of 10.0)).changed)
+  assert_eq! \-> (caret_at (area 5.0 5.0 0.0 16.0)).width () \-> 1.5
+  ctx = crate::egui_paint::fonts_ready ()
+  after = caret_after (area 0.0 0.0 300.0 40.0) (&ctx) "abc" (look_of 35.0)
+  assert! \-> after.min.x > 35.0 && after.min.x < 80.0 && after.height () > 10.0
+  -- A long text: the caret stays inside the box.
+  far = caret_after (area 0.0 0.0 100.0 40.0) (&ctx) (&"x".repeat 200) (look_of 35.0)
+  assert! \-> far.min.x <= 96.0
+
+test "suggestions are a column of rows, each its own element; none shows nothing"
+  hints = [("/compact".to_string (), "/compact ".to_string ()), ("/config".to_string (), "/config ".to_string ())].to_vec ()
+  p = suggestions_piece "agent:s1" (&hints) 300.0
+  ids = ((crate::egui_box::elements (&p)).iter ().map (\e -> e.id.clone ())).collect () : Vec String
+  assert_eq! \-> ids \-> ["suggest-agent:s1".to_string (), "suggest-agent:s1-0".to_string (), "suggest-agent:s1-1".to_string ()].to_vec ()
+  assert_eq! \-> (picked_of "suggest-agent:s1-1", picked_of "suggest") \-> (Some 1, None)

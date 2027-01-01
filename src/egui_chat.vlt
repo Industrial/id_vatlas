@@ -1,0 +1,300 @@
+-- The egui shell's chat: an open session's thread as the graph's card
+-- draws it (src/scene.vlt's marks, through src/egui_paint.vlt), in the
+-- Columns view's pane; and what its hotspots and its text boxes run. What a
+-- hotspot changes in the window is the state's (`hotted`); what it asks of
+-- the session (an answer, a send, a stop, a directory) is a command, an
+-- id_effect effect started with `egui_edge::launched` that writes its
+-- outcome back through the hub (the status bar says it). The same calls as
+-- the Dioxus shell's (src/ui.vlt: `act`, `deny_with_reason`, `dir_entered`,
+-- `hot_effect`), with no logic of their own: the core decides.
+--
+-- The pane's text boxes (the composer, the reason and directory fields)
+-- are src/egui_composer.vlt's, laid over the painted ones.
+
+import id_effect::{Effect, Exit, HNil, Never, succeed}
+
+import crate::actions::{Action, action_label}
+import crate::common::CommandError
+import crate::egui_edge::{Hub, changed, launched, read}
+import crate::egui_ids::{el, named}
+import crate::egui_paint::shapes
+import crate::model::Node
+import crate::state::{Atlas, cd_asked, cd_wanted, hot_command, hot_under, hotted, hover_under, prompt_for, reason_closed, with_hover, with_reply, with_status}
+
+-- The pane's chat in `pane`, a part of the canvas's box `canvas` (the
+-- marks are in the box's own pixels): painted, its pointer and wheel into
+-- the state, its text boxes over it.
+pub pane : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> egui::Rect -> ()
+pane ui hub a canvas p =
+  x0 = f64::from canvas.min.x
+  y0 = f64::from canvas.min.y
+  named ui p (&el "cols-pane" "div" "cols-pane chat")
+  named ui p (&el "cols-chat" "canvas" "")
+  ms = crate::state::marks_of a
+  (ui.painter ().with_clip_rect p).extend (shapes (ui.ctx ()) (&ms) (f64::from (canvas.width ())) (f64::from (canvas.height ())) ((x0, y0)) (crate::theme::bg ()))
+  -- Under the text boxes: they are laid after it, so they are over it.
+  resp = ui.interact p (egui::Id::new "vatlas-pane") (egui::Sense::click ())
+  at = ui.input (\i -> i.pointer.latest_pos ())
+  over = (at.filter (\q -> p.contains (*q))).map (\q -> (f64::from q.x - x0, f64::from q.y - y0))
+  hovered_at hub a over
+  at_click = ((resp.clicked ()).then_some (resp.interact_pointer_pos ())).flatten ()
+  clicked_at hub at_click (x0, y0)
+  wheeled_at ui hub over
+  crate::egui_composer::boxes ui hub a canvas
+  ()
+
+-- The pointer over the pane: the prompt row under it shows its fork,
+-- retry and edit (`cols.pane.hover`).
+hovered_at : &Hub -> &Atlas -> Option (f64, f64) -> ()
+hovered_at hub a over =
+  turn = over.and_then (\q -> hover_under a q.0 q.1)
+  | turn != a.chat.hovered = changed hub (\s -> with_hover s (turn.clone ()))
+  ()
+
+-- A click in the pane: the hotspot under it (`cols.pane.click`); off every
+-- hotspot nothing, the pane has no box to select.
+clicked_at : &Hub -> Option egui::Pos2 -> (f64, f64) -> ()
+clicked_at hub at origin =
+  | at is Some q = hot_clicked hub (f64::from q.x - origin.0) (f64::from q.y - origin.1)
+  ()
+
+-- A click at (x, y) in the canvas's box: the hotspot's change to the
+-- window, then what the shell runs for it.
+pub hot_clicked : &Hub -> f64 -> f64 -> ()
+hot_clicked hub x y =
+  a = read hub
+  | (hot_under (&a) x y) is Some h =
+    changed hub (\s -> hotted s (&h) x y)
+    hot_ran hub (&a) (&h)
+  ()
+
+-- The wheel over the pane scrolls its thread (the state's `wheeled`: the
+-- pane has no zoom).
+wheeled_at : &egui::Ui -> &Hub -> Option (f64, f64) -> ()
+wheeled_at ui hub over =
+  | over is Some q =
+    (ui.input (\i -> (i.events.iter ().filter_map (\e -> crate::egui_canvas::turn_of e)).collect () : Vec (f64, bool))).iter ().for_each (\t -> changed hub (\s -> crate::state::wheeled s q.0 q.1 t.0 t.1))
+  ()
+
+-- A hotspot that is the shell's to run: the clipboard, or a command.
+pub hot_ran : &Hub -> &Atlas -> &str -> ()
+hot_ran hub a h = launched (hot_running hub a h)
+
+-- The effect `hot_ran` starts (the clipboard is done at once).
+pub hot_running : &Hub -> &Atlas -> &str -> Effect () Never HNil
+hot_running hub a h =
+  | (h.strip_prefix "copy:") is Some text =
+    copied hub text
+    succeed (())
+  | (hot_command a h) is Some (n, act) = acting hub n act
+  | _ = succeed (())
+
+-- Text onto the desk's clipboard; the status bar says how it went.
+pub copied : &Hub -> &str -> ()
+copied hub text =
+  result = (crate::wiring::desk_of (&hub.wiring.shared)).0.copy (text.to_string ())
+  line = crate::wiring::copy_status text (&result)
+  changed hub (\s -> with_status s (line.clone ()))
+  ()
+
+-- An action on a node, run: its outcome in the status bar, its facts come
+-- through the subscription. `/cd PATH` in a composer is the window's: it
+-- opens the session's directory field with the path and is not sent. A
+-- prompt that went is gone from its composer; one that failed stays.
+pub acted : &Hub -> Node -> Action -> ()
+acted hub n act = launched (acting hub n act)
+
+-- The effect `acted` starts (what is the window's is done at once).
+pub acting : &Hub -> Node -> Action -> Effect () Never HNil
+acting hub n act =
+  a = read hub
+  | (cd_wanted (&a) (&n) act) is Some path =
+    changed hub (\s -> cd_asked s (&n.id) (path.clone ()))
+    succeed (())
+  | _ =
+    asked = prompt_for (&a) (&n) act
+    verb = action_label act
+    label = "{verb} on {n.label}"
+    to = hub.wiring.commands.0.name_for (n.id.clone ())
+    eff = crate::commands::perform (hub.wiring.commands.clone ()) (&n) act (asked.1.clone ())
+    into = hub.clone ()
+    card = asked.0.clone ()
+    (eff.exit ()).map (move \e -> act_answered (&into) (&label) (&to) (&card) e)
+
+act_answered : &Hub -> &str -> &str -> &Option String -> Exit () CommandError -> ()
+act_answered hub label to card e =
+  result = crate::commands::outcome e
+  sent = result.is_ok ()
+  line = crate::commands::said label to result
+  changed hub (\s -> replied (with_status s (line.clone ())) card sent)
+  ()
+
+-- A sent prompt's composer emptied.
+pub replied : Atlas -> &Option String -> bool -> Atlas
+replied a card sent =
+  | sent && card is Some c = with_reply a (c.clone ()) (String::new ())
+  | _ = a
+
+-- A request denied with the reason typed in its field; the field closes
+-- once the answer went (a failure keeps it, with what was typed).
+pub denied : &Hub -> Node -> String -> ()
+denied hub n reason = launched (denying hub n reason)
+
+pub denying : &Hub -> Node -> String -> Effect () Never HNil
+denying hub n reason =
+  label = "Deny on {n.label}"
+  to = hub.wiring.commands.0.name_for (n.id.clone ())
+  eff = crate::commands::perform (hub.wiring.commands.clone ()) (&n) Action::Deny reason
+  into = hub.clone ()
+  (eff.exit ()).map (move \e -> deny_answered (&into) (&label) (&to) e)
+
+deny_answered : &Hub -> &str -> &str -> Exit () CommandError -> ()
+deny_answered hub label to e =
+  result = crate::commands::outcome e
+  sent = result.is_ok ()
+  line = crate::commands::said label to result
+  changed hub (\s -> closed_if (with_status s (line.clone ())) sent)
+  ()
+
+closed_if : Atlas -> bool -> Atlas
+closed_if a sent =
+  | sent = reason_closed a
+  | _    = a
+
+-- Enter in a session's directory field: vpilot is asked to add the path,
+-- this machine's, to the session; the field waits until the graph says
+-- Claude Code has it (or refused it). An empty field only closes.
+pub dir_entered : &Hub -> Node -> ()
+dir_entered hub n = launched (dir_entering hub n)
+
+pub dir_entering : &Hub -> Node -> Effect () Never HNil
+dir_entering hub n =
+  a = read hub
+  path = ((a.chat.dirs.cwd.as_ref ()).map (\c -> c.1.trim ().to_string ())).unwrap_or_default ()
+  | path.is_empty () =
+    changed hub (\s -> crate::state::cwd_closed s)
+    succeed (())
+  | _ =
+    label = "Add directory {path} on {n.label}"
+    changed hub (\s -> crate::state::dir_asked s (&n.id) (&path))
+    to = hub.wiring.commands.0.name_for (n.id.clone ())
+    eff = crate::commands::perform (hub.wiring.commands.clone ()) (&n) Action::AddDir path
+    into = hub.clone ()
+    card = n.id.clone ()
+    (eff.exit ()).map (move \e -> dir_answered (&into) (&card) (&label) (&to) e)
+
+dir_answered : &Hub -> &str -> &str -> &str -> Exit () CommandError -> ()
+dir_answered hub card label to e =
+  result = crate::commands::outcome e
+  changed hub (\s -> crate::state::dir_answered s card (&result))
+  words = crate::commands::said label to result
+  changed hub (\s -> with_status s (words.clone ()))
+  ()
+
+@cfg test
+evening_hub : Hub
+evening_hub = crate::egui_edge::quiet_hub "evening"
+
+-- The evening demo in the Columns view with s2 picked: its chat in the pane.
+@cfg test
+on_s2 : Hub
+on_s2 =
+  hub = evening_hub ()
+  changed (&hub) (\a -> crate::state::select (crate::state::with_mode a crate::state::ViewMode::Columns) ("agent:s2".to_string ()))
+  hub
+
+-- Where a hotspot of the pane is, in the canvas's box.
+@cfg test
+spot : &Hub -> &str -> (f64, f64)
+spot hub name =
+  ms = crate::state::marks_of (&read hub)
+  found = ms.iter ().find_map (\m -> hot_at m name)
+  found.expect "the hotspot is drawn"
+
+@cfg test
+hot_at : &crate::scene::Mark -> &str -> Option (f64, f64)
+hot_at m name =
+  | m is crate::scene::Mark::Hot x y w h act && act == name = Some ((*x + *w / 2.0, *y + *h / 2.0))
+  | _ = None
+
+-- An effect run to its end, here.
+@cfg test
+ran : Effect () Never HNil -> ()
+ran eff =
+  _ = eff.block_on ()
+  ()
+
+-- A hotspot clicked, its command run to its end.
+@cfg test
+hit : &Hub -> &str -> ()
+hit hub name =
+  at = spot hub name
+  a = read hub
+  h = (hot_under (&a) at.0 at.1).expect "a hotspot there"
+  changed hub (\s -> hotted s (&h) at.0 at.1)
+  ran (hot_running hub (&a) (&h))
+  ()
+
+@cfg test
+node_of : &Hub -> &str -> Node
+node_of hub id = (((crate::state::shown (&read hub)).nodes.get (id)).cloned ()).expect "the node"
+
+test "the pane's chat paints, a click off every hotspot changes nothing; the pointer over a prompt row shows its actions"
+  hub = on_s2 ()
+  a = read (&hub)
+  crate::egui_box::in_frame (\ui -> pane ui (&hub) (&a) (crate::egui_paint::area 0.0 0.0 1344.0 818.0) (crate::egui_paint::area 806.0 46.0 538.0 772.0))
+  before = read (&hub)
+  hot_clicked (&hub) (-10.0) (-10.0)
+  clicked_at (&hub) None (0.0, 0.0)
+  assert! \-> read (&hub) == before
+  hovered_at (&hub) (&a) None
+  assert! \-> (read (&hub)).chat.hovered.is_none ()
+  row = ((crate::state::marks_of (&a)).iter ().find_map (\m -> hover_of m)).expect "the chat has a prompt row"
+  hovered_at (&hub) (&a) (Some row)
+  assert! \-> (read (&hub)).chat.hovered.is_some ()
+  -- A deny hotspot clicked in the pane opens the reason field.
+  d = spot (&hub) "deny:perm:s2/2"
+  clicked_at (&hub) (Some (egui::pos2 (d.0 as f32) (d.1 as f32))) (0.0, 0.0)
+  assert! \-> (read (&hub)).chat.reason.is_some ()
+
+@cfg test
+hover_of : &crate::scene::Mark -> Option (f64, f64)
+hover_of m =
+  | m is crate::scene::Mark::Hot x y w h act && act.starts_with "hover:" = Some ((*x + *w / 2.0, *y + *h / 2.0))
+  | _ = None
+
+test "Stop arms, Stop session stops; Allow once answers the request"
+  hub = on_s2 ()
+  hit (&hub) "stop:agent:s2"
+  hit (&hub) "stop!:agent:s2"
+  assert! \-> (read (&hub)).status.contains "Stop"
+  hub2 = on_s2 ()
+  hit (&hub2) "allow:perm:s2/2"
+  assert! \-> (read (&hub2)).status.contains "Allow"
+
+test "a sent draft is gone from its composer, a failed one stays; /cd opens the directory field and sends nothing"
+  hub = on_s2 ()
+  changed (&hub) (\s -> with_reply s ("agent:s2".to_string ()) ("go on".to_string ()))
+  ran (acting (&hub) (node_of (&hub) "agent:s2") Action::SendPrompt)
+  assert_eq! \-> crate::state::reply_of (&read (&hub)) "agent:s2" \-> ""
+  assert! \-> replied (read (&hub)) (&Some "agent:s2".to_string ()) false == read (&hub)
+  changed (&hub) (\s -> with_reply s ("agent:s2".to_string ()) ("/cd ~/x".to_string ()))
+  ran (acting (&hub) (node_of (&hub) "agent:s2") Action::SendPrompt)
+  assert! \-> (read (&hub)).chat.dirs.cwd.is_some ()
+
+test "a reason is denied and its field closes; a directory field asks vpilot, an empty one only closes; a copy is said"
+  hub = on_s2 ()
+  hit (&hub) "deny:perm:s2/2"
+  assert! \-> (read (&hub)).chat.reason.is_some ()
+  ran (denying (&hub) (node_of (&hub) "perm:s2/2") ("later".to_string ()))
+  assert! \-> (read (&hub)).chat.reason.is_none ()
+  assert! \-> closed_if (read (&hub)) false == read (&hub)
+  changed (&hub) (\s -> cd_asked s "agent:s2" ("/x".to_string ()))
+  ran (dir_entering (&hub) (node_of (&hub) "agent:s2"))
+  assert! \-> (read (&hub)).status.contains "Add directory"
+  changed (&hub) (\s -> cd_asked (crate::state::cwd_closed s) "agent:s2" (" ".to_string ()))
+  ran (dir_entering (&hub) (node_of (&hub) "agent:s2"))
+  assert! \-> (read (&hub)).chat.dirs.cwd.is_none ()
+  ran (hot_running (&hub) (&read (&hub)) "copy:some text")
+  assert! \-> !(read (&hub)).status.is_empty ()
+  ran (hot_running (&hub) (&read (&hub)) "nothing:at-all")

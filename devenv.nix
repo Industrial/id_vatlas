@@ -134,7 +134,12 @@
       fi
       for scenarios in canvas/zoom canvas/camera/pan views/level views/switch/key \
         views/switch/kept keyboard/back-forward/buttons keyboard/shortcuts/fit \
-        keyboard/shortcuts/lens-keys permissions/needs/pill lenses/rail/picks; do
+        keyboard/shortcuts/lens-keys permissions/needs/pill lenses/rail/picks \
+        columns/lists columns/keys columns/new columns/pane/chat columns/pane/send \
+        columns/pane/allow columns/pane/always columns/pane/deny columns/pane/stop \
+        columns/pane/file columns/pane/same columns/pane/dir columns/pane/add \
+        host-figures/graph host-figures/columns host-figures/chat host-figures/run/shot \
+        composer/dir/host; do
         bdd run --filter "$scenarios"
       done
     '';
