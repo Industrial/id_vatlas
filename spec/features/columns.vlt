@@ -329,8 +329,8 @@ start = scenario "start" "New session, the last row of a host's sessions, starts
     lacks_node "#cols-new-form",
     counts 1 "2",
     sees "#cols-chat",
-    shows (contains "slot 2"),
-    -- It is there still, under the new one: the slot is taken now.
+    -- It is there still, under the new one; pressed again it says the
+    -- host's one idle slot is taken now (no slot is drawn: changes/0707-host-list).
     sees "#cols-new",
     given_act (click "#cols-new"),
     shows (contains "No free VM slot on muninn"),
