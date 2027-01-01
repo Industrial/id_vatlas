@@ -1,0 +1,222 @@
+-- Hot patches for the egui shell (docs/decisions/0002-hmr.md). Under `dev`
+-- (`dx serve --hotpatch`, a build with the `hmr` feature) the window
+-- connects to dx's devserver, takes each patch dx builds for this process,
+-- applies it (Subsecond's jump table) and asks egui for a frame. egui's
+-- per-frame UI runs through `subsecond::call` (src/egui_app.vlt), so that
+-- frame runs the new code. Only dx's wire protocol is used: subsecond and
+-- the JSON the devserver sends, no Dioxus crate.
+--
+-- The devserver's messages are an id_effect stream, run as one effect on
+-- the graph client's tokio runtime (`egui_edge::launched`): nothing here
+-- loops, sleeps or starts a thread.
+
+import id_effect::{Effect, Exit, HNil, Never, Stream, from_async, suspend, succeed}
+
+import crate::egui_edge::launched
+
+-- What one message of the devserver says to this process.
+@derive Debug PartialEq
+pub data Said
+  = Patch subsecond::JumpTable
+  | Shutdown
+  | Nothing
+
+-- A message (JSON text) to the process `pid`. A patch is built for one
+-- process (its addresses are that process's); one for another is nothing.
+pub said : u32 -> &str -> Said
+said pid text =
+  v = (serde_json::from_str text).unwrap_or serde_json::Value::Null : serde_json::Value
+  reload = v["HotReload"].clone ()
+  ours = reload["for_pid"].as_u64 () == Some (u64::from pid)
+  table = serde_json::from_value (reload["jump_table"].clone ()) : Result subsecond::JumpTable serde_json::Error
+  | v.as_str () == Some "Shutdown" = Said::Shutdown
+  | !ours                          = Said::Nothing
+  | table is Ok t                  = Said::Patch t
+  | _                              = Said::Nothing
+
+-- The devserver's websocket, from the address dx gives the process it
+-- starts (`DIOXUS_DEVSERVER_IP`, `DIOXUS_DEVSERVER_PORT`).
+pub endpoint : Option String -> Option String -> Option String
+endpoint ip port = (ip.zip port).map (\at -> ["ws://", at.0.as_str (), ":", at.1.as_str (), "/_dioxus"].concat ())
+
+-- The address the window connects to: the build, where this binary is in
+-- memory (what dx's patch is linked against) and the process.
+pub uri_of : &str -> u64 -> usize -> u32 -> String
+uri_of at build aslr pid = "{at}?aslr_reference={aslr}&build_id={build}&pid={pid}"
+
+-- The build dx gave this process (`DIOXUS_BUILD_ID`), 0 if none.
+pub build_of : Option String -> u64
+build_of set = (set.and_then (\s -> (s.parse ()).ok ())).unwrap_or 0
+
+-- dx's devserver, when this is a `dev` build (the `hmr` feature) that dx
+-- started; never in a release.
+pub dev_server : Option String
+dev_server =
+  at = endpoint ((std::env::var "DIOXUS_DEVSERVER_IP").ok ()) ((std::env::var "DIOXUS_DEVSERVER_PORT").ok ())
+  | cfg!(feature = "hmr") = at
+  | _                     = None
+
+-- The window on `ctx` listens to the devserver at `at`, if there is one.
+pub listened : &egui::Context -> Option String -> ()
+listened ctx at =
+  build = build_of ((std::env::var "DIOXUS_BUILD_ID").ok ())
+  pid = std::process::id ()
+  (at.into_iter ()).for_each (\a -> launched (patches (ctx.clone ()) (uri_of (&a) build (subsecond::aslr_reference ()) pid)))
+  ()
+
+-- Every message of the devserver at `uri`, acted on, until it closes.
+pub patches : egui::Context -> String -> Effect () Never HNil
+patches ctx uri =
+  pid = std::process::id ()
+  heard = (texts uri).run_for_each_effect (move \t -> taken (ctx.clone ()) pid t)
+  (heard.exit ()).map (\e -> gone e)
+
+taken : egui::Context -> u32 -> String -> Effect () String HNil
+taken ctx pid text =
+  suspend $ move \->
+    acted (&ctx) (said pid (&text))
+    succeed (())
+
+-- What a message does in the window: a patch is applied and a frame asked
+-- for (it runs the new code); dx's end closes the window, as dx's own
+-- windows do.
+pub acted : &egui::Context -> Said -> ()
+acted ctx s =
+  | s is Said::Patch table = patched ctx (applied table)
+  | s is Said::Shutdown    = ctx.send_viewport_cmd egui::ViewportCommand::Close
+  | _                      = ()
+
+pub patched : &egui::Context -> Result () String -> ()
+patched ctx r =
+  | r is Err why = eprintln! \-> "vatlas hmr: the patch did not apply ({why}); dx rebuilds"
+  | _ =
+    eprintln! \-> "vatlas hmr: patched"
+    ctx.request_repaint ()
+
+-- The devserver closed (dx ended) or could not be reached.
+pub gone : Exit () String -> ()
+gone e =
+  | (e.into_result ()) is Err why = eprintln! \-> "vatlas hmr: no devserver: {why:?}"
+  | _                             = ()
+
+-- The devserver's text messages until it closes: each step reads one frame
+-- (connecting first); a frame that is not text is an empty text.
+pub texts : String -> Stream String String HNil
+texts uri = Stream::unfold_effect None (move \ws -> next_text (uri.clone ()) ws)
+
+-- `rust`: tokio-tungstenite's connection is awaited, and its type named.
+rust
+  type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+  fn next_text(uri: String, ws: Option<Ws>) -> Effect<Option<(String, Option<Ws>)>, String, HNil> {
+      from_async(move || async move {
+          crate::graph::tokio_runtime()
+              .handle()
+              .spawn(async move {
+                  use futures_util::StreamExt as _;
+                  let mut ws = match ws {
+                      Some(ws) => ws,
+                      None => tokio_tungstenite::connect_async(uri.as_str()).await.map_err(|e| format!("{uri}: {e}"))?.0,
+                  };
+                  Ok(match ws.next().await {
+                      Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t))) => Some((t.as_str().to_string(), Some(ws))),
+                      Some(Ok(_)) => Some((String::new(), Some(ws))),
+                      _ => None,
+                  })
+              })
+              .await
+              .map_err(|e| format!("{e}"))?
+      })
+  }
+
+-- A patch applied. `rust`: `subsecond::apply_patch` is unsafe (the new code
+-- must fit the running process's types: restart after a layout change).
+pub applied : subsecond::JumpTable -> Result () String
+applied table = rust
+  unsafe { subsecond::apply_patch(table) }.map_err(|e| format!("{e:?}"))
+
+-- A devserver on loopback that sends `texts` to the first window that
+-- connects, then closes: its address. `rust`: tokio-tungstenite's server
+-- side is awaited.
+@cfg test
+served : Vec String -> String
+served texts = rust
+  use tokio_tungstenite::tungstenite::Message;
+  let rt = crate::graph::tokio_runtime().handle();
+  let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).expect("a loopback port");
+  let at = format!("ws://{}/_dioxus", listener.local_addr().expect("its address"));
+  rt.spawn(async move {
+      use futures_util::SinkExt as _;
+      if let Ok((tcp, _)) = listener.accept().await {
+          if let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await {
+              let frames = std::iter::once(Message::Ping(Vec::new().into())).chain(texts.into_iter().map(|t| Message::Text(t.into())));
+              let _ = ws.send_all(&mut futures_util::stream::iter(frames.map(Ok))).await;
+              let _ = ws.close(None).await;
+          }
+      }
+  });
+  at
+
+@cfg test
+table_json : String
+table_json = "{{\"lib\":\"/nonexistent/libpatch.so\",\"map\":{{}},\"aslr_reference\":0,\"new_base_address\":0,\"ifunc_count\":0}}".to_string ()
+
+-- A patch message for the process `pid`.
+@cfg test
+patch_for : u32 -> String
+patch_for pid =
+  pid_text = pid.to_string ()
+  ["{{\"HotReload\":{{\"templates\":[],\"assets\":[],\"ms_elapsed\":1,\"jump_table\":", table_json ().as_str (), ",\"for_build_id\":0,\"for_pid\":", pid_text.as_str (), "}}}}"].concat ()
+
+test "a message says a patch for this process, dx's end, or nothing"
+  t = (serde_json::from_str (&table_json ())).expect "a jump table" : subsecond::JumpTable
+  assert_eq! \-> said 42 (&patch_for 42) \-> Said::Patch t
+  assert_eq! \-> said 42 (&patch_for 7) \-> Said::Nothing
+  assert_eq! \-> said 42 "\"Shutdown\"" \-> Said::Shutdown
+  assert_eq! \-> said 42 "\"HotPatchStart\"" \-> Said::Nothing
+  assert_eq! \-> said 42 "{{\"HotReload\":{{\"jump_table\":null,\"for_pid\":42}}}}" \-> Said::Nothing
+  assert_eq! \-> said 42 "not json" \-> Said::Nothing
+  assert_eq! \-> said 42 "" \-> Said::Nothing
+
+test "the devserver's address is dx's, with the build, the binary's place and the process"
+  assert_eq! \-> endpoint (Some ("127.0.0.1".to_string ())) (Some ("8080".to_string ())) \-> Some ("ws://127.0.0.1:8080/_dioxus".to_string ())
+  assert_eq! \-> endpoint None (Some ("8080".to_string ())) \-> None
+  assert_eq! \-> endpoint (Some ("127.0.0.1".to_string ())) None \-> None
+  assert_eq! \-> uri_of "ws://h:1/_dioxus" 9 4096 42 \-> "ws://h:1/_dioxus?aslr_reference=4096&build_id=9&pid=42".to_string ()
+  assert_eq! \-> (build_of (Some ("17".to_string ())), build_of (Some ("x".to_string ())), build_of None) \-> (17, 0, 0)
+  -- The tests are built without `hmr`: no devserver, whatever the environment.
+  assert_eq! \-> dev_server () \-> None
+
+-- A count, one more.
+@cfg test
+bumped : &std::sync::atomic::AtomicU64 -> ()
+bumped n =
+  _was = n.fetch_add 1 std::sync::atomic::Ordering::SeqCst
+  ()
+
+test "a patch that cannot load is said and changes nothing; an applied one asks for a frame; dx's end closes the window"
+  ctx = egui::Context::default ()
+  asked = std::sync::Arc::new (std::sync::atomic::AtomicU64::new 0)
+  seen = asked.clone ()
+  ctx.set_request_repaint_callback (move \_r -> bumped (&seen))
+  t = (serde_json::from_str (&table_json ())).expect "a jump table" : subsecond::JumpTable
+  assert! \-> (applied (t.clone ())).is_err ()
+  acted (&ctx) (Said::Patch t)
+  assert_eq! \-> asked.load std::sync::atomic::Ordering::SeqCst \-> 0
+  patched (&ctx) (Ok (()))
+  assert_eq! \-> asked.load std::sync::atomic::Ordering::SeqCst \-> 1
+  acted (&ctx) Said::Nothing
+  acted (&ctx) Said::Shutdown
+
+test "the devserver's messages are read until it closes; one that cannot be reached is said"
+  ctx = egui::Context::default ()
+  sent = ["\"HotPatchStart\"".to_string (), patch_for (std::process::id ()), "\"Shutdown\"".to_string ()].to_vec ()
+  got = (((texts (served (sent.clone ()))).run_collect ()).block_on ()).into_result ()
+  -- The ping and the close are frames that are not text: empty texts.
+  kept = ((got.expect "the texts").into_iter ().filter (\t -> !t.is_empty ())).collect () : Vec String
+  assert_eq! \-> kept \-> sent
+  heard = (patches (ctx.clone ()) (served sent)).block_on ()
+  assert! \-> (heard.into_result ()).is_ok ()
+  nobody = (patches ctx ("ws://127.0.0.1:1/_dioxus".to_string ())).block_on ()
+  assert! \-> (nobody.into_result ()).is_ok ()
+  listened (&egui::Context::default ()) None

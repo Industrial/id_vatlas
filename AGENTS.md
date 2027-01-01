@@ -51,11 +51,11 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/canvas.vlt` | The Blitz custom paint source for `--gpu`: our Vello renderer into a wgpu texture |
 | `src/shot.vlt` | The headless screenshot (the window's CPU renderer into an image) and its test |
 | `src/driver.vlt` | `--test-driver`: JSON commands on stdin (dump, click, key, type, wheel, drag, advance, snapshot), headless or in the window; the canvas's things as nodes |
-| `src/egui_*.vlt` | The egui shell (feature `egui`, `--shell egui`), all Voltaic: its files, seams and owners are in docs/decisions/0003-egui.md. `egui_look` (theme, fonts), `egui_ids` (`named`: an element's id), `egui_box` (`Piece`: a flex box), `egui_paint` (marks → epaint shapes), `egui_raster` (meshes filled on the CPU), `egui_edge` (the hub, the effects), `egui_shell` (the frame and the bars), `egui_canvas` (the Graph view), `egui_columns`, `egui_overlays`, `egui_drawers` (phase 2's), `egui_shot`, `egui_app`, `egui_driver` |
+| `src/egui_*.vlt` | The egui shell (feature `egui`, `--shell egui`), all Voltaic: its files, seams and owners are in docs/decisions/0003-egui.md. `egui_look` (theme, fonts), `egui_ids` (`named`: an element's id), `egui_box` (`Piece`: a flex box), `egui_paint` (marks → epaint shapes), `egui_raster` (meshes filled on the CPU), `egui_edge` (the hub, the effects), `egui_shell` (the frame and the bars), `egui_canvas` (the Graph view), `egui_columns`, `egui_overlays`, `egui_drawers` (phase 2's), `egui_shot`, `egui_app`, `egui_driver`, `egui_hmr` (dx's hot patches under `dev`, docs/decisions/0002-hmr.md) |
 | `src/cli.vlt` | Options and usage |
 | `src/app.vlt` | `main_code`: the window, the test driver or a screenshot, of the shell `--shell` picks (`window_by`, `driven_by`, `shot_by`) |
 | `spec/ids.md` | Every stable id, the canvas's node and hot ids, the driver's protocol and `data-anim` |
-| `e2e/` | Smokes over `--test-driver`: the demo (`driver-smoke.sh`, in `check`), a throwaway vpilot with a stand-in claude (`vpilot-smoke.sh`) |
+| `e2e/` | Smokes over `--test-driver`: the demo (`driver-smoke.sh`, in `check`), a throwaway vpilot with a stand-in claude (`vpilot-smoke.sh`); hot patching in `dev`'s window on a private Xvfb (`hmr-smoke.sh`, `devenv shell -- hmr-smoke`) |
 | `assets/` | The shell's CSS, the Inter and JetBrains Mono fonts and their licences |
 | `docs/decisions/` | Decisions and their spikes (0001: the chat is drawn by Vello, its composer is the DOM) |
 | `docs/design/target-ui.md`, `docs/mockups/target/` | The target UI's spec and its pictures: what a screenshot is compared with |

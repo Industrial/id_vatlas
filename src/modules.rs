@@ -97,4 +97,6 @@ voltaic!(egui_shot);
 #[cfg(feature = "egui")]
 voltaic!(egui_driver);
 #[cfg(feature = "egui")]
+voltaic!(egui_hmr);
+#[cfg(feature = "egui")]
 voltaic!(egui_app);
