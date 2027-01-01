@@ -227,13 +227,23 @@ native = []
 
 # The profile `dx serve` builds with (`devenv shell -- dev`, docs/decisions/0002-hmr.md).
 # Every hot patch recompiles the whole binary crate, so it carries line tables only
-# (backtraces keep their lines); dependencies, built once, carry none.
+# (backtraces keep their lines); dependencies, built once, carry none and are built
+# optimised: Blitz's styling, layout and CPU rasteriser at opt-level 0 made the dev
+# window paint about once every 2 s. Only vatlas itself is patched, so this costs
+# nothing per edit.
 [profile.desktop-dev]
 inherits = "dev"
 debug = "line-tables-only"
 
 [profile.desktop-dev.package."*"]
 debug = false
+opt-level = 3
+
+# vatlas itself at opt-level 1: its graph work (every watch change rebuilds the
+# graph's view) kept a runtime thread at 100% at opt-level 0, so the window
+# showed changes seconds late. A patch build takes a little longer.
+[profile.desktop-dev.package.id_vatlas]
+opt-level = 1
 [patch.crates-io]
 id_effect = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
 # id_vpilot's own patch of id_effect_cli does not apply in a dependency: the same one here.
