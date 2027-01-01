@@ -280,14 +280,15 @@ events = [
   event "graph.commit" "src/graph.vlt:label_for" "kind Commit" (&[]) "a Commit: SHA and subject",
   event "graph.pull-request" "src/graph.vlt:label_for" "kind PullRequest" (&[]) "a PullRequest: PR #N",
   -- The graph's edges.
-  event "graph.edge.part-of" "src/graph.vlt:shown,live_via,call_live,by_repo,in_repo,with_todo" "edge part_of" (&[]) "part_of: a turn's, a call's or a branch's owner (what is live with it, which repository)",
+  event "graph.edge.part-of" "src/graph.vlt:shown,live_via,call_live,by_repo,in_repo,with_todo,pr_repo,opener_repo" "edge part_of" (&[]) "part_of: a turn's, a call's or a branch's owner (what is live with it, which repository)",
   event "graph.edge.waits-for" "src/graph.vlt:shown,session_state" "edge waits_for" (&["=opened", "=closed"]) "waits_for: the session waits on the person; the request shows",
   event "graph.edge.working-on" "src/graph.vlt:session_state" "edge working_on" (&["=opened", "=closed"]) "working_on: the session runs",
   event "graph.edge.queued" "src/graph.vlt:shown" "edge queued" (&[]) "queued: a prompt waits its turn",
   event "graph.edge.result-of" "src/graph.vlt:shown" "edge result_of" (&[]) "result_of: a result of a live call shows",
   event "graph.edge.runs-in" "src/graph.vlt:node_for" "edge runs_in" (&[]) "runs_in: the slot is busy",
-  event "graph.edge.on-branch" "src/graph.vlt:by_repo,derived_repo" "edge on_branch" (&[]) "on_branch: a session is called by its branch's repository",
+  event "graph.edge.on-branch" "src/graph.vlt:by_repo,derived_repo,opener_repo" "edge on_branch" (&[]) "on_branch: a session is called by its branch's repository",
   event "graph.edge.works-in" "src/graph.vlt:derived_repo" "=derived_repo" (&[]) "a session on no branch is linked to the repository its directory is in (works_in): by its card on the canvas, an open session's in the columns",
+  event "graph.edge.pr-repo" "src/graph.vlt:pr_repo" "=pr_repo" (&[]) "a pull request is part of the repository its url names (else of its opener's branch's): under it with the branches, in both views; one of a repository vatlas does not know is elsewhere",
   -- A source's link.
   event "link.online" "src/graph.vlt:link_up" "link online" (&["graph", "mesh"]) "a source reached: its host is online",
   event "link.reconnecting" "src/graph.vlt:link_down" "link reconnecting" (&["graph", "mesh"]) "a source lost after it was up: reconnecting, its region faint",
