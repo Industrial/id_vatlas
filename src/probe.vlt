@@ -625,19 +625,19 @@ test "the chain's arrows are nodes: one per arrow, lit while it is the selection
     ...crate::state::camera_now (&a)
   }
   plain = link_probes (&a) (&near) 56.0 52.0
-  assert_eq! \-> (plain.len (), (plain.iter ().filter (\p -> p.tag == "link" && p.classes.is_empty () && p.text.is_empty ())).count ()) \-> (21, 21)
+  assert_eq! \-> (plain.len (), (plain.iter ().filter (\p -> p.tag == "link" && p.classes.is_empty () && p.text.is_empty ())).count ()) \-> (22, 22)
   first = (picked (&plain) "#link:agent:c1>repo:id_vatlas").expect "c1's arrow to its repository"
   card = &a.layout.bodies["agent:c1"]
   repo = &a.layout.bodies["repo:id_vatlas"]
   from = to_screen (&near) (card.x + card.w) card.y
   assert! \-> (first.area.0 - from.0 - 56.0).abs () < 0.01 && (first.area.2 - (repo.x - card.x - card.w)).abs () < 0.01 && first.area.3 > 0.0
-  -- c1 selected: its eight arrows are lit, and say so.
+  -- c1 selected: its nine arrows are lit, and say so.
   on = Atlas {
     selected = Some ("agent:c1".to_string ()),
     ...a.clone ()
   }
   lit = link_probes (&on) (&near) 56.0 52.0
-  assert_eq! \-> (lit.iter ().filter (\p -> p.classes == ["lit".to_string ()].to_vec () && p.text == "selected")).count () \-> 8
+  assert_eq! \-> (lit.iter ().filter (\p -> p.classes == ["lit".to_string ()].to_vec () && p.text == "selected")).count () \-> 9
   assert! \-> (picked (&lit) "#link:agent:c3>repo:id_vbdd").is_some_and (\p -> p.classes.is_empty ())
   -- Far out no arrow is drawn, so none is a node; nor is one whose box is not laid out.
   far = Camera {

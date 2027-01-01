@@ -96,8 +96,11 @@ quiet_host = scenario "hosts" "every host is listed, with sessions or without: a
     counts 2 "0",
     lacks_node "#cols-agent:s2",
     sees "#cols-new",
+    -- mimir has no VM slot: New session says so and starts nothing.
     clicks (&["cols.row@=new"]) "#cols-new",
-    shows (text "#cols-new-title" "New session on mimir"),
+    shows (contains "No free VM slot on mimir"),
+    lacks_node "#cols-new-form",
+    counts 1 "0",
   ].to_vec ()))
 
 unused : Scenario
@@ -114,10 +117,11 @@ unused = scenario "unused" "a repository, a branch and a file no session uses ar
     lacks_node "#cols-repo:id_vatlas",
     lacks_node "#cols-branch:id_vatlas/agent/v01-work",
     lacks_node "#cols-file:id_vatlas/src/part1.vlt",
-    -- c1 is on one branch of id_vatlas and edited six files there.
+    -- c1 is on one branch of id_vatlas and edited six files there; it
+    -- opened PR #71 too, listed with the branch.
     given_act (click "#cols-agent:c1"),
     counts 2 "1",
-    counts 3 "1",
+    counts 3 "2",
     counts 4 "6",
     has "#cols-repo:id_vatlas",
     has "#cols-branch:id_vatlas/agent/v01-work",
@@ -157,6 +161,25 @@ chain = scenario "chain" "each column is of the pick before it: the picked sessi
     counts 4 "0",
     lacks_node "#cols-branch:agent/s2-gw-expiry",
   ].to_vec ()))
+
+-- The crowded demo: c1 opened PR #71, of id_vatlas; PR #73 is of a
+-- repository vatlas does not know.
+prs : Scenario
+prs = scenario "prs" "a pull request is listed with the branches, under its repository, as a branch is: the session that opened it lists it; one of a repository vatlas does not know is not" ([
+    given_fixture "crowded",
+    settle 300,
+    clicks (&["view.columns"]) "#view-columns",
+    clicks (&["cols.row@=session"]) "#cols-agent:c1",
+    has "#cols-repo:id_vatlas",
+    has "#cols-branch:id_vatlas/agent/v01-work",
+    has "#cols-pr:71",
+    counts 3 "2",
+    lacks_node "#cols-pr:73",
+    -- c3 opened none.
+    given_act (click "#cols-agent:c3"),
+    lacks_node "#cols-pr:71",
+    counts 3 "1",
+  ].to_vec ())
 
 -- The pane ---------------------------------------------------------------------
 --
@@ -258,7 +281,7 @@ file = scenario "file" "a file picked shows what was changed in it, with the way
 -- The keys ---------------------------------------------------------------------
 
 arrows : Scenario
-arrows = scenario "arrows" "Up and Down go within a column and pick what they reach; Left and Right go between the columns; Enter picks" (joined (evening ()) ([
+arrows = scenario "arrows" "Up and Down go within a column and pick what they reach; Left and Right go between the columns; Enter on New session, the last row, starts one" (joined (evening ()) ([
     presses (&["app.key", "key.cols.down"]) "ArrowDown",
     sees "#hot:stop:agent:s2",
     given_act (key "ArrowDown"),
@@ -275,68 +298,101 @@ arrows = scenario "arrows" "Up and Down go within a column and pick what they re
     lacks_node "#cols-agent:s2",
     presses (&["app.key", "key.cols.right"]) "ArrowRight",
     has ".col.c1.focus",
-    given_act (key "ArrowUp"),
+    -- Down from the STIG check: New session, muninn's last row.
+    given_act (key "ArrowDown"),
+    has ".crow.new.at",
     presses (&["app.key", "key.cols.enter@=new"]) "Enter",
-    shows (text "#cols-new-title" "New session on muninn"),
+    counts 1 "2",
+    lacks_node "#cols-new-form",
   ].to_vec ()))
 
 typing : Scenario
-typing = scenario "typing" "in a field of the form a key is typing: no shortcut, no column key" (joined (evening ()) ([
-    clicks (&["cols.row@=new"]) "#cols-new",
+typing = scenario "typing" "in a field of the form a key is typing: no shortcut, no column key" (joined (on_form ()) ([
     given_act (click "#cols-new-branch"),
     types (&["cols.field.type@=branch"]) "v",
     shows (text "#cols-new-branch" "v"),
     sees "#columns",
     presses (&["cols.field.key"]) "ArrowDown",
     sees "#cols-new-form",
-    shows (text "#cols-new-title" "New session on drakkar"),
+    shows (text "#cols-new-title" "New session on muninn"),
   ].to_vec ()))
 
 -- New session ------------------------------------------------------------------
 
 start : Scenario
-start = scenario "start" "the form starts a session in the host's idle VM slot; it comes up picked, the first prompt in its composer; the directory is kept for the host" (joined (evening ()) ([
+start = scenario "start" "New session, the last row of a host's sessions, starts one in the host's idle VM slot, in the directory last used there; it comes up picked; with the slot taken the next says there is none" (joined (evening ()) ([
     dirs_have "none",
     clicks (&["cols.row@=host"]) "#cols-host:muninn",
+    counts 1 "1",
+    sees "#cols-new",
     clicks (&["cols.row@=new"]) "#cols-new",
-    shows (text "#cols-new-title" "New session on muninn"),
-    shows (text "#cols-new-dir" "~/.dotfiles"),
-    sees "#cols-new-slot",
-    lacks_node "#cols-new-none",
-    given_act (click "#cols-new-dir"),
-    types (&["cols.field.type@=dir"]) "2",
-    shows (text "#cols-new-dir" "~/.dotfiles2"),
-    given_act (click "#cols-new-prompt"),
-    types (&["cols.field.type@=prompt"]) "Fix y",
-    clicks (&["cols.start@=free-slot"]) "#cols-start",
     lacks_node "#cols-new-form",
-    shows (contains "Fix y"),
     counts 1 "2",
-    dirs_have "~/.dotfiles2",
-    -- The slot is taken: the next one has nowhere to start.
+    sees "#cols-chat",
+    shows (contains "slot 2"),
+    -- It is there still, under the new one: the slot is taken now.
+    sees "#cols-new",
     given_act (click "#cols-new"),
-    sees "#cols-new-none",
-    shows (text "#cols-new-dir" "~/.dotfiles2"),
+    shows (contains "No free VM slot on muninn"),
+    lacks_node "#cols-new-form",
+    counts 1 "2",
   ].to_vec ()))
 
 no_slot : Scenario
-no_slot = scenario "no-slot" "a host with no idle VM slot says so, and Start starts nothing; Cancel closes the form" (joined (evening ()) ([
+no_slot = scenario "no-slot" "a host with no idle VM slot: New session says so in the status bar and starts nothing" (joined (evening ()) ([
+    counts 1 "5",
     clicks (&["cols.row@=new"]) "#cols-new",
-    shows (text "#cols-new-none" "No free VM slot on drakkar. Sessions on demand need vpilot support (coming)."),
-    has ".btn.start.off",
-    clicks (&["cols.start@=no-slot"]) "#cols-start",
-    settle 50,
-    sees "#cols-new-form",
+    shows (contains "No free VM slot on drakkar. Sessions on demand need vpilot support (coming)."),
+    lacks_node "#cols-new-form",
     counts 1 "5",
     dirs_have "none",
-    clicks (&["cols.cancel"]) "#cols-cancel",
-    lacks_node "#cols-new-form",
   ].to_vec ()))
 
 -- The chat scene's columns (src/demo.vlt, `chat`), muninn's untitled
 -- session picked: its chat in the pane.
 on_stig : Vec Step
 on_stig = [given_fixture "chat", settle 300, clicks (&["view.columns"]) "#view-columns", given_act (click "#cols-host:muninn"), given_act (click "#cols-agent:stig"), sees "#cols-chat", sees "#hot:allow:perm:stig/1"].to_vec ()
+
+-- The same, the New session form opened from its directory field (Start a
+-- new session here): the form is for what the button does not ask.
+on_form : Vec Step
+on_form = joined (on_stig ()) ([given_act (click "#hot:cwd:agent:stig"), settle 50, given_act (click "#hot:newhere:agent:stig"), sees "#cols-new-form"].to_vec ())
+
+form_start : Scenario
+form_start = scenario "form" "the form starts a session in the host's idle VM slot on its branch, in its directory (kept for the host); it comes up picked, the first prompt in its composer" (joined (on_form ()) ([
+    dirs_have "none",
+    shows (text "#cols-new-title" "New session on muninn"),
+    sees "#cols-new-slot",
+    lacks_node "#cols-new-none",
+    given_act (click "#cols-new-dir"),
+    types (&["cols.field.type@=dir"]) "2",
+    given_act (click "#cols-new-prompt"),
+    types (&["cols.field.type@=prompt"]) "Fix y",
+    clicks (&["cols.start@=free-slot"]) "#cols-start",
+    lacks_node "#cols-new-form",
+    shows (contains "Fix y"),
+    counts 1 "2",
+    dirs_have "2",
+  ].to_vec ()))
+
+form_no_slot : Scenario
+form_no_slot = scenario "form-no-slot" "the form on a host with no idle VM slot says so, and Start starts nothing; Cancel closes it" (joined (on_form ()) ([
+    -- The New session button takes muninn's idle slot first.
+    given_act (click "#cols-new"),
+    counts 1 "2",
+    given_act (click "#cols-agent:stig"),
+    given_act (click "#hot:cwd:agent:stig"),
+    settle 50,
+    given_act (click "#hot:newhere:agent:stig"),
+    shows (text "#cols-new-none" "No free VM slot on muninn. Sessions on demand need vpilot support (coming)."),
+    has ".btn.start.off",
+    clicks (&["cols.start@=no-slot"]) "#cols-start",
+    settle 50,
+    sees "#cols-new-form",
+    counts 1 "2",
+    clicks (&["cols.cancel"]) "#cols-cancel",
+    lacks_node "#cols-new-form",
+  ].to_vec ()))
 
 same : Scenario
 same = scenario "same" "the pane's chat is the graph's card: a long path asked for stays in its request, its answers on rows of their own; a line a build redrew shows as it ended; a Read that names nothing yet says what it asks for; a session with no title is named by its first prompt" (joined (on_stig ()) ([
@@ -398,9 +454,7 @@ add = scenario "add" "/cd PATH in the pane's composer, then Enter in the field: 
   ].to_vec ()))
 
 cd : Scenario
-cd = scenario "cd" "/cd PATH as the form's first prompt is where the session starts, not a prompt" (joined (evening ()) ([
-    given_act (click "#cols-host:muninn"),
-    given_act (click "#cols-new"),
+cd = scenario "cd" "/cd PATH as the form's first prompt is where the session starts, not a prompt" (joined (on_form ()) ([
     given_act (click "#cols-new-prompt"),
     given_act (type_text "/cd ~/src/x"),
     clicks (&["cols.start@=free-slot"]) "#cols-start",
@@ -412,9 +466,9 @@ cd = scenario "cd" "/cd PATH as the form's first prompt is where the session sta
 pub area : Feature
 area =
   rules = [
-    rule "lists" "Hosts, sessions, repositories, branches and files are columns of the one graph: every host is listed; each column after it lists what belongs to the pick before it, and only what a live session uses" ([lists (), selection (), quiet_host (), unused (), chain ()].to_vec ()),
+    rule "lists" "Hosts, sessions, repositories, branches and files are columns of the one graph: every host is listed; each column after it lists what belongs to the pick before it, and only what a live session uses" ([lists (), selection (), quiet_host (), unused (), chain (), prs ()].to_vec ()),
     rule "pane" "The pane is the picked session's chat as the graph's card draws it (its request, its composer, Stop), or a picked file" ([chat (), send (), allow (), always (), deny (), stop (), interrupt (), file (), same (), dir (), add ()].to_vec ()),
     rule "keys" "The arrow keys and Enter move through the columns; in a text box they are typing" ([arrows (), typing ()].to_vec ()),
-    rule "new" "New session: a form that starts one in the host's idle VM slot, or says there is none" ([start (), no_slot (), cd ()].to_vec ()),
+    rule "new" "New session: the last row of a host's sessions starts one in its idle VM slot, or says there is none; the form (Start a new session here) asks where, on which branch, with which first prompt" ([start (), no_slot (), form_start (), form_no_slot (), cd ()].to_vec ()),
   ].to_vec ()
   feature "columns" "Columns: the fleet as lists, and the picked session beside them" rules

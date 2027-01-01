@@ -569,7 +569,21 @@ keyed w atlas shared e focus in_text = rust
       Key::ArrowLeft if m.alt() => Some(crate::nav::went_back(a0)),
       Key::ArrowRight if m.alt() => Some(crate::nav::went_forward(a0)),
       _ if in_text || cmd || m.alt() => None,
-      _ if a0.mode == ViewMode::Columns && a0.palette.is_none() && column_key(&key).is_some() => Some(crate::columns::keyed(&shared, a0, column_key(&key).unwrap_or_default())),
+      _ if a0.mode == ViewMode::Columns && a0.palette.is_none() && column_key(&key).is_some() => {
+          // Enter on New session starts one (src/dx_columns.vlt, `fresh`).
+          let way = column_key(&key).unwrap_or_default();
+          let fresh = crate::columns::fresh_under(&a0, way);
+          let n = crate::columns::keyed(&shared, a0, way);
+          match fresh {
+              Some(h) => {
+                  e.prevent_default();
+                  atlas.set(n);
+                  crate::dx_columns::fresh(w.clone(), atlas, h);
+                  None
+              }
+              None => Some(n),
+          }
+      }
       Key::Backspace | Key::Character(_) => {
           let name = match &key { Key::Character(c) => c.clone(), _ => "Backspace".to_string() };
           match shortcut(&a0, &name) {
