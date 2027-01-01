@@ -10,10 +10,12 @@ import crate::egui_edge::{EguiWaker, WakerTool, hub_of, started}
 import crate::egui_shell::{Shell, frame, shell_of}
 import crate::wiring::Wiring
 
--- A frame of the window is the shell's.
+-- A frame of the window is the shell's, through `subsecond::call`: under
+-- `dev` a hot patch reaches the next frame's code (src/egui_hmr.vlt);
+-- otherwise it is a plain call.
 instance eframe::App Shell
   ui : &mut Self -> &mut egui::Ui -> &mut eframe::Frame -> ()
-  ui it u _frame = frame it u
+  ui it u _frame = subsecond::call (\-> frame (&mut *it) (&mut *u))
 
 -- The window's options: glow, the size asked, the program's name.
 pub native_options : &Options -> eframe::NativeOptions
@@ -34,8 +36,21 @@ shell_in ctx wiring =
   started (&hub)
   shell_of hub
 
+-- The window's shell; which OpenGL it got is said once, and under `dev`
+-- it listens for dx's patches.
 created : &eframe::CreationContext -> Wiring -> Result (Box (dyn eframe::App)) (Box (dyn std::error::Error + Send + Sync))
-created cc wiring = Ok (Box::new (shell_in (&cc.egui_ctx) wiring))
+created cc wiring =
+  gl = gl_of cc
+  eprintln! \-> "vatlas: OpenGL {gl}"
+  crate::egui_hmr::listened (&cc.egui_ctx) (crate::egui_hmr::dev_server ())
+  Ok (Box::new (shell_in (&cc.egui_ctx) wiring))
+
+-- The renderer and version OpenGL reports. `rust`: glow's queries are
+-- unsafe.
+gl_of : &eframe::CreationContext -> String
+gl_of cc = rust
+  use eframe::glow::HasContext as _;
+  cc.gl.as_ref().map_or_else(|| "(none)".to_string(), |gl| unsafe { format!("{} ({})", gl.get_parameter_string(eframe::glow::RENDERER), gl.get_parameter_string(eframe::glow::VERSION)) })
 
 -- The window, until it closes: whether it opened.
 pub window : &Options -> Wiring -> bool

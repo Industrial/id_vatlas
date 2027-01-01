@@ -311,6 +311,17 @@ window_fleet = on "none" "fleet" "vatlas --remote opens the fleet: the remotes b
   said "vatlas: the window on the fleet: muninn",
 ].to_vec ())
 
+-- dx's devserver (docs/decisions/0002-hmr.md) is `dev`'s: a build without
+-- `hmr` never connects, whatever the environment says (port 9 refuses: a
+-- connection would be said, `vatlas hmr: no devserver`).
+window_egui : Scenario
+window_egui = on "none" "egui" "the egui window says which OpenGL it got, and a release takes no hot patches from dx" ([
+  script (&["cli.run@demo", "cli.shell@=egui", "cli.env.dev-server", "cli.env.dev-build"]) "DIOXUS_DEVSERVER_IP=127.0.0.1 DIOXUS_DEVSERVER_PORT=9 DIOXUS_BUILD_ID=1 bash $SPEC/cli/window.sh 4 $VATLAS --shell egui",
+  said "up 4 s",
+  said "vatlas: OpenGL ",
+  unsaid "vatlas hmr",
+].to_vec ())
+
 window_no_display : Scenario
 window_no_display = on "none" "no-display" "with no display the window says so and exits 1 (no panic)" ([
   refused (&["cli.run@demo"]) (&["--demo"]),
@@ -481,7 +492,7 @@ area =
       lens_saved (),
     ].to_vec ()),
     rule "test-driver" "--test-driver: JSON lines on stdin, an answer each on stdout" ([driver_demo (), driver_vpilot (), driver_graph (), driver_window ()].to_vec ()),
-    rule "window" "vatlas with no action: the window on the first source there" ([window_demo (), window_view (), window_vpilot (), window_graph (), window_fleet (), window_no_display ()].to_vec ()),
+    rule "window" "vatlas with no action: the window on the first source there" ([window_demo (), window_view (), window_vpilot (), window_graph (), window_fleet (), window_egui (), window_no_display ()].to_vec ()),
     rule "fleet" "Other hosts: --remote, --mesh-dir, --key, --fleet and the fleet file" ([fleet_remote (), fleet_malformed (), fleet_state_home (), fleet_file (), fleet_config_home (), fleet_key ()].to_vec ()),
     rule "act" "--act ACTION --on ID [--text T]: one action through the same sources, then exit" ([act_allow (), act_always (), act_deny (), act_send (), act_stop (), act_interrupt (), act_start (), act_fork (), act_retry (), act_edit (), act_unknown ()].to_vec ()),
   ].to_vec ()

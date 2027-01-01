@@ -4017,6 +4017,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_kittest",
+ "futures-util",
  "id_effect",
  "id_effect_authz",
  "id_effect_axum",

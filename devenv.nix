@@ -33,26 +33,50 @@
   env.LLVM_PROFDATA = "${pkgs.rustc.llvm}/bin/llvm-profdata";
 
   # `cargo run` opens a window: winit and wgpu dlopen these (X11's for Xvfb).
+  # The egui window's OpenGL is this nixpkgs' Mesa, not the host's: the
+  # host's is built against the host's glibc, which need not be this one's
+  # (it was newer: the window did not open inside devenv). libglvnd (libGL)
+  # dispatches GLX and EGL to it; Mesa picks the GPU's driver (radeonsi on
+  # drakkar) or, where there is no GPU (Xvfb), llvmpipe.
   env.LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
     pkgs.wayland
     pkgs.libxkbcommon
     pkgs.vulkan-loader
+    pkgs.mesa
     pkgs.libGL
     pkgs.xorg.libX11
     pkgs.xorg.libXcursor
     pkgs.xorg.libXi
     pkgs.xorg.libXrandr
   ];
+  env.__EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+  env.LIBGL_DRIVERS_PATH = "${pkgs.mesa}/lib/dri";
+  env.GBM_BACKENDS_PATH = "${pkgs.mesa}/lib/gbm";
 
   scripts = {
     # The development loop: one vatlas window that takes every edit while it
-    # runs. `dev [VATLAS ARGS]` (default: the live graph or vpilot), e.g.
-    # `dev --demo fleet`. dx hot-patches the running window on every save of a
-    # `.rs` or `.vlt`; dev/rustc, first on PATH as `rustc`, regenerates the
-    # Voltaic inside each patch build (docs/decisions/0002-hmr.md). The window
-    # is the CPU one; never --gpu.
+    # runs. `dev [--shell egui|dioxus] [VATLAS ARGS]` (default: the egui
+    # shell on the live graph or vpilot), e.g. `dev --demo fleet`. dx
+    # hot-patches the running window on every save of a `.rs` or `.vlt`;
+    # dev/rustc, first on PATH as `rustc`, regenerates the Voltaic inside each
+    # patch build (docs/decisions/0002-hmr.md). egui is built alone (no
+    # Dioxus); `--shell dioxus` builds both, as before, and opens the Dioxus
+    # CPU window (never --gpu).
     dev.exec = ''
       set -euo pipefail
+      shell=egui
+      if [ "''${1:-}" = --shell ]; then
+        shell=''${2:?dev --shell egui|dioxus}
+        shift 2
+      fi
+      case "$shell" in
+        egui) features=(--no-default-features --features "egui hmr") ;;
+        dioxus) features=(--features hmr) ;;
+        *)
+          echo "dev: no shell $shell (egui, dioxus)" >&2
+          exit 2
+          ;;
+      esac
       # Built optimised (Voltaic runs in every patch build) and kept under
       # target/, which dx does not watch.
       shim="$(pwd)/target/hmr-rustc"
@@ -62,8 +86,15 @@
       mkdir -p "$shim/bin"
       ln -sfn "$shim/release/vatlas-hmr-rustc" "$shim/bin/rustc"
       export PATH="$shim/bin:$PATH"
-      exec dx serve --hotpatch --linux --renderer native --bin vatlas --features hmr \
-        --interactive "''${DEV_INTERACTIVE:-true}" --args="$*"
+      exec dx serve --hotpatch --linux --renderer native --bin vatlas "''${features[@]}" \
+        --interactive "''${DEV_INTERACTIVE:-true}" --args="--shell $shell $*"
+    '';
+    # Hot patching end to end (e2e/hmr-smoke.sh): `dev` on a private Xvfb, a
+    # word the window shows changed in a .vlt, the window photographed before
+    # and after the patch. `hmr-smoke [egui|dioxus] [:DISPLAY]`.
+    hmr-smoke.exec = ''
+      cd "$DEVENV_ROOT"
+      exec e2e/hmr-smoke.sh "$@"
     '';
     check.exec = ''
       set -euo pipefail
@@ -72,6 +103,9 @@
       # Each shell alone (docs/decisions/0003-egui.md): the release with one
       # of them removed has to build.
       cargo check --locked --no-default-features --features egui --lib --bins
+      # What `dev` builds: egui alone with hot patching (the binary compiles
+      # the modules itself).
+      cargo check --locked --no-default-features --features egui,hmr --lib --bins
       cargo check --locked --no-default-features --features dioxus --lib --bins
       # The tests, run once: under coverage with its gate (bin/coverage), or
       # plain with CHECK_COVERAGE=0 (CI, where the coverage job is the gate).
