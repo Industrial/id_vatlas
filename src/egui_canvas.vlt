@@ -4,11 +4,16 @@
 -- window, the CPU rasterizer in a picture.
 --
 -- The pointer and the wheel are the state's own transitions, in canvas
--- pixels: a press, a drag (pans the camera) and a release (`pressed`,
--- `dragged`, `released`), a wheel or a pinch over it (`wheeled`: zooms
--- about the pointer, or scrolls an open chat's thread). What a click on a
--- hotspot runs, hover, marks and the text boxes over the canvas are the
--- graph package's (docs/decisions/0003-egui.md, package b).
+-- pixels, as the Dioxus canvas's handlers call them (src/ui.vlt, `#canvas`):
+-- a press (stops a flight, grabs a chip), a drag (pans the camera, or
+-- carries the chip), a release (a click selects, opens, runs a hotspot;
+-- Shift-click marks; a click closes an unpinned lens drawer; a chip let go
+-- on a composer is mentioned), the pointer moving with no button (a
+-- prompt row's actions show under it), a wheel or a pinch (zooms about the
+-- pointer, or scrolls an open chat's thread). What a hotspot runs is
+-- src/egui_acts.vlt's. The canvas takes only what is over it and over no
+-- widget laid on it (the text boxes, the popover, a drawer): egui's own
+-- hover (`Response::hovered`) says which is on top.
 --
 -- In the Columns view the canvas's box holds the columns
 -- (src/egui_columns.vlt, package a).
@@ -16,16 +21,19 @@
 import crate::egui_edge::{Hub, changed, read}
 import crate::egui_ids::{el, named}
 import crate::egui_paint::shapes
-import crate::state::{Atlas, ViewMode, dragged, pressed, released, wheeled}
+import crate::state::{Atlas, Drawer, ViewMode, dragged, hot_under, hover_under, pressed, released, toggled_drawer, wheeled, with_hover}
 
 -- What the pointer did this frame, in window pixels: where it is, whether
--- its button went down, is down, came up.
+-- its button went down, is down, came up, whether it moved, and whether
+-- Shift is held.
 @derive Debug Clone Copy PartialEq
 pub data Pointer
   pub at       (Option (f64, f64))
   pub pressed  bool
   pub down     bool
   pub released bool
+  pub moved    bool
+  pub shift    bool
 
 pub pointer_of : &egui::Ui -> Pointer
 pointer_of ui = ui.input (\i -> Pointer {
@@ -33,16 +41,64 @@ pointer_of ui = ui.input (\i -> Pointer {
   pressed = i.pointer.primary_pressed (),
   down = i.pointer.primary_down (),
   released = i.pointer.primary_released (),
+  moved = i.pointer.delta () != egui::Vec2::ZERO || i.events.iter ().any (\e -> pointer_moved e),
+  shift = i.modifiers.shift || i.events.iter ().any (\e -> shifted e),
 })
 
--- The state after what the pointer did: `over` when the canvas is what it
--- is over; (x, y) in canvas pixels.
-pub pointed : Atlas -> &Pointer -> bool -> f64 -> f64 -> Atlas
+-- A button of the pointer with Shift held (a click's own modifiers: a
+-- driver sends them with the button, no key).
+shifted : &egui::Event -> bool
+shifted e =
+  | e is egui::Event::PointerButton { modifiers, .. } = modifiers.shift
+  | _ = false
+
+-- The pointer moved (its first position too, which has no delta).
+pointer_moved : &egui::Event -> bool
+pointer_moved e =
+  | e is egui::Event::PointerMoved _p = true
+  | _ = false
+
+-- The state after what the pointer did, and the hotspot a click ran
+-- (the shell's to run: a command, the clipboard). `over`: the canvas is
+-- what the pointer is over; (x, y) in canvas pixels. A press and a release
+-- in one frame are a press, then a release.
+pub pointed : Atlas -> &Pointer -> bool -> f64 -> f64 -> (Atlas, Option String)
 pointed a p over x y =
-  | p.pressed && over              = pressed a x y
-  | p.released && a.press.is_some () = released a x y
-  | p.down && a.drag.is_some ()    = dragged a x y
-  | _                              = a
+  down =
+    | p.pressed && over = pressed a x y
+    | _                 = a
+  | p.released && down.press.is_some () = let_go down p.shift x y
+  | p.down && down.drag.is_some ()      = (dragged down x y, None)
+  | _                                   = (down, None)
+
+-- The button up at (x, y): where it went down (give or take 4 px) it is a
+-- click. A click on a hotspot runs it; Shift-click on a box marks it (or
+-- unmarks it); a click on the graph closes the lens drawer unless it is
+-- pinned.
+pub let_go : Atlas -> bool -> f64 -> f64 -> (Atlas, Option String)
+let_go a shift x y =
+  click = a.press.is_some_and (\q -> (q.0 - x).abs () < 4.0 && (q.1 - y).abs () < 4.0)
+  hot =
+    | click = hot_under (&a) x y
+    | _     = None
+  hit = crate::view::hit_test (crate::state::shown (&a)) (&a.layout) (&a.camera) x y
+  | click && hot.is_none () && shift && hit is Some id = (crate::nav::toggled_mark (released a (-9999.0) (-9999.0)) id, None)
+  | _ =
+    n = released a x y
+    | click && n.drawer == Some Drawer::Lenses && !n.pinned = (toggled_drawer n Drawer::Lenses, hot)
+    | _ = (n, hot)
+
+-- The prompt row under the pointer (`over`: the canvas is on top there;
+-- over a text box laid on it, none), when it is not the one shown: the
+-- state with it. A move that changes nothing changes no state, so a still
+-- pointer asks for no frame.
+pub hover_moved : &Atlas -> bool -> f64 -> f64 -> Option Atlas
+hover_moved a over x y =
+  t =
+    | over = hover_under a x y
+    | _    = None
+  | t != a.chat.hovered = Some (with_hover (a.clone ()) t)
+  | _                   = None
 
 -- A wheel or a pinch as notches, and whether it zooms: a line is a notch,
 -- 40 px of a touchpad are one, a pinch always zooms.
@@ -54,20 +110,35 @@ turn_of e =
   | _ = None
 
 -- The frame's pointer and wheel, into the state: before it is painted.
+-- What the open chats need from the source is asked for here too, in
+-- either view (src/egui_acts.vlt, `fetched`).
 pub handled : &mut egui::Ui -> &Hub -> egui::Rect -> ()
 handled ui hub rect =
+  crate::egui_acts::fetched hub
   a = read hub
   | a.mode == ViewMode::Graph =
     resp = ui.interact rect (egui::Id::new "vatlas-canvas") (egui::Sense::click_and_drag ())
     p = pointer_of ui
-    over = resp.contains_pointer ()
     | p.at is Some at =
-      x = at.0 - f64::from rect.min.x
-      y = at.1 - f64::from rect.min.y
-      | p.pressed || p.released || (p.down && a.drag.is_some ()) =
-        changed hub (\s -> pointed s (&p) over x y)
-      | over =
-        (ui.input (\i -> (i.events.iter ().filter_map (\e -> turn_of e)).collect () : Vec (f64, bool))).iter ().for_each (\t -> changed hub (\s -> wheeled s x y t.0 t.1))
+      took ui hub (&a) (&p) (resp.hovered ()) (resp.contains_pointer ()) (at.0 - f64::from rect.min.x) (at.1 - f64::from rect.min.y)
+  ()
+
+-- The pointer at (x, y) of the canvas into the state: `over` when the
+-- canvas is on top there, `inside` when it is within its box at all (a
+-- wheel there is the canvas's, over a text box on a card too).
+took : &egui::Ui -> &Hub -> &Atlas -> &Pointer -> bool -> bool -> f64 -> f64 -> ()
+took ui hub a p over inside x y =
+  pc = *p
+  | p.pressed || p.released || (p.down && a.drag.is_some ()) =
+    -- The hotspot a click runs is read off the state it was clicked in.
+    hot = (pointed (a.clone ()) p over x y).1
+    changed hub (move \s -> (pointed s (&pc) over x y).0)
+    (hot.iter ()).for_each (\h -> crate::egui_acts::hot_run hub a (h.as_str ()))
+  | !p.down && p.moved && (hover_moved a over x y) is Some _n =
+    changed hub (move \s -> (hover_moved (&s) over x y).unwrap_or s)
+  turns = ui.input (\i -> (i.events.iter ().filter_map (\e -> turn_of e)).collect ()) : Vec (f64, bool)
+  | inside =
+    turns.iter ().for_each (\t -> changed hub (\s -> wheeled s x y t.0 t.1))
   ()
 
 -- The canvas's box painted from the state, and its elements named: the
@@ -94,21 +165,61 @@ at_pointer pressed_now down released_now = Pointer {
   pressed = pressed_now,
   down,
   released = released_now,
+  moved = true,
+  shift = false,
 }
+
+@cfg test
+open_s2 : Atlas
+open_s2 = crate::state::still (crate::state::toggled_open (evening ()) ("agent:s2".to_string ()))
 
 test "a press on the canvas, a drag and a release pan the camera; off the canvas a press is not its own"
   a = evening ()
   -- Empty canvas, far from any card.
-  down = pointed (a.clone ()) (&at_pointer true true false) true 5.0 5.0
+  down = (pointed (a.clone ()) (&at_pointer true true false) true 5.0 5.0).0
   assert_eq! \-> down.press \-> Some ((5.0, 5.0))
-  moved = pointed down (&at_pointer false true false) true 65.0 35.0
+  moved = (pointed down (&at_pointer false true false) true 65.0 35.0).0
   assert_eq! \-> (moved.camera.x != a.camera.x, moved.drag) \-> (true, Some ((65.0, 35.0)))
   up = pointed (moved.clone ()) (&at_pointer false false true) true 65.0 35.0
-  assert_eq! \-> (up.press, up.drag, up.camera) \-> (None, None, moved.camera)
+  assert_eq! \-> (up.0.press, up.0.drag, up.0.camera, up.1) \-> (None, None, moved.camera, None)
   -- Not over the canvas: nothing; a move with no button down: nothing.
-  assert! \-> pointed (a.clone ()) (&at_pointer true true false) false 5.0 5.0 == a
-  assert! \-> pointed (a.clone ()) (&at_pointer false false false) true 5.0 5.0 == a
-  assert! \-> pointed (a.clone ()) (&at_pointer false false true) true 5.0 5.0 == a
+  assert! \-> (pointed (a.clone ()) (&at_pointer true true false) false 5.0 5.0).0 == a
+  assert! \-> (pointed (a.clone ()) (&at_pointer false false false) true 5.0 5.0).0 == a
+  assert! \-> (pointed (a.clone ()) (&at_pointer false false true) true 5.0 5.0).0 == a
+  -- A press and a release in one frame: a click.
+  (clicked, none) = pointed (a.clone ()) (&at_pointer true false true) true 5.0 5.0
+  assert_eq! \-> (clicked.press, none) \-> (None, None)
+
+test "a click on a hotspot is the shell's to run; Shift-click marks a box and runs nothing; a click closes an unpinned lens drawer"
+  a = open_s2 ()
+  allow = crate::state::hot_spot (&a) "allow:perm:s2/2"
+  pressed_at = pressed (a.clone ()) allow.0 allow.1
+  (_n, hot) = let_go (pressed_at.clone ()) false allow.0 allow.1
+  assert_eq! \-> hot \-> Some ("allow:perm:s2/2".to_string ())
+  -- Shift-click on a card marks it.
+  b1 = a.layout.bodies["agent:s1"].clone ()
+  s1 = crate::view::to_screen (&a.camera) (b1.x + b1.w / 2.0) (b1.y + b1.h / 2.0)
+  (marked, none) = let_go (pressed (a.clone ()) s1.0 s1.1) true s1.0 s1.1
+  assert_eq! \-> (crate::nav::marked_count (&marked), none) \-> (1, None)
+  -- A drag let go far away is no click: nothing runs.
+  (_m, far) = let_go pressed_at false 40.0 40.0
+  assert_eq! \-> far \-> None
+  -- The lens drawer closes at a click on the graph, unless it is pinned.
+  drawer = toggled_drawer (a.clone ()) Drawer::Lenses
+  (closed, _h) = let_go (pressed (drawer.clone ()) 5.0 5.0) false 5.0 5.0
+  assert_eq! \-> closed.drawer \-> None
+  pinned = crate::state::toggled_pin drawer
+  (kept, _k) = let_go (pressed pinned 5.0 5.0) false 5.0 5.0
+  assert_eq! \-> kept.drawer \-> Some Drawer::Lenses
+
+test "the pointer over a prompt row shows its actions, off it or over a widget they hide; a move that changes nothing is no state"
+  a = open_s2 ()
+  row = crate::state::hot_spot (&a) "hover:turn:s2/1"
+  b = (hover_moved (&a) true row.0 row.1).expect "the row shows its actions"
+  assert_eq! \-> b.chat.hovered \-> Some ("turn:s2/1".to_string ())
+  assert! \-> (hover_moved (&b) true row.0 row.1).is_none ()
+  assert_eq! \-> ((hover_moved (&b) false row.0 row.1).map (\c -> c.chat.hovered)) \-> Some None
+  assert! \-> (hover_moved (&a) false row.0 row.1).is_none ()
 
 test "a wheel's lines are notches, a touchpad's 40 px one, Ctrl zooms, a pinch always does; any other event is no turn"
   wheel = \unit by ctrl -> egui::Event::MouseWheel {
@@ -125,3 +236,81 @@ test "a wheel's lines are notches, a touchpad's 40 px one, Ctrl zooms, a pinch a
   assert_eq! \-> turn_of (&wheel egui::MouseWheelUnit::Point 80.0 false) \-> Some ((2.0, false))
   assert_eq! \-> turn_of (&egui::Event::Zoom 1.25) \-> Some ((crate::state::pinch_notches 0.25, true))
   assert_eq! \-> turn_of (&egui::Event::WindowFocused true) \-> None
+
+-- A scene in the egui shell, driven at 1440×900, its first state `from`
+-- the scene's (nothing runs beside the frames).
+@cfg test
+scene_ctx : &str -> (Atlas -> Atlas) -> crate::probe::Ctx
+scene_ctx name from =
+  clock = crate::clock::test_clock ()
+  base = crate::picture::scene_wiring name crate::lens::Lens::Everything None 900.0 600.0
+  crate::probe::Ctx {
+    wiring = crate::probe::driven (crate::wiring::Wiring {
+      initial = from (base.initial.clone ()),
+      ...base
+    }) (&clock) 1440 900,
+    clock,
+  }
+
+@cfg test
+asked : &mut crate::egui_driver::Rig -> &crate::probe::Ctx -> &str -> serde_json::Value
+asked rig ctx cmd = crate::egui_overlays::asked rig ctx cmd
+
+@cfg test
+node_of : &mut crate::egui_driver::Rig -> &crate::probe::Ctx -> &str -> serde_json::Value
+node_of rig ctx id = crate::egui_overlays::node_of rig ctx id
+
+@cfg test
+has : &serde_json::Value -> &str -> bool
+has n cls = (n["classes"].as_array ()).is_some_and (\cs -> cs.iter ().any (\c -> c == cls))
+
+test "click: a card twice opens it in place, its chat's hotspots appear; Stop asks first"
+  ctx = scene_ctx "evening" (\a -> a)
+  mut rig = crate::egui_driver::rig_of (&ctx) 1440 900
+  assert! \-> (node_of (&mut rig) (&ctx) "hot:allow:perm:s2/2").is_null ()
+  c1 = asked (&mut rig) (&ctx) "{{\"click\":{{\"sel\":\"#node:agent:s2\"}}}}"
+  assert_eq! \-> c1["ok"] \-> true
+  assert! \-> has (&node_of (&mut rig) (&ctx) "node:agent:s2") "selected"
+  _ = asked (&mut rig) (&ctx) "{{\"click\":{{\"sel\":\"#node:agent:s2\"}}}}"
+  _ = asked (&mut rig) (&ctx) "{{\"advance\":{{\"ms\":400}}}}"
+  assert! \-> has (&node_of (&mut rig) (&ctx) "node:agent:s2") "open"
+  assert_eq! \-> (node_of (&mut rig) (&ctx) "hot:allow:perm:s2/2")["visible"] \-> true
+  _ = asked (&mut rig) (&ctx) "{{\"click\":{{\"sel\":\"#hot:stop:agent:s2\"}}}}"
+  assert! \-> !(node_of (&mut rig) (&ctx) "hot:stop!:agent:s2").is_null ()
+  assert! \-> !(node_of (&mut rig) (&ctx) "node:agent:s2").is_null ()
+
+test "drag: a file chip dropped on an open card's composer is mentioned there"
+  ctx = scene_ctx "target" (\a -> crate::state::opened_at a ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0)
+  mut rig = crate::egui_driver::rig_of (&ctx) 1440 900
+  d = asked (&mut rig) (&ctx) "{{\"drag\":{{\"from\":\"#node:file:src/credential.vlt\",\"to\":\"#composer-agent:s2\"}}}}"
+  assert_eq! \-> d["ok"] \-> true
+  assert! \-> ((node_of (&mut rig) (&ctx) "composer-agent:s2")["text"].as_str ()).is_some_and (\t -> t.contains "@src/credential.vlt")
+
+test "move: the pointer over a prompt's row shows its fork, retry and edit; over the composer they hide"
+  ctx = scene_ctx "target" (\a -> crate::state::opened_at a ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0)
+  mut rig = crate::egui_driver::rig_of (&ctx) 1440 900
+  assert! \-> !(node_of (&mut rig) (&ctx) "hot:hover:turn:s2/1").is_null () && (node_of (&mut rig) (&ctx) "hot:fork:turn:s2/1").is_null ()
+  m = asked (&mut rig) (&ctx) "{{\"move\":{{\"sel\":\"#hot:hover:turn:s2/1\"}}}}"
+  assert_eq! \-> m["id"] \-> "hot:hover:turn:s2/1"
+  assert! \-> !(node_of (&mut rig) (&ctx) "hot:fork:turn:s2/1").is_null () && !(node_of (&mut rig) (&ctx) "hot:retry:turn:s2/1").is_null () && !(node_of (&mut rig) (&ctx) "hot:edit:turn:s2/1").is_null ()
+  _ = asked (&mut rig) (&ctx) "{{\"move\":{{\"sel\":\"#composer-agent:s2\"}}}}"
+  assert! \-> (node_of (&mut rig) (&ctx) "hot:fork:turn:s2/1").is_null ()
+
+test "Deny with a reason: its field opens with the keys and takes what is typed"
+  ctx = scene_ctx "evening" (\a -> a)
+  mut rig = crate::egui_driver::rig_of (&ctx) 1440 900
+  _ = asked (&mut rig) (&ctx) "{{\"click\":{{\"sel\":\"#node:agent:s2\"}}}}"
+  _ = asked (&mut rig) (&ctx) "{{\"click\":{{\"sel\":\"#node:agent:s2\"}}}}"
+  _ = asked (&mut rig) (&ctx) "{{\"advance\":{{\"ms\":400}}}}"
+  _ = asked (&mut rig) (&ctx) "{{\"click\":{{\"sel\":\"#hot:deny:perm:s2/2\"}}}}"
+  _ = asked (&mut rig) (&ctx) "{{\"advance\":{{\"ms\":50}}}}"
+  assert! \-> !(node_of (&mut rig) (&ctx) "reason-perm:s2/2").is_null ()
+  _ = asked (&mut rig) (&ctx) "{{\"type\":{{\"text\":\"use probe2\"}}}}"
+  assert_eq! \-> (node_of (&mut rig) (&ctx) "reason-perm:s2/2")["text"].as_str () \-> Some "use probe2"
+
+test "no graph at all: the empty card says not connected, and why"
+  ctx = scene_ctx "evening" (\_a -> crate::state::with_status (crate::state::atlas 0 1 900.0 600.0) ("no vpilot at /run/nowhere".to_string ()))
+  mut rig = crate::egui_driver::rig_of (&ctx) 1440 900
+  off = node_of (&mut rig) (&ctx) "empty"
+  assert! \-> (off["text"].as_str ()).is_some_and (\t -> t.contains "Not connected to vpilot" && t.contains "no vpilot at /run/nowhere")
+  assert! \-> (node_of (&mut rig) (&ctx) "empty-clear").is_null ()

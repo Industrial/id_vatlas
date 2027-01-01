@@ -1,0 +1,294 @@
+-- What the egui shell's acts run: a hotspot's command, the clipboard, the
+-- popover's and the marked set's actions, a reason's deny, a directory's
+-- add; and what an open chat needs from the source (its long texts, what
+-- its assistant is writing). Each is an id_effect effect started at the
+-- edge (`egui_edge::launched`) that writes its outcome back through the hub
+-- (`changed`): the same transitions and words as the Dioxus shell's
+-- (src/ui.vlt: `act`, `deny_with_reason`, `dir_entered`, `hot_effect`,
+-- `copied`, `fetch_blob`, `follow_partials`).
+--
+-- The effects are values (`acting`, `blob_fetch`, `following`): a test runs
+-- one to its end, the window starts it and goes on painting.
+
+import id_effect::{Effect, Exit, HNil, Never, succeed, suspend}
+
+import crate::actions::{Action, action_label}
+import crate::common::{CommandError, SourceError}
+import crate::commands::{outcome, perform, said}
+import crate::egui_edge::{Hub, changed, launched, read}
+import crate::model::Node
+import crate::state::{Atlas, blobs_wanted, cd_asked, cd_wanted, hot_command, prompt_for, reading, shown, with_chat, with_reply, with_status}
+import crate::wiring::{blob_failed, copy_status, desk_of}
+
+-- A hotspot that is the shell's to run, in the state `a` it was clicked
+-- in: Copy puts its code on the clipboard; a command (an answer, a send, a
+-- fork, Stop session, a start) goes to the commands. Any other hotspot
+-- changed the state already (`state::hotted`) and runs nothing.
+pub hot_run : &Hub -> &Atlas -> &str -> ()
+hot_run hub a hot =
+  command = hot_command a hot
+  | (hot.strip_prefix "copy:") is Some text =
+    copied hub (text.to_string ())
+  | command is Some c =
+    acted hub (c.0.clone ()) c.1
+  ()
+
+-- Text onto the desk's clipboard; the status bar says how it went.
+pub copied : &Hub -> String -> ()
+copied hub text =
+  result = (desk_of (&hub.wiring.shared)).0.copy (text.clone ())
+  line = copy_status (&text) (&result)
+  changed hub (move \a -> with_status a (line.clone ()))
+  ()
+
+-- An action on a node. `/cd PATH` in a composer is the window's: it opens
+-- the session's directory field with the path and sends nothing. Send
+-- prompt and Edit take their session's draft; a prompt that went empties
+-- it, one that failed is kept.
+pub acted : &Hub -> Node -> Action -> ()
+acted hub n act_now =
+  a = read hub
+  cd = cd_wanted (&a) (&n) act_now
+  | cd is Some path =
+    id = n.id.clone ()
+    changed hub (move \s -> cd_asked s (&id) (path.clone ()))
+  | _ =
+    (card, text) = prompt_for (&a) (&n) act_now
+    launched (acting (hub.clone ()) n act_now card text)
+  ()
+
+-- The command as an effect: its outcome in the status bar.
+pub acting : Hub -> Node -> Action -> Option String -> String -> Effect () Never HNil
+acting hub n act_now card text =
+  label = "{action_label act_now} on {n.label}"
+  to = hub.wiring.commands.0.name_for (n.id.clone ())
+  ((perform (hub.wiring.commands.clone ()) (&n) act_now text).exit ()).map (move \e -> answered (&hub) (card.clone ()) (&label) (&to) e)
+
+answered : &Hub -> Option String -> &str -> &str -> Exit () CommandError -> ()
+answered hub card label to e =
+  result = outcome e
+  sent = result.is_ok ()
+  line = said label to result
+  changed hub (move \a -> replied (with_status a (line.clone ())) (&card) sent)
+  ()
+
+-- A prompt that went leaves its composer empty.
+replied : Atlas -> &Option String -> bool -> Atlas
+replied a card sent =
+  | sent && card is Some c = with_reply a (c.clone ()) (String::new ())
+  | _                      = a
+
+-- Deny a request with the reason typed in its field; the field closes once
+-- the answer went (a failure keeps it, with what was typed).
+pub denied_with : &Hub -> Node -> String -> ()
+denied_with hub n reason = launched (denying (hub.clone ()) n reason)
+
+pub denying : Hub -> Node -> String -> Effect () Never HNil
+denying hub n reason =
+  label = "Deny on {n.label}"
+  to = hub.wiring.commands.0.name_for (n.id.clone ())
+  ((perform (hub.wiring.commands.clone ()) (&n) Action::Deny reason).exit ()).map (move \e -> deny_answered (&hub) (&label) (&to) e)
+
+deny_answered : &Hub -> &str -> &str -> Exit () CommandError -> ()
+deny_answered hub label to e =
+  result = outcome e
+  sent = result.is_ok ()
+  line = said label to result
+  changed hub (move \a -> reason_after (with_status a (line.clone ())) sent)
+  ()
+
+reason_after : Atlas -> bool -> Atlas
+reason_after a sent =
+  | sent = crate::state::reason_closed a
+  | _    = a
+
+-- Enter in a session's directory field: an empty field only closes; a path
+-- (this machine's) is asked of vpilot, pending until the graph settles it
+-- (src/ui.vlt, `dir_entered`).
+pub dir_entered : &Hub -> Node -> ()
+dir_entered hub n =
+  a = read hub
+  path = ((a.chat.dirs.cwd.as_ref ()).map (\c -> c.1.trim ().to_string ())).unwrap_or_default ()
+  | path.is_empty () =
+    changed hub crate::state::cwd_closed
+  | _ =
+    id = n.id.clone ()
+    asked = path.clone ()
+    changed hub (move \s -> crate::state::dir_asked s (&id) (&asked))
+    launched (adding (hub.clone ()) n path)
+  ()
+
+pub adding : Hub -> Node -> String -> Effect () Never HNil
+adding hub n path =
+  label = "Add directory {path} on {n.label}"
+  to = hub.wiring.commands.0.name_for (n.id.clone ())
+  id = n.id.clone ()
+  ((perform (hub.wiring.commands.clone ()) (&n) Action::AddDir path).exit ()).map (move \e -> dir_answered (&hub) (&id) (&label) (&to) e)
+
+dir_answered : &Hub -> &str -> &str -> &str -> Exit () CommandError -> ()
+dir_answered hub id label to e =
+  result = outcome e
+  line = said label to (again (&result))
+  card = id.to_string ()
+  changed hub (move \a -> with_status (crate::state::dir_answered a (&card) (&result)) (line.clone ()))
+  ()
+
+-- A command's outcome once more (the error is no Clone).
+again : &Result () CommandError -> Result () CommandError
+again r =
+  | r is Err (CommandError::Refused w) = Err (CommandError::Refused (w.clone ()))
+  | r is Err (CommandError::Offline w) = Err (CommandError::Offline (w.clone ()))
+  | _ = Ok (())
+
+-- What the chats being read need from a live source and have not asked
+-- for: each long text fetched, each session's partial text followed. Asked
+-- once each (the state remembers what it asked for); nothing for a state
+-- that is given.
+pub fetched : &Hub -> ()
+fetched hub =
+  | hub.wiring.live =
+    a = read hub
+    hexes = blobs_wanted (&a)
+    follow = crate::chat::to_watch (shown (&a)) (&reading (&a)) (&a.chat) a.graph.cursor
+    | !hexes.is_empty () || !follow.is_empty () =
+      asked = hexes.clone ()
+      watching = follow.clone ()
+      changed hub (move \s -> asking s (&asked) (&watching))
+      hexes.iter ().for_each (\h -> launched (blob_fetch (hub.clone ()) (h.clone ())))
+      follow.iter ().for_each (\f -> launched (following (hub.clone ()) (f.0.clone ()) (f.1.clone ())))
+  ()
+
+-- The blobs asked for and the cards watched, kept in the chat.
+pub asking : Atlas -> &[String] -> &[(String, String)] -> Atlas
+asking a hexes follow =
+  chat = follow.iter ().fold (crate::chat::asked_for (a.chat.clone ()) hexes) (\c f -> crate::chat::watched c (f.0.clone ()) true)
+  with_chat a chat
+
+-- A long text fetched from the source into the chat; a failure says why.
+pub blob_fetch : Hub -> String -> Effect () Never HNil
+blob_fetch hub hex =
+  which = hex.clone ()
+  ((hub.wiring.source.0.blob hex).exit ()).map (move \e -> blob_landed (&hub) (&which) e)
+
+blob_landed : &Hub -> &str -> Exit String SourceError -> ()
+blob_landed hub hex e =
+  r = e.into_result ()
+  key = hex.to_string ()
+  | r is Ok text =
+    changed hub (move \a -> blob_in a (key.clone ()) (text.clone ()))
+  | r is Err why =
+    line = blob_failed hex (&"{why:?}")
+    changed hub (move \a -> with_status a (line.clone ()))
+  ()
+
+blob_in : Atlas -> String -> String -> Atlas
+blob_in a hex text =
+  chat = crate::chat::with_blob (a.chat.clone ()) hex text
+  with_chat a chat
+
+-- What an open session's assistant is writing, followed until its stream
+-- ends; then the card's partial is let go.
+pub following : Hub -> String -> String -> Effect () Never HNil
+following hub card id =
+  stream = hub.wiring.source.0.partials id
+  into = hub.clone ()
+  on = card.clone ()
+  fed = stream.run_for_each_effect (move \text -> partial_took (into.clone ()) (on.clone ()) text)
+  (fed.exit ()).map (move \_e -> partial_ended (&hub) (&card))
+
+partial_took : Hub -> String -> String -> Effect () SourceError HNil
+partial_took hub card text = suspend $ move \-> partial_landed (&hub) (card.clone ()) (text.clone ())
+
+partial_landed : &Hub -> String -> String -> Effect () SourceError HNil
+partial_landed hub card text =
+  changed hub (move \a -> partial_in a (card.clone ()) (text.clone ()))
+  succeed (())
+
+partial_in : Atlas -> String -> String -> Atlas
+partial_in a card text =
+  chat = crate::chat::with_partial_at (a.chat.clone ()) (&a.graph) card text
+  with_chat a chat
+
+partial_ended : &Hub -> &str -> ()
+partial_ended hub card =
+  key = card.to_string ()
+  changed hub (move \a -> ended_in a (key.clone ()))
+  ()
+
+ended_in : Atlas -> String -> Atlas
+ended_in a card =
+  chat = crate::chat::stream_ended (a.chat.clone ()) card a.graph.cursor
+  with_chat a chat
+
+-- An action sent to every marked node that offers it (the marked set's bar).
+pub batch_acted : &Hub -> Action -> ()
+batch_acted hub act_now =
+  a = read hub
+  (crate::nav::batch_targets (&a) act_now).into_iter ().for_each (\n -> acted hub n act_now)
+  ()
+
+@cfg test
+s2_of : &Hub -> Node
+s2_of hub = (shown (&read hub)).nodes["agent:s2"].clone ()
+
+test "a command's outcome is said in the status bar; a prompt that went empties its composer, one refused keeps it"
+  hub = crate::egui_edge::quiet_hub "evening"
+  n = s2_of (&hub)
+  changed (&hub) (\s -> with_reply s ("agent:s2".to_string ()) ("hello".to_string ()))
+  _ = (acting (hub.clone ()) (n.clone ()) Action::SendPrompt (Some ("agent:s2".to_string ())) ("hello".to_string ())).block_on ()
+  a = read (&hub)
+  assert! \-> a.status.starts_with "Send prompt on "
+  assert_eq! \-> (crate::state::reply_of (&a) "agent:s2").is_empty () \-> a.status.contains "sent to"
+  -- The pure halves: a failure keeps the draft and the reason field.
+  kept = replied (a.clone ()) (&Some ("agent:s2".to_string ())) false
+  assert_eq! \-> crate::state::reply_of (&kept) "agent:s2" \-> crate::state::reply_of (&a) "agent:s2"
+  assert! \-> reason_after (a.clone ()) false == a
+  assert_eq! \-> said "x" "y" (again (&Ok (()))) \-> "x: sent to y"
+  assert_eq! \-> said "x" "y" (again (&Err (CommandError::Refused ("no".to_string ())))) \-> "x refused: no"
+  assert_eq! \-> said "x" "y" (again (&Err (CommandError::Offline ("gone".to_string ())))) \-> "x failed: could not reach gone"
+
+test "a deny and a directory's add say how they went; /cd in a composer opens the directory field and sends nothing; an empty field only closes"
+  hub = crate::egui_edge::quiet_hub "evening"
+  n = s2_of (&hub)
+  _ = (denying (hub.clone ()) (n.clone ()) ("not now".to_string ())).block_on ()
+  assert! \-> (read (&hub)).status.starts_with "Deny on "
+  _ = (adding (hub.clone ()) (n.clone ()) ("/tmp/x".to_string ())).block_on ()
+  assert! \-> (read (&hub)).status.starts_with "Add directory /tmp/x on "
+  changed (&hub) (\s -> with_reply s ("agent:s2".to_string ()) ("/cd /tmp".to_string ()))
+  r0 = crate::egui_edge::rev_of (&hub)
+  acted (&hub) (n.clone ()) Action::SendPrompt
+  assert_eq! \-> crate::egui_edge::rev_of (&hub) \-> r0 + 1
+  assert! \-> (read (&hub)).chat.dirs.cwd.is_some ()
+  -- Backspace takes the path it opened with, a character at a time.
+  (0..8).for_each (\_i -> changed (&hub) crate::state::cwd_backspaced)
+  assert_eq! \-> (((read (&hub)).chat.dirs.cwd.clone ()).map (\c -> c.1)) \-> Some (String::new ())
+  dir_entered (&hub) (n.clone ())
+  assert! \-> (read (&hub)).chat.dirs.cwd.is_none ()
+
+test "Copy puts text on the desk and says so; a hotspot that is no command runs nothing; nothing marked sends nothing"
+  hub = crate::egui_edge::quiet_hub "evening"
+  a = read (&hub)
+  hot_run (&hub) (&a) "copy:let x = 1;"
+  assert! \-> (read (&hub)).status != a.status
+  r0 = crate::egui_edge::rev_of (&hub)
+  hot_run (&hub) (&a) "hover:nothing"
+  batch_acted (&hub) Action::Stop
+  assert_eq! \-> crate::egui_edge::rev_of (&hub) \-> r0
+
+test "a given state fetches nothing; a long text and a partial land in the chat; a stream's end lets the partial go"
+  hub = crate::egui_edge::quiet_hub "evening"
+  fetched (&hub)
+  assert_eq! \-> crate::egui_edge::rev_of (&hub) \-> 1
+  r0 = crate::egui_edge::rev_of (&hub)
+  _ = (blob_fetch (hub.clone ()) ("feed".to_string ())).block_on ()
+  assert_eq! \-> crate::egui_edge::rev_of (&hub) \-> r0 + 1
+  _ = (following (hub.clone ()) ("agent:s2".to_string ()) ("s2".to_string ())).block_on ()
+  assert! \-> crate::egui_edge::rev_of (&hub) > r0 + 1
+  a = read (&hub)
+  b = blob_in (a.clone ()) ("feed".to_string ()) ("the long text".to_string ())
+  assert! \-> b.chat != a.chat
+  c = partial_in (a.clone ()) ("agent:s2".to_string ()) ("Writing".to_string ())
+  assert! \-> c.chat.partials.contains_key ("agent:s2")
+  assert! \-> (ended_in c ("agent:s2".to_string ())).chat.partials.get ("agent:s2") != Some (&"Writing".to_string ())
+  w = asking a (&["feed".to_string ()].to_vec ()) (&[("agent:s2".to_string (), "s2".to_string ())].to_vec ())
+  assert! \-> w.chat != (read (&hub)).chat

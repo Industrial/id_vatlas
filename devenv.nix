@@ -121,9 +121,11 @@
       exec cargo test --locked --features bdd --test vbdd -- vbdd "$@"
     '';
     # The scenarios the egui shell passes already (`--shell egui`, by
-    # $VATLAS_BDD_SHELL: spec/driver.vlt): the canvas's zoom and pan, the top
-    # bar's level, pill and buttons, the view switch, the rail. A list that
-    # only grows, to the whole tree at the take-over
+    # $VATLAS_BDD_SHELL: spec/driver.vlt): the canvas (the pointer, the
+    # wheel, selection, marks, what the source says), an open card's chat and
+    # composer, a session's acts, the camera's and the pulse's motion, the
+    # level and the chain, the top bar's pill and buttons, the view switch,
+    # the rail. A list that only grows, to the whole tree at the take-over
     # (docs/decisions/0003-egui.md); with arguments, `vbdd ARGS` on egui.
     bdd-egui.exec = ''
       set -euo pipefail
@@ -132,9 +134,12 @@
       if [ $# -gt 0 ]; then
         exec bdd "$@"
       fi
-      for scenarios in canvas/zoom canvas/camera/pan views/level views/switch/key \
-        views/switch/kept keyboard/back-forward/buttons keyboard/shortcuts/fit \
-        keyboard/shortcuts/lens-keys permissions/needs/pill lenses/rail/picks \
+      for scenarios in canvas/zoom canvas/camera canvas/select canvas/facts/live \
+        canvas/facts/gone-selected canvas/facts/closed canvas/facts/failed canvas/history \
+        cards session-acts animations/camera animations/pulse animations/frames/stop \
+        animations/frames/sync animations/errors views keyboard/back-forward/buttons \
+        keyboard/shortcuts/fit keyboard/shortcuts/lens-keys permissions/needs/pill \
+        lenses/rail/picks \
         columns/lists columns/keys columns/new columns/pane/chat columns/pane/send \
         columns/pane/allow columns/pane/always columns/pane/deny columns/pane/stop \
         columns/pane/file columns/pane/same columns/pane/dir columns/pane/add \
