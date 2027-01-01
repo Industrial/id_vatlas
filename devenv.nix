@@ -171,10 +171,11 @@
       fi
       for scenarios in canvas/zoom canvas/camera canvas/select canvas/facts/live \
         canvas/facts/gone-selected canvas/facts/closed canvas/facts/failed canvas/history \
+        canvas/hosts \
         cards session-acts animations/camera animations/pulse animations/frames/stop \
         animations/frames/sync animations/errors views keyboard/back-forward/buttons \
         keyboard/shortcuts/fit keyboard/shortcuts/lens-keys lenses/rail/picks \
-        permissions/allow permissions/always permissions/deny permissions/popover/start \
+        permissions/allow permissions/always permissions/deny \
         permissions/needs/pill composer \
         columns/lists columns/keys columns/new columns/pane/chat columns/pane/send \
         columns/pane/allow columns/pane/always columns/pane/deny columns/pane/stop \

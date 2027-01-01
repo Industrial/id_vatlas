@@ -46,6 +46,10 @@ gone_quiet = joined (metered ()) ([sampled (), sampled (), sampled (), sampled (
 zoom_out : Vec Step
 zoom_out = [clicks (&["zoom.out"]) "#zoom-out", settle 300].to_vec ()
 
+-- `n` clicks on zoom out.
+zoomed_out : usize -> Vec Step
+zoomed_out n = ((0..n).flat_map (\_i -> zoom_out ())).collect ()
+
 -- The graph --------------------------------------------------------------------
 
 block : Scenario
@@ -87,14 +91,16 @@ stale = scenario "stale" "figures older than 10 s say how old they are; a host t
     shows (contains "stale · 12s ago"),
   ].to_vec ()))
 
+-- (A host's one list is taller than its slot boxes were: the fit is closer
+-- and it takes more clicks out, changes/0707-host-list.)
 far : Scenario
-far = scenario "far" "far out a host's summary keeps the figures that fit under it; farther out only its bars are left, no text" (joined (joined (metered ()) (joined (joined (zoom_out ()) (zoom_out ())) (zoom_out ()))) (joined ([
+far = scenario "far" "far out a host's summary keeps the figures that fit under it; farther out only its bars are left, no text" (joined (joined (metered ()) (zoomed_out 5)) (joined ([
     has ".vb.l-fleet.on",
     shows (contains "5 sessions · 1 running"),
     shows (contains "42/64 GB"),
-  ].to_vec ()) (joined (joined (zoom_out ()) (zoom_out ())) (joined (joined (zoom_out ()) (zoom_out ())) ([
+  ].to_vec ()) (joined (zoomed_out 5) ([
     shows (text "#canvas-text" "drakkar\nmimir\nmuninn\nelsewhere"),
-  ].to_vec ())))))
+  ].to_vec ()))))
 
 none : Scenario
 none = scenario "none" "a host that says no figures shows none: no zeros, in the graph or in its row" ([

@@ -35,7 +35,7 @@ zoom_reads pct = shows (text "#zoom-pct" pct)
 
 -- The evening demo, its camera settled on the fit.
 fitted : Vec Step
-fitted = [given_fixture "evening", settle 300, sees "#node:agent:s2", zoom_reads "55%"].to_vec ()
+fitted = [given_fixture "evening", settle 300, sees "#node:agent:s2", zoom_reads "76%"].to_vec ()
 
 -- The evening demo with s2 open in place (its camera settled).
 opened_s2 : Vec Step
@@ -63,25 +63,25 @@ joined base more =
 buttons : Scenario
 buttons = scenario "buttons" "+ zooms in by 1.25, − out by as much, fit goes back to the whole graph" (joined (fitted ()) ([
     clicks (&["zoom.in"]) "#zoom-in",
-    zoom_reads "69%",
+    zoom_reads "94%",
     settle 300,
     clicks (&["zoom.out"]) "#zoom-out",
-    zoom_reads "55%",
+    zoom_reads "76%",
     settle 300,
     given_act (click "#zoom-in"),
     given_act (click "#zoom-in"),
     settle 300,
-    zoom_reads "87%",
+    zoom_reads "118%",
     clicks (&["zoom.fit"]) "#zoom-fit",
-    zoom_reads "55%",
+    zoom_reads "76%",
   ].to_vec ()))
 
 wheel_zooms : Scenario
 wheel_zooms = scenario "wheel" "a wheel notch up over the graph zooms in, one down zooms out" (joined (fitted ()) ([
     act (&["canvas.wheel@=zooms"]) (wheel "#canvas" (-1) false),
-    zoom_reads "61%",
+    zoom_reads "83%",
     act (&["canvas.wheel@=zooms"]) (wheel "#canvas" 1 false),
-    zoom_reads "55%",
+    zoom_reads "76%",
   ].to_vec ()))
 
 wheel_ctrl : Scenario
@@ -101,7 +101,7 @@ wheel_scrolls = scenario "wheel-scrolls" "over an open chat that scrolls the whe
 touchpad_zooms : Scenario
 touchpad_zooms = scenario "touchpad" "a touchpad's scroll zooms, 40 px a notch" (joined (fitted ()) ([
     injects (&["canvas.touchpad@=zooms"]) "{{\"touchpad\":{{\"sel\":\"#canvas\",\"dy\":-80}}}}",
-    zoom_reads "67%",
+    zoom_reads "91%",
   ].to_vec ()))
 
 touchpad_scrolls : Scenario
@@ -114,9 +114,9 @@ touchpad_scrolls = scenario "touchpad-scrolls" "over an open chat that scrolls a
 pinched : Scenario
 pinched = scenario "pinch" "fingers spread zoom in about the pointer; closed, out" (joined (fitted ()) ([
     injects (&["canvas.pinch"]) "{{\"pinch\":{{\"sel\":\"#canvas\",\"delta\":0.25}}}}",
-    zoom_reads "69%",
+    zoom_reads "94%",
     injects (&["canvas.pinch"]) "{{\"pinch\":{{\"sel\":\"#canvas\",\"delta\":-0.2}}}}",
-    zoom_reads "55%",
+    zoom_reads "76%",
   ].to_vec ()))
 
 -- The camera: pan, a press, the minimap, a chip.
@@ -127,17 +127,17 @@ panned = scenario "pan" "a drag on the graph pans the camera with it" (joined (f
     act (&["canvas.press@live", "canvas.pan"]) (drag "#node:host:mimir" "#node:agent:s1"),
     shows (hidden "#node:agent:s1"),
     sees "#node:host:mimir",
-    zoom_reads "55%",
+    zoom_reads "76%",
   ].to_vec ()))
 
 press_stops : Scenario
 press_stops = scenario "press" "a press stops the camera's flight where it is" (joined (fitted ()) ([
     given_act (click "#zoom-in"),
-    zoom_reads "69%",
+    zoom_reads "94%",
     settle 64,
     injects (&["canvas.press@live", "canvas.mark@=unmarked"]) (&shift_click "#node:agent:s1"),
     settle 400,
-    zoom_reads "56%",
+    zoom_reads "76%",
   ].to_vec ()))
 
 minimap : Scenario
@@ -146,7 +146,7 @@ minimap = scenario "minimap" "a click on the minimap moves the camera there" (jo
     clicks (&["canvas.minimap"]) "#hot:minimap",
     settle 300,
     shows (hidden "#node:host:mimir"),
-    zoom_reads "55%",
+    zoom_reads "76%",
   ].to_vec ()))
 
 chip : Scenario
@@ -173,10 +173,10 @@ crumb_selected = scenario "crumb-selected" "a breadcrumb of the selection select
 crumb_open : Scenario
 crumb_open = scenario "crumb-open" "a breadcrumb above an open session flies there; the session stays open" (joined (opened_s2 ()) ([
     has "#crumb-agent:s2",
-    clicks (&["top.crumb@open"]) "#crumb-slot:drakkar/agent-2",
+    clicks (&["top.crumb@open"]) "#crumb-host:drakkar",
     settle 300,
     lacks_node "#crumb-agent:s2",
-    has "#crumb-slot:drakkar/agent-2",
+    has "#crumb-host:drakkar",
     has ".card.agent.open",
   ].to_vec ()))
 
@@ -240,6 +240,8 @@ rewound_select = scenario "select-pan" "rewound, a click still selects and a dra
     has ".host.past",
     sees "#node:agent:s1",
     act (&["canvas.press@rewound", "canvas.pan"]) (drag "#node:agent:stig" "#node:agent:s1"),
+    -- (drakkar's one list is narrow: muninn is near, so pan that far again.)
+    given_act (drag "#node:agent:stig" "#node:agent:s1"),
     shows (hidden "#node:agent:s1"),
   ].to_vec ()))
 
@@ -300,7 +302,8 @@ gone_selected : Scenario
 gone_selected = scenario "gone-selected" "the selected session retracted (stopped, ended): its card and breadcrumb go" (joined (waiting_graph ()) ([
     clicks (&["canvas.click@live"]) ".card.agent",
     settle 300,
-    shows (count ".crumb" 3),
+    -- Its host, itself (no slot between: changes/0707-host-list).
+    shows (count ".crumb" 2),
     vpilot_act (&["change.gone@selected", "change.gone@live"]) (&["stop", "$S"]),
     lacks_node ".card.agent",
     lacks_node ".crumb",
@@ -346,7 +349,7 @@ history_grid = scenario "grid" "a host with far more history than sessions shows
     lacks_node "#node:branch:gone/agent/left-behind",
     given_act (click "#zoom-in"),
     settle 300,
-    zoom_reads "97%",
+    zoom_reads "96%",
     clicks (&["zoom.fit"]) "#zoom-fit",
     zoom_reads "77%",
     sees "#node:agent:c1",
@@ -361,7 +364,7 @@ history_shot = scenario "shot" "--demo crowded: a screenshot of that host, only 
     then (output ()) (contains "  hosts: host:drakkar, host:mimir"),
   ].to_vec ())
 
--- A host's sessions (changes/0707-host-list.vlt, proposed): a list in the
+-- A host's sessions (changes/0707-host-list.vlt): a list in the
 -- host, no slot boxes, as the Columns view lists them; its last row is the
 -- add button, the host's own (`hot:new:HOST`).
 hosts_list : Scenario
@@ -392,10 +395,12 @@ muninn_framed = [
 hosts_add : Scenario
 hosts_add = scenario "add" "a host's add button starts a session in its idle slot; with none left it says so" (joined (muninn_framed ()) ([
     sees "#hot:new:host:muninn",
-    given_act (click "#hot:new:host:muninn"),
-    shows (contains "Start session on"),
+    clicks (&["host.add@=free-slot"]) "#hot:new:host:muninn",
+    -- The new session is in muninn's list (the demo's start: running, no turn yet).
+    shows (contains "running · turn 0"),
+    settle 300,
     sees "#hot:new:host:muninn",
-    given_act (click "#hot:new:host:muninn"),
+    clicks (&["host.add@=no-slot"]) "#hot:new:host:muninn",
     shows (contains "No free VM slot on muninn"),
   ].to_vec ()))
 
@@ -403,7 +408,7 @@ hosts_add = scenario "add" "a host's add button starts a session in its idle slo
 hosts_full : Scenario
 hosts_full = scenario "full" "a host with no idle slot: its add button says so and starts nothing" (joined (fitted ()) ([
     sees "#node:new:host:drakkar",
-    given_act (click "#hot:new:host:drakkar"),
+    clicks (&["host.add@=no-slot"]) "#hot:new:host:drakkar",
     shows (contains "No free VM slot on drakkar"),
     lacks_node "#node:slot:drakkar/agent-1",
   ].to_vec ()))

@@ -15,8 +15,18 @@
 --   as the Columns view's New session does. A host with no idle slot
 --   starts nothing and says so in the status bar ("No free VM slot on
 --   HOST …"). The past offers no add button.
+-- - A host with no session still has its list (the add button) and is as
+--   tall as an empty region was.
+--
+-- What else changes: the breadcrumbs go host / session (no slot between);
+-- the fit of the evening demo is closer (76 % for 55 %: one list is
+-- narrower than slot boxes side by side), so the zoom steps read from
+-- there; a VM session's slot shows as no box, busy or idle; an idle slot
+-- has no popover of its own (permissions/popover/start is gone: the add
+-- button is its Start). The reference pictures are redrawn where the old
+-- and new code's shots of a board differ, and only there.
 
-import id_vbdd::change::{Change, adds, proposed}
+import id_vbdd::change::{Change, adds, implemented, modifies, removes}
 
 pub change : Change
-change = adds (proposed "0707-host-list" "A host's sessions are a list ended by an add button that starts a session there; no slot boxes" "The slot boxes took room and said little the cards do not; an idle slot was an empty box to click. The Columns view lists a host's sessions plainly, with New session.") (&["canvas/hosts/list", "canvas/hosts/add", "canvas/hosts/full"])
+change = removes (modifies (adds (implemented "0707-host-list" "A host's sessions are a list ended by an add button that starts a session there; no slot boxes" "The slot boxes took room and said little the cards do not; an idle slot was an empty box to click. The Columns view lists a host's sessions plainly, with New session.") (&["canvas/hosts/list", "canvas/hosts/add", "canvas/hosts/full"])) (&["canvas/zoom/buttons", "canvas/zoom/wheel", "canvas/zoom/touchpad", "canvas/zoom/pinch", "canvas/camera/pan", "canvas/camera/press", "canvas/camera/minimap", "canvas/select/crumb-open", "canvas/rewound/select-pan", "canvas/facts/gone-selected", "canvas/history/grid", "cards/graph/slot", "session-acts/slot/start", "session-acts/stop/arm", "keyboard/shortcuts/fit", "views/switch/click", "views/level/host", "views/level/session", "views/level/session-selected", "views/level/wheel", "views/fleet/summary", "host-figures/graph/far"])) (&["permissions/popover/start"])

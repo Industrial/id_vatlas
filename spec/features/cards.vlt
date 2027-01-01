@@ -266,22 +266,23 @@ graph_todo =
   ].to_vec ()
   scenario "todo" "a session's todo list from the graph shows on its card" steps
 
--- A VM session in a slot (the stand-in vagent's microVM stays up): the slot
--- is busy while it runs there, the session is called by its branch's
--- repository; stopped, the slot is idle.
+-- A VM session in a slot (the stand-in vagent's microVM stays up): it is
+-- listed on its host (no slot box, changes/0707-host-list.vlt), called by
+-- its branch's repository; stopped, it is gone from the list.
 graph_slot : Scenario
 graph_slot =
   steps = [
     given_fixture "graph:cards",
     sees ".card.agent.waiting",
     vpilot_act (&["graph.slot@=busy", "graph.edge.runs-in", "graph.edge.on-branch"]) (&["start", "--slot", "1", "--branch", "cards", "--repo", "https://example.com/cards"]),
-    has ".container.slot.busy",
+    shows (count ".card.agent" 2),
+    lacks_node ".container",
     shows (contains "cards · 2"),
     vpilot_act (&["graph.slot@=idle"]) (&["stop", "$S2"]),
-    has ".container.slot.idle",
-    lacks_node ".container.slot.busy",
+    shows (count ".card.agent" 1),
+    lacks_node ".container",
   ].to_vec ()
-  scenario "slot" "a VM session's slot is busy while it runs, idle once it stops" steps
+  scenario "slot" "a VM session in a slot is listed on its host while it runs, and gone from the list once it stops" steps
 
 -- vpilot's socket as source: the poll sees the session run.
 vpilot_running : Scenario

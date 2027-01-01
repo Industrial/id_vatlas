@@ -33,7 +33,7 @@ crumbs_read t = shows (text "#crumbs" t)
 
 -- The evening demo, its camera settled on the fit: the graph, the whole fleet.
 fitted : Vec Step
-fitted = [given_fixture "evening", settle 300, sees "#node:agent:s2", zoom_reads "55%", has ".vb.v-graph.on", has ".vb.l-fleet.on"].to_vec ()
+fitted = [given_fixture "evening", settle 300, sees "#node:agent:s2", zoom_reads "76%", has ".vb.v-graph.on", has ".vb.l-fleet.on"].to_vec ()
 
 -- The view file, read now; `none` when there is none.
 const READ_VIEW : &str = "cat $ROOT/state-home/vatlas/view 2>/dev/null || echo none"
@@ -63,7 +63,7 @@ switch_click = scenario "click" "Columns takes the canvas's place, with none of 
     has ".vb.v-graph.on",
     lacks_node "#columns",
     sees "#node:agent:s2",
-    zoom_reads "55%",
+    zoom_reads "76%",
   ].to_vec ()))
 
 switch_key : Scenario
@@ -106,7 +106,7 @@ level_host = scenario "host" "Host frames the first host with sessions and selec
     lacks_node ".vb.l-fleet.on",
     crumbs_read "Everything / drakkar",
     has ".region.host.selected",
-    zoom_reads "67%",
+    zoom_reads "100%",
     sees "#node:agent:s1",
     sees "#node:agent:s2",
   ].to_vec ()))
@@ -131,7 +131,7 @@ level_session = scenario "session" "Session opens the session that waits longest
     settle 400,
     has ".vb.l-session.on",
     has ".card.agent.waiting.open",
-    crumbs_read "Everything / drakkar / slot 2 / vgateway: refuse expired logins",
+    crumbs_read "Everything / drakkar / vgateway: refuse expired logins",
     zoom_reads "100%",
     sees "#hot:allow:perm:s2/2",
     clicks (&["level.fleet"]) "#level-fleet",
@@ -154,17 +154,17 @@ level_session_selected = scenario "session-selected" "with a session selected, S
     settle 400,
     has ".vb.l-session.on",
     has ".card.agent.running.open",
-    crumbs_read "Everything / drakkar / slot 1 / vpilot: transcript facts",
+    crumbs_read "Everything / drakkar / vpilot: transcript facts",
   ].to_vec ()))
 
 level_wheel : Scenario
 level_wheel = scenario "wheel" "the wheel still zooms, and the control follows: closer in is Host, fit is Fleet again" (joined (fitted ()) ([
     act (&["canvas.wheel@=zooms"]) (wheel "#canvas" (-1) false),
-    zoom_reads "61%",
+    zoom_reads "83%",
     has ".vb.l-host.on",
     lacks_node ".vb.l-fleet.on",
     clicks (&["zoom.fit"]) "#zoom-fit",
-    zoom_reads "55%",
+    zoom_reads "76%",
     has ".vb.l-fleet.on",
   ].to_vec ()))
 
@@ -307,7 +307,12 @@ summary = scenario "summary" "far out a host is its summary: who waits, how many
     settle 300,
     clicks (&["zoom.out"]) "#zoom-out",
     settle 300,
-    zoom_reads "28%",
+    -- (The fit is closer with one list a host: changes/0707-host-list.)
+    clicks (&["zoom.out"]) "#zoom-out",
+    settle 300,
+    clicks (&["zoom.out"]) "#zoom-out",
+    settle 300,
+    zoom_reads "25%",
     has ".vb.l-fleet.on",
     shows (contains "drakkar"),
     shows (contains "1 waiting"),

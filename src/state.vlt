@@ -417,6 +417,11 @@ hotted a h x y =
     ...a
   }
   | (h.strip_prefix "newhere:") is Some id && (a.chat.dirs.cwd.clone ()) is Some (_card, text) = crate::columns::new_here (a.clone ()) id text
+  -- A host's add button with no idle slot on the host: nothing starts, the
+  -- status bar says why (with one, the start is the shell's: `hot_command`).
+  | (h.strip_prefix "new:") is Some host && (crate::columns::free_slot (&a) host).is_none () =
+    name = (((shown (&a)).nodes.get (host)).map (\n -> n.label.clone ())).unwrap_or (host.to_string ())
+    with_status a (crate::columns::no_slot_line (&name))
   | _ = a
 
 -- A hotspot that acts on a session, a request or a slot (or readies an act:
@@ -425,7 +430,7 @@ hotted a h x y =
 pub is_act : &str -> bool
 is_act h =
   verb = ((h.split_once ':').map (\p -> p.0)).unwrap_or h
-  ["allow", "always", "deny", "reason", "send", "compose", "fork", "retry", "edit", "stop", "stop!", "start", "cwd", "cwdfield", "newhere"].contains (&verb)
+  ["allow", "always", "deny", "reason", "send", "compose", "fork", "retry", "edit", "stop", "stop!", "start", "new", "cwd", "cwdfield", "newhere"].contains (&verb)
 
 -- The reason field's text changed.
 pub with_reason_text : Atlas -> String -> Atlas
@@ -476,9 +481,16 @@ reason_closed a = Atlas {
 -- would reach now.
 pub hot_command : &Atlas -> &str -> Option (Node, Action)
 hot_command a h =
+  | a.as_of.is_some () = None
+  -- A host's add button: Start in the host's idle slot, as the Columns
+  -- view's New session starts one (none idle: `hotted` says so).
+  | (h.strip_prefix "new:") is Some host = (crate::columns::free_slot a host).map (\s -> (s, Action::Start))
+  | _ = verb_command a h
+
+verb_command : &Atlas -> &str -> Option (Node, Action)
+verb_command a h =
   parts = (h.split_once ':').unwrap_or ((h, ""))
   action =
-    | a.as_of.is_some ()  = None
     | parts.0 == "start"  = Some Action::Start
     | parts.0 == "allow"  = Some Action::Allow
     | parts.0 == "always" = Some Action::AllowAlways
@@ -1385,8 +1397,29 @@ test "a wheel over an open chat whose thread scrolls scrolls it; with Ctrl it zo
   assert! \-> z.camera.zoom > a.camera.zoom
   assert_eq! \-> z.chat.scroll \-> a.chat.scroll
 
+-- s2 and s1 open, one above the other in drakkar's list, on a screen tall
+-- enough for both, drakkar's corner at its top-left, at 100 %.
+@cfg test
+two_open_tall : Atlas
+two_open_tall =
+  a = toggled_open (toggled_open (demo ()) ("agent:s2".to_string ())) ("agent:s1".to_string ())
+  host = a.layout.bodies["host:drakkar"].clone ()
+  wide = resized a.camera a.camera.width 2000.0
+  cam = Camera {
+    x = host.x + wide.width / 2.0 - 20.0,
+    y = host.y + wide.height / 2.0 - 20.0,
+    zoom = 1.0,
+    ...wide
+  }
+  Atlas {
+    camera = cam,
+    follow = false,
+    motion = stopped_at a.motion cam,
+    ...a
+  }
 test "every open card on screen has a composer box of its own, and a chip dropped on either is mentioned there"
-  both = toggled_open (toggled_open (demo ()) ("agent:s2".to_string ())) ("agent:s1".to_string ())
+  -- One above the other in drakkar's list: on a tall screen, both are on it.
+  both = two_open_tall ()
   boxes = composer_boxes (&both)
   ids = ((boxes.iter ()).map (\b -> b.0.clone ())).collect () : BTreeSet String
   assert! \-> ids.contains ("agent:s1") && ids.contains ("agent:s2")
@@ -1416,7 +1449,7 @@ test "Esc with two cards open closes the selected one, not the one whose id sort
   assert! \-> (escaped none).opened.is_empty ()
 
 test "a composer's draft belongs to its session; the text box goes to the selected session's composer"
-  both = toggled_open (toggled_open (demo ()) ("agent:s2".to_string ())) ("agent:s1".to_string ())
+  both = two_open_tall ()
   a = with_reply both ("agent:s2".to_string ()) ("draftA".to_string ())
   assert_eq! \-> reply_of (&a) "agent:s2" \-> "draftA"
   assert_eq! \-> reply_of (&a) "agent:s1" \-> ""
