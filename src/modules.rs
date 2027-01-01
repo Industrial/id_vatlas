@@ -77,6 +77,12 @@ voltaic!(egui_canvas);
 #[cfg(feature = "egui")]
 voltaic!(egui_columns);
 #[cfg(feature = "egui")]
+voltaic!(egui_chat);
+#[cfg(feature = "egui")]
+voltaic!(egui_composer);
+#[cfg(feature = "egui")]
+voltaic!(egui_forms);
+#[cfg(feature = "egui")]
 voltaic!(egui_overlays);
 #[cfg(feature = "egui")]
 voltaic!(egui_drawers);

@@ -1,0 +1,225 @@
+-- The egui shell's New session form, in the Columns view's pane: where the
+-- session works, its branch, its first prompt, and Start (in the host's
+-- idle VM slot, or, with none idle, not at all) and Cancel. What the form
+-- holds is the state's (`Atlas.cols.form`, src/columns.vlt), typed through
+-- `columns::typed`; Start is `start` here, the Dioxus shell's
+-- (src/dx_columns.vlt, `start`) as an id_effect effect through the hub.
+--
+-- A field is a text box of src/egui_composer.vlt's in the CSS's box
+-- (`.cols-input`: 34 high, 8 round); its keys are its own.
+
+import id_effect::{Effect, Exit, HNil, Never, succeed}
+
+import crate::columns::{begun, dir_keep_in, dirs_file, expanded, free_slot, from_line, host, label_of, no_slot_line, settled, unstarted}
+import crate::common::CommandError
+import crate::egui_box::{Part, Piece, piece, word}
+import crate::egui_composer::{Look, edited}
+import crate::egui_edge::{Hub, changed, launched, read}
+import crate::egui_ids::el
+import crate::egui_look::colour
+import crate::egui_paint::{area, stroke}
+import crate::state::{Atlas, with_status}
+import crate::theme::{Rgba, amber, amberink, bg, faint, fg, line, line2, mute, panel, raised}
+
+-- A form field: its element id, its label, what it holds, the line under it.
+@derive Debug Clone PartialEq
+pub data Field
+  pub id    String
+  pub label String
+  pub value String
+  pub hint  String
+
+-- The three fields, as the form holds them, for the host named `name`.
+pub fields_of : &Atlas -> &str -> Vec Field
+fields_of a name =
+  f = a.cols.form.clone ()
+  [
+    field "cols-new-dir" "Directory" ((f.dir.clone ()).unwrap_or_default ()) (&"Kept for the next session on {name}."),
+    field "cols-new-branch" "Branch (optional)" (f.branch.clone ()) "Empty: a branch of the session's own.",
+    field "cols-new-prompt" "First prompt" (f.prompt.clone ()) "Put in the new session's composer once it is up: yours to send.",
+  ].to_vec ()
+
+field : &str -> &str -> String -> &str -> Field
+field id label value hint = Field {
+  id = id.to_string (),
+  label = label.to_string (),
+  value,
+  hint = hint.to_string (),
+}
+
+-- A button of the pane (`.btn`): 30 high, 7 round; Start's lit (`.pri`) or off.
+pub button : &str -> &str -> &str -> Rgba -> Rgba -> Rgba -> u16 -> Piece
+button id classes label fill edge ink weight = Piece {
+  high = Some 30.0,
+  pad = (10.0, 0.0, 10.0, 0.0),
+  radius = 7.0,
+  fill,
+  line = edge,
+  clicks = true,
+  ...piece (el id "span" classes) ([word label 12.5 weight ink].to_vec ())
+}
+
+-- A line of text at the start of a row `wide` across, cut there.
+pub line_of : crate::egui_ids::El -> &str -> f64 -> u16 -> Rgba -> f64 -> Piece
+line_of e text size weight c wide = Piece {
+  wide = Some wide,
+  gives = true,
+  ...piece e ([word text size weight c, Part::Grow].to_vec ())
+}
+
+-- The form's head: "New session on HOST", 52 high with a rule under it.
+pub head_piece : &str -> f64 -> Piece
+head_piece name wide = Piece {
+  wide = Some wide,
+  high = Some 52.0,
+  pad = (14.0, 8.0, 14.0, 8.0),
+  ...piece (el "cols-new-head" "div" "pane-head") ([Part::Sub (line_of (el "cols-new-title" "span" "pane-title") (&"New session on {name}") 14.0 600 (fg ()) (wide - 28.0)), Part::Grow].to_vec ())
+}
+
+-- The buttons: Start (lit with an idle slot, off without), Cancel.
+pub buttons_piece : bool -> f64 -> Piece
+buttons_piece can wide =
+  start =
+    | can = button "cols-start" "btn start pri" "Start" (amber ()) (amber ()) (amberink ()) 700
+    | _   = button "cols-start" "btn start off" "Start" (panel ()) (line ()) (faint ()) 400
+  cancel = button "cols-cancel" "btn" "Cancel" (raised ()) (line ()) (fg ()) 400
+  Piece {
+    wide = Some wide,
+    gap = 8.0,
+    ...piece (el "" "div" "btns") ([Part::Sub start, Part::Sub cancel, Part::Grow].to_vec ())
+  }
+
+-- The form in the pane `p`, for the host `h`. The id of what was clicked.
+pub form_pane : &mut egui::Ui -> &Hub -> &Atlas -> &str -> egui::Rect -> Option String
+form_pane ui hub a h p =
+  x = f64::from p.min.x
+  y = f64::from p.min.y
+  w = f64::from (p.width ())
+  name = label_of a h
+  free = free_slot a h
+  crate::egui_ids::named ui p (&el "cols-pane" "div" "cols-pane")
+  _ = ui.painter ().add (egui::Shape::rect_filled p 0.0 (colour (panel ())))
+  head = head_piece (&name) w
+  hit_head = crate::egui_box::shown ui (&head) (area x y w 52.0)
+  _ = ui.painter ().add (egui::Shape::line_segment ([crate::egui_paint::pos x (y + 51.5), crate::egui_paint::pos (x + w) (y + 51.5)]) (stroke 1.0 (line ())))
+  -- The form: 14 in, 12 between its parts.
+  inner = w - 28.0
+  top = y + 52.0
+  crate::egui_ids::named ui (area x top w (f64::from p.max.y - top)) (&el "cols-new-form" "div" "pane-form")
+  from = (from_line (&a.cols.form)).map (\l -> line_of (el "cols-new-from" "span" "row-sub waiting") (&l) 11.5 400 (amber ()) inner)
+  -- Where the Dioxus form puts its first part (measured on its picture).
+  y0 = top + 25.0
+  y1 = at_line ui from (x + 14.0) y0
+  y2 = (fields_of a (&name)).iter ().enumerate ().fold y1 (\at f -> field_shown (&mut *ui) hub f.0 f.1 (x + 14.0) at inner)
+  slot =
+    | (free.as_ref ()) is Some s = line_of (el "cols-new-slot" "span" "row-sub") (&"Starts in {s.label}, a free VM slot.") 11.5 400 (mute ()) inner
+    | _              = line_of (el "cols-new-none" "span" "row-sub waiting") (&no_slot_line (&name)) 11.5 400 (amber ()) inner
+  y3 = at_line ui (Some slot) (x + 14.0) y2
+  hit = crate::egui_box::shown ui (&buttons_piece (free.is_some ()) inner) (area (x + 14.0) (y3 + 6.0) inner 30.0)
+  hit.or hit_head
+
+-- A line of the form shown at `y` if there is one: where the next part goes.
+at_line : &mut egui::Ui -> Option Piece -> f64 -> f64 -> f64
+at_line ui shown_line x y =
+  | shown_line is Some l =
+    s = crate::egui_box::size_of (ui.ctx ()) (&l)
+    _ = crate::egui_box::shown ui (&l) (area x y s.0 s.1)
+    y + s.1 + 12.0
+  | _ = y
+
+-- One field at `y`: its label, its box, the line under it; what is typed
+-- into it is the form's (`columns::typed`). Where the next part goes.
+field_shown : &mut egui::Ui -> &Hub -> usize -> &Field -> f64 -> f64 -> f64 -> f64
+field_shown ui hub i f x y wide =
+  label = line_of (el "" "span" "field-label") (&f.label) 11.5 600 (mute ()) wide
+  lh = (crate::egui_box::size_of (ui.ctx ()) (&label)).1
+  _ = crate::egui_box::shown ui (&label) (area x y wide lh)
+  box_y = y + lh + 4.0
+  rect = area x box_y wide 34.0
+  _ = ui.painter ().add (egui::Shape::Rect (egui::epaint::RectShape::new rect 8.0 (colour (bg ())) (stroke 1.0 (line2 ())) egui::StrokeKind::Inside))
+  look = Look {
+    size = 12.5,
+    weight = 400,
+    left = 10.0,
+    grab = false,
+  }
+  got = edited ui rect (&el (&f.id) "input" "cols-input") (&f.value) look
+  | got.changed = changed hub (\s -> crate::columns::typed s i (got.text.clone ()))
+  hint = line_of (el "" "span" "row-sub") (&f.hint) 11.5 400 (mute ()) wide
+  hh = (crate::egui_box::size_of (ui.ctx ()) (&hint)).1
+  _ = crate::egui_box::shown ui (&hint) (area x (box_y + 38.0) wide hh)
+  box_y + 38.0 + hh + 12.0
+
+-- Start: the directory is kept for the host, the session is started in
+-- the host's idle slot on the form's branch, and the form closes; a
+-- refusal brings it back, with why in the status bar. With no idle slot
+-- it does nothing: a session on the host itself is never started here.
+pub start : &Hub -> ()
+start hub = launched (starting hub)
+
+pub starting : &Hub -> Effect () Never HNil
+starting hub =
+  a0 = settled (read hub)
+  found = (host (&a0)).and_then (\h -> (free_slot (&a0) (&h)).map (\s -> (h, s)))
+  | found is Some (h, slot) =
+    form = a0.cols.form.clone ()
+    dir = ((form.dir.clone ()).unwrap_or_default ()).trim ().to_string ()
+    ((dirs_file (&hub.wiring.shared)).filter (\_f -> !dir.is_empty ())).iter ().for_each (\f -> dir_keep_in f (&h) (&dir))
+    label = "Start session on {slot.label}"
+    changed hub (\s -> begun (settled s) (&slot.id))
+    to = hub.wiring.commands.0.name_for (slot.id.clone ())
+    there = expanded (&dir) (crate::app::home_dir ())
+    eff = hub.wiring.commands.0.launch (slot.id.clone ()) (form.branch.trim ().to_string ()) there
+    into = hub.clone ()
+    (eff.exit ()).map (move \e -> start_answered (&into) (&label) (&to) e)
+  | _ = succeed (())
+
+start_answered : &Hub -> &str -> &str -> Exit () CommandError -> ()
+start_answered hub label to e =
+  result = crate::commands::outcome e
+  failed = result.is_err ()
+  words = crate::commands::said label to result
+  changed hub (\s -> refused_if (with_status s (words.clone ())) failed)
+  ()
+
+refused_if : Atlas -> bool -> Atlas
+refused_if a failed =
+  | failed = unstarted a
+  | _      = a
+
+@cfg test
+on_form : &str -> Hub
+on_form h =
+  hub = crate::egui_edge::quiet_hub "evening"
+  changed (&hub) (\a -> crate::state::with_mode a crate::state::ViewMode::Columns)
+  row = ((crate::columns::rows (&read (&hub)) 0).into_iter ().find (\r -> r.id == h)).expect "the host"
+  changed (&hub) (\a -> crate::columns::picked a 0 (&row))
+  fresh = ((crate::columns::rows (&read (&hub)) 1).into_iter ().find (\r -> r.what == crate::columns::What::Fresh)).expect "New session"
+  changed (&hub) (\a -> crate::columns::prefilled (crate::columns::picked a 1 (&fresh)) None)
+  hub
+
+test "the form: its fields as the form holds them, its head, Start lit with an idle slot and off without"
+  hub = on_form "host:muninn"
+  a = read (&hub)
+  fs = fields_of (&a) "muninn"
+  assert_eq! \-> ((fs.iter ().map (\f -> f.id.clone ())).collect () : Vec String) \-> ["cols-new-dir".to_string (), "cols-new-branch".to_string (), "cols-new-prompt".to_string ()].to_vec ()
+  assert_eq! \-> fs[0].value \-> "~/.dotfiles"
+  assert_eq! \-> crate::egui_box::words_of (&head_piece "muninn" 500.0) \-> "New session on muninn"
+  lit = crate::egui_box::elements (&buttons_piece true 500.0)
+  assert! \-> lit.iter ().any (\e -> e.id == "cols-start" && e.classes == "btn start pri")
+  off = crate::egui_box::elements (&buttons_piece false 500.0)
+  assert! \-> off.iter ().any (\e -> e.id == "cols-start" && e.classes == "btn start off")
+  crate::egui_box::in_frame (\ui -> assert_eq! \-> form_pane ui (&hub) (&a) "host:muninn" (area 0.0 0.0 400.0 200.0) \-> None)
+
+test "Start starts in the idle slot and closes the form; with none idle it starts nothing; a refusal brings the form back"
+  hub = on_form "host:muninn"
+  changed (&hub) (\a -> crate::columns::typed a 2 ("Fix y".to_string ()))
+  _ = (starting (&hub)).block_on ()
+  a = read (&hub)
+  assert_eq! \-> a.cols.pane \-> crate::columns::Pane::Chat
+  assert! \-> a.status.contains "Start session on"
+  none = on_form "host:drakkar"
+  before = read (&none)
+  _ = (starting (&none)).block_on ()
+  assert! \-> read (&none) == before
+  assert_eq! \-> (refused_if (read (&hub)) true).cols.pane \-> crate::columns::Pane::New

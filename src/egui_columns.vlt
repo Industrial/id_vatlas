@@ -1,33 +1,643 @@
--- The egui shell's Columns view (`ViewMode::Columns`): what the canvas's box
--- holds in place of the canvas. Package (a) of docs/decisions/0003-egui.md
--- ports it here (the columns, the chat, the composer, the forms, the
--- permission card, the directory chip: src/dx_columns.vlt is the Dioxus
--- one, src/columns.vlt what both show); until then the box says so.
+-- The egui shell's Columns view (`ViewMode::Columns`): what the canvas's
+-- box holds in place of the canvas. Its heading; the five lists (Hosts ›
+-- Sessions › Repositories › Branches › Files changed), each a column with
+-- its count, the picked host's figures as a card over its sessions; and the
+-- pane at the right: the picked session's chat (src/egui_chat.vlt), a
+-- picked file's changes, the New session form (src/egui_forms.vlt).
+--
+-- What it shows and what a pick or a key does is src/columns.vlt's, the
+-- same functions the Dioxus shell's markup calls (src/dx_columns.vlt);
+-- here are the pieces (src/egui_box.vlt) with the CSS's numbers
+-- (assets/atlas.css, `.columns` …) and the ids and classes of the Dioxus
+-- elements. The arrow keys and Enter go through the columns while no text
+-- box has the keys.
 
-import crate::egui_edge::Hub
-import crate::egui_ids::{el, named}
-import crate::egui_paint::{area, text_on}
-import crate::scene::Align
-import crate::state::Atlas
+import std::sync::{Arc, Mutex}
 
--- What the box says until the columns are ported.
-pub note : &'static str
-note = "The Columns view is not in the egui shell yet · V goes back to the graph · --shell dioxus has it"
+import crate::columns::{Chain, HostCard, Pane, Row, What, bar_class, card_trail, chain, chat_shown, chip_note, chosen, counted, diff_class, file_text, host, host_card, no_hosts_line, pane_rect, row_class, row_id, rows_in, spark_px, sys_class, titles, to_chat}
+import crate::egui_box::{Part, Piece, piece, size_of, word}
+import crate::egui_edge::{Hub, changed, read}
+import crate::egui_forms::line_of
+import crate::egui_ids::{el, named, saying}
+import crate::egui_look::colour
+import crate::egui_paint::{area, measured, pos, stroke}
+import crate::model::Node
+import crate::scene::mono
+import crate::state::{Atlas, ViewMode}
+import crate::theme::{Rgba, accent, accentbg, accentline, amber, bg, faint, fg, green, line, line2, mute, panel, raised, red}
+import crate::wiring::Shared
+
+-- The heading's keys line.
+pub keys_line : &'static str
+keys_line = "← → between columns · ↑ ↓ within · Enter picks"
 
 -- The Columns view in `rect`, from the state; what it does goes through the hub.
 pub shown : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
-shown ui _hub _a rect =
+shown ui hub a rect =
+  shared = hub.wiring.shared.clone ()
+  (column_keys ui a).iter ().for_each (\k -> changed hub (\s -> crate::columns::keyed (&shared) s k))
+  now = read hub
   x = f64::from rect.min.x
   y = f64::from rect.min.y
   w = f64::from (rect.width ())
   h = f64::from (rect.height ())
   named ui rect (&el "columns" "div" "columns")
-  _ = ui.painter ().add (egui::Shape::rect_filled (area x y w h) 0.0 (crate::egui_look::colour (crate::theme::bg ())))
-  _ = ui.painter ().add (text_on (ui.ctx ()) (note ()) (x + w / 2.0) (y + h / 2.0) 13.0 (crate::theme::faint ()) 400 Align::Centre false)
+  _ = ui.painter ().add (egui::Shape::rect_filled rect 0.0 (colour (bg ())))
+  head = crate::egui_box::shown ui (&head_piece w) (area x y w 46.0)
+  rule ui (x, y + 45.5) (x + w, y + 45.5)
+  p = pane_rect w h
+  named ui (area x (y + 46.0) p.0 (h - 46.0)) (&el "cols-list" "div" "cols-list")
+  picks = chain (&now)
+  cw = p.0 / 5.0
+  hits = (0..5).fold None (\got col -> got.or (column_shown (&mut *ui) (&now) (&picks) col (area (x + (col as f64) * cw) (y + 46.0) cw (h - 46.0))))
+  did = pane_shown ui hub (&now) rect (area (x + p.0) (y + p.1) p.2 p.3)
+  rows_clicked hub (&shared) hits
+  pane_clicked hub (head.or did)
   ()
 
-test "until the columns are ported their box says where they are"
-  hub = crate::egui_edge::quiet_hub "evening"
-  a = crate::egui_edge::read (&hub)
-  crate::egui_box::in_frame (\ui -> shown ui (&hub) (&a) (area 56.0 52.0 300.0 100.0))
-  assert! \-> (note ()).contains "--shell dioxus"
+-- A rule one pixel wide between two points.
+rule : &egui::Ui -> (f64, f64) -> (f64, f64) -> ()
+rule ui from to =
+  _ = ui.painter ().add (egui::Shape::line_segment ([pos from.0 from.1, pos to.0 to.1]) (stroke 1.0 (line ())))
+  ()
+
+-- The heading: "Columns", and at its right the keys.
+pub head_piece : f64 -> Piece
+head_piece wide = Piece {
+  wide = Some wide,
+  high = Some 46.0,
+  pad = (16.0, 0.0, 16.0, 0.0),
+  gap = 14.0,
+  fill = panel (),
+  ...piece (el "cols-head" "div" "cols-head") ([
+    Part::Sub (piece (el "columns-title" "h2" "columns-title") ([word "Columns" 15.0 700 (fg ())].to_vec ())),
+    Part::Grow,
+    Part::Sub (piece (el "cols-hint" "span" "hint") ([word (keys_line ()) 11.5 400 (faint ())].to_vec ())),
+  ].to_vec ())
+}
+
+-- The keys of the Columns view this frame, as `columns::keyed` takes them
+-- ("left" … "enter"): none while a text box has the keys, the palette is
+-- open, or Ctrl, Alt or ⌘ is held.
+pub column_keys : &egui::Ui -> &Atlas -> Vec (&'static str)
+column_keys ui a =
+  | a.mode != ViewMode::Columns || a.palette.is_some () || ui.ctx ().text_edit_focused () = Vec::new ()
+  | _ = ui.input (\i -> (i.events.iter ().filter_map (\e -> column_key e)).collect ())
+
+pub column_key : &egui::Event -> Option (&'static str)
+column_key e =
+  | e is egui::Event::Key { key, pressed, modifiers, .. } && *pressed && !modifiers.ctrl && !modifiers.alt && !modifiers.command = way_of (*key)
+  | _ = None
+
+way_of : egui::Key -> Option (&'static str)
+way_of k =
+  | k == egui::Key::ArrowLeft  = Some "left"
+  | k == egui::Key::ArrowRight = Some "right"
+  | k == egui::Key::ArrowUp    = Some "up"
+  | k == egui::Key::ArrowDown  = Some "down"
+  | k == egui::Key::Enter      = Some "enter"
+  | _                          = None
+
+-- A colour by whether it holds.
+pick : bool -> Rgba -> Rgba -> Rgba
+pick yes a b =
+  | yes = a
+  | _   = b
+
+-- A state's dot colour (`.columns .dot.waiting` …).
+pub tone_colour : &str -> Rgba
+tone_colour tone =
+  | tone == "waiting"                     = amber ()
+  | tone == "running" || tone == "online" = green ()
+  | tone == "idle"                        = mute ()
+  | tone == "offline"                     = red ()
+  | _                                     = line2 ()
+
+-- A bar's fill by how full it is (`.sys-bar.high`, `.full`), faint when stale.
+bar_colour : f64 -> bool -> Rgba
+bar_colour p stale =
+  kind = bar_class p
+  | stale                  = faint ()
+  | kind.ends_with "full"  = red ()
+  | kind.ends_with "high"  = amber ()
+  | _                      = accent ()
+
+-- A tiny bar (`.sys-bar`): `wide` across, 4 high, filled `p` per cent.
+pub bar_piece : f64 -> f64 -> bool -> Piece
+bar_piece p wide stale = Piece {
+  wide = Some wide,
+  high = Some 4.0,
+  radius = 2.0,
+  fill = line2 (),
+  ...piece (el "" "span" (&bar_class p)) ([Part::Rule ((wide * p.clamp 0.0 100.0 / 100.0).round ()) 4.0 (bar_colour p stale), Part::Grow].to_vec ())
+}
+
+-- A host's figures under its row's words (`host-sys-{id}`): what they say
+-- and the two bars; nothing (it takes no room) without any.
+pub sys_piece : &Row -> f64 -> Piece
+sys_piece r wide =
+  g = r.gauge.clone ()
+  stale = (g.as_ref ()).is_some_and (\x -> x.stale)
+  text = ((g.as_ref ()).map (\x -> x.text.clone ())).unwrap_or_default ()
+  bars = (((g.iter ()).flat_map (\x -> [x.cpu, x.mem])).flatten ()).collect () : Vec f64
+  words = ((!text.is_empty ()).then_some (Part::Sub (line_of (el "" "span" "sys-text") (&text) 10.5 (mono ()) (pick stale (faint ()) (mute ())) wide))).into_iter ()
+  mut row_bars = ((bars.iter ()).map (\p -> Part::Sub (bar_piece (*p) 44.0 stale))).collect () : Vec Part
+  row_bars.push Part::Grow
+  drawn = ((!bars.is_empty ()).then_some (Part::Sub Piece {
+    wide = Some wide,
+    gap = 4.0,
+    ...piece (el "" "span" "sys-bars") row_bars
+  })).into_iter ()
+  Piece {
+    down = true,
+    gap = 3.0,
+    ...piece (el (&"host-sys-{r.id}") "span" (sys_class (&r.gauge))) ((words.chain drawn).collect ())
+  }
+
+-- Text in lines of at most `wide` px, broken as the browser breaks a
+-- row's title: between words, and after a hyphen (a piece longer than the
+-- line keeps a line of its own, cut).
+pub wrapped : &egui::Context -> &str -> f64 -> u16 -> f64 -> Vec String
+wrapped ctx text size weight wide = ((text.split_whitespace ()).flat_map (\w -> pieces_of w)).fold (Vec::new ()) (\acc t -> fitted_word ctx acc t size weight wide)
+
+-- A word's pieces, each ending at a hyphen: the first after a space.
+pieces_of : &str -> Vec (String, bool)
+pieces_of w = ((w.split_inclusive '-').enumerate ().map (\p -> (p.1.to_string (), p.0 == 0))).collect ()
+
+fitted_word : &egui::Context -> Vec String -> (String, bool) -> f64 -> u16 -> f64 -> Vec String
+fitted_word ctx lines t size weight wide =
+  mut out = lines
+  gap =
+    | t.1 = " "
+    | _   = ""
+  longer = ((out.last ()).map (\l -> [l.as_str (), gap, t.0.as_str ()].concat ())).filter (\l -> measured ctx l size weight <= wide)
+  | longer is Some l =
+    n = out.len ()
+    out[n - 1] := l
+  | _ =
+    out.push (t.0.clone ())
+  out
+
+-- A wrapped text as a column of lines, `e` on the whole.
+pub wrapped_piece : &egui::Context -> crate::egui_ids::El -> &str -> f64 -> u16 -> Rgba -> f64 -> Piece
+wrapped_piece ctx e text size weight c wide = Piece {
+  down = true,
+  wide = Some wide,
+  ...piece e (((wrapped ctx text size weight wide).iter ().map (\l -> Part::Sub (line_of (el "" "span" "") l size weight c wide))).collect ())
+}
+
+-- A row of a column (`.crow`): its dot (hosts, sessions), its title and
+-- what it says under it (a host's figures too), its note at the right.
+-- `at`: the arrow keys are on it, in the column they are in.
+pub row_piece : &egui::Context -> &Row -> usize -> bool -> f64 -> Piece
+row_piece ctx r col at wide =
+  dotted = r.what == What::Item && col < 2
+  fresh = r.what == What::Fresh
+  note_w =
+    | r.note.is_empty () = 0.0
+    | _                  = measured ctx (&r.note) 11.0 (mono ()) + 8.0
+  dot_w =
+    | dotted = 16.0
+    | _      = 0.0
+  -- Its padding (16), the gap before the Grow (8), the dot's and the note's.
+  text_w = (wide - 24.0 - dot_w - note_w).max 0.0
+  title = wrapped_piece ctx (el "" "span" "row-title") (&r.title) 12.5 (either_weight fresh) (pick fresh (accent ()) (fg ())) text_w
+  sub = (!r.sub.is_empty ()).then_some (wrapped_piece ctx (el "" "span" (&"row-sub {r.tone}")) (&r.sub) 11.5 400 (pick (r.tone == "waiting") (amber ()) (mute ())) text_w)
+  sys = (r.what == What::Item && col == 0).then_some (sys_piece r text_w)
+  lines = ((([Some title, sub, sys].to_vec ()).into_iter ().flatten ()).map Part::Sub).collect () : Vec Part
+  text = Piece {
+    down = true,
+    gap = 1.0,
+    wide = Some text_w,
+    ...piece (el "" "div" "row-text") lines
+  }
+  dot = dotted.then_some (Part::Sub Piece {
+    wide = Some 8.0,
+    high = Some 8.0,
+    ...piece (el "" "span" (&"dot {r.tone}")) ([Part::Dot 8.0 (tone_colour (&r.tone))].to_vec ())
+  })
+  note = (!r.note.is_empty ()).then_some (Part::Sub (piece (el "" "span" "row-note") ([word (&r.note) 11.0 (mono ()) (faint ())].to_vec ())))
+  parts = ((([dot, Some (Part::Sub text), Some Part::Grow, note].to_vec ()).into_iter ()).flatten ()).collect () : Vec Part
+  edge =
+    | r.on && at = accent ()
+    | at         = line2 ()
+    | r.on       = accentline ()
+    | _          = 0
+  loose = Piece {
+    wide = Some wide,
+    pad = (8.0, 5.0, 8.0, 5.0),
+    gap = 8.0,
+    radius = 7.0,
+    fill = pick r.on (accentbg ()) 0,
+    line = edge,
+    clicks = true,
+    ...piece (el (&row_id r) "div" (&row_class r at)) parts
+  }
+  Piece {
+    high = Some ((size_of ctx (&loose)).1.max 40.0),
+    ...loose
+  }
+
+either_weight : bool -> u16
+either_weight strong =
+  | strong = 600
+  | _      = 400
+
+-- A column's heading: its title (bright in the column the keys are in),
+-- its count.
+pub col_head : usize -> &str -> bool -> f64 -> Piece
+col_head col count focus wide = Piece {
+  wide = Some wide,
+  high = Some 34.0,
+  pad = (12.0, 0.0, 12.0, 0.0),
+  gap = 8.0,
+  ...piece (el "" "div" "col-head") ([
+    Part::Sub (piece (el "" "span" "col-title") ([word ((titles ())[col.min 4]) 11.5 600 (pick focus (fg ()) (mute ()))].to_vec ())),
+    Part::Sub (piece (el (&"col-count-{col}") "span" "col-count") ([word count 11.5 400 (faint ())].to_vec ())),
+    Part::Grow,
+  ].to_vec ())
+}
+
+-- The picked host's figures, whole (`#host-card`): a line a figure (its
+-- label, what it says), under it its bar and, for CPU and memory, their
+-- last readings as a sparkline; stale ones dimmed, saying how old.
+pub card_piece : &egui::Context -> &HostCard -> f64 -> Piece
+card_piece ctx c wide =
+  stale = !c.note.is_empty ()
+  inner = wide - 20.0
+  note_w =
+    | stale = measured ctx (&c.note) 10.5 400 + 8.0
+    | _     = 0.0
+  note = stale.then_some (Part::Sub (piece (el "host-card-note" "span" "card-note") ([word (&c.note) 10.5 400 (mute ())].to_vec ())))
+  head_parts = ((([Some (Part::Sub (line_of (el "host-card-title" "span" "card-title") (&c.name) 12.0 600 (fg ()) (inner - note_w))), note].to_vec ()).into_iter ()).flatten ()).collect () : Vec Part
+  head = Piece {
+    wide = Some inner,
+    gap = 8.0,
+    ...piece (el "" "div" "card-head") head_parts
+  }
+  cells = (c.cells.iter ().map (\cl -> Part::Sub (cell_piece ctx c cl inner stale))).collect () : Vec Part
+  mut parts = [Part::Sub head].to_vec ()
+  parts.extend cells
+  Piece {
+    down = true,
+    wide = Some wide,
+    pad = (10.0, 8.0, 10.0, 8.0),
+    gap = 6.0,
+    radius = 8.0,
+    fill = panel (),
+    line = line (),
+    ...piece (el "host-card" "div" (pick_class stale "host-card stale" "host-card")) parts
+  }
+
+pick_class : bool -> &'static str -> &'static str -> &'static str
+pick_class yes a b =
+  | yes = a
+  | _   = b
+
+cell_piece : &egui::Context -> &HostCard -> &crate::sys::Cell -> f64 -> bool -> Piece
+cell_piece ctx c cl inner stale =
+  label = Piece {
+    wide = Some 32.0,
+    ...piece (el "" "span" "sys-label") ([word cl.label 10.0 600 (faint ()), Part::Grow].to_vec ())
+  }
+  top = Piece {
+    wide = Some inner,
+    gap = 6.0,
+    ...piece (el "" "div" "sys-line") ([Part::Sub label, Part::Sub (wrapped_piece ctx (el "" "span" "sys-value") (&cl.text) 11.0 400 (pick stale (faint ()) (mute ())) (inner - 38.0))].to_vec ())
+  }
+  below = (cl.bar.map (\p -> bar_line p (&card_trail c cl.key) inner stale)).map Part::Sub
+  parts = ((([Some (Part::Sub top), below].to_vec ()).into_iter ()).flatten ()).collect () : Vec Part
+  Piece {
+    down = true,
+    wide = Some inner,
+    gap = 3.0,
+    ...piece (el (&"host-card-{cl.key}") "div" "sys-cell") parts
+  }
+
+-- A figure's bar, as wide as the card lets it, and its sparkline (two
+-- readings or more).
+bar_line : f64 -> &[f64] -> f64 -> bool -> Piece
+bar_line p trail inner stale =
+  sparked = trail.len () >= 2
+  spark_w =
+    | sparked = (trail.len () as f64) + 6.0
+    | _       = 0.0
+  ticks = (trail.iter ().map (\v -> Part::Sub (tick (*v) stale))).collect () : Vec Part
+  spark = sparked.then_some (Part::Sub Piece {
+    high = Some 14.0,
+    ...piece (el "" "span" "sys-spark") ticks
+  })
+  parts = ((([Some (Part::Sub (bar_piece p (inner - spark_w) stale)), spark].to_vec ()).into_iter ()).flatten ()).collect () : Vec Part
+  Piece {
+    wide = Some inner,
+    gap = 6.0,
+    ...piece (el "" "div" "sys-line") parts
+  }
+
+-- A reading of a sparkline: 1 wide, at the bottom of its 14.
+tick : f64 -> bool -> Piece
+tick v stale = Piece {
+  down = true,
+  wide = Some 1.0,
+  high = Some 14.0,
+  ...piece (el "" "span" "sys-tick") ([Part::Grow, Part::Rule 1.0 (spark_px v) (pick stale (faint ()) (accent ()))].to_vec ())
+}
+
+-- One column in `r`: its heading, the host's card over the sessions, its
+-- rows from the top (what does not fit is cut). The row clicked, if any.
+column_shown : &mut egui::Ui -> &Atlas -> &Chain -> usize -> egui::Rect -> Option (usize, Row)
+column_shown ui a picks col r =
+  list = rows_in a picks col
+  focus = a.cols.focus == col
+  at = a.cols.row.min (list.len ().saturating_sub 1)
+  x = f64::from r.min.x
+  y = f64::from r.min.y
+  cw = f64::from (r.width ())
+  named ui r (&el (&"col-{col}") "div" (&col_class col focus))
+  all = ui.clip_rect ()
+  ui.set_clip_rect (all.intersect r)
+  rule ui (x + cw - 0.5, y) (x + cw - 0.5, f64::from r.max.y)
+  _ = crate::egui_box::shown ui (&col_head col (&counted (&list)) focus (cw - 1.0)) (area x y (cw - 1.0) 34.0)
+  rule ui (x, y + 33.5) (x + cw - 1.0, y + 33.5)
+  card = ((col == 1).then (\-> host_card a)).flatten ()
+  top = card_shown ui card x (y + 34.0) cw
+  _ = none_shown ui (col == 0 && list.is_empty ()) x (top + 6.0) (cw - 9.0)
+  ctx = ui.ctx ().clone ()
+  laid = ((list.iter ()).enumerate ()).fold ((top + 6.0, None)) (\acc p -> row_laid (&mut *ui) (&ctx) col (focus && p.0 == at) x (cw - 9.0) acc p.1)
+  ui.set_clip_rect all
+  laid.1.map (\row -> (col, row))
+
+col_class : usize -> bool -> String
+col_class col focus =
+  | focus = "col c{col} focus"
+  | _     = "col c{col}"
+
+-- The host's card at `y` (6 in, 2 under): where the rows start.
+card_shown : &mut egui::Ui -> Option HostCard -> f64 -> f64 -> f64 -> f64
+card_shown ui card x y cw =
+  | card is Some c =
+    p = card_piece (ui.ctx ()) (&c) (cw - 13.0)
+    s = size_of (ui.ctx ()) (&p)
+    _ = crate::egui_box::shown ui (&p) (area (x + 6.0) (y + 6.0) s.0 s.1)
+    y + 6.0 + s.1 + 2.0
+  | _ = y
+
+-- Hosts with none says so.
+none_shown : &mut egui::Ui -> bool -> f64 -> f64 -> f64 -> Option String
+none_shown ui none x y wide =
+  | none =
+    p = Piece {
+      pad = (8.0, 8.0, 8.0, 8.0),
+      ...line_of (el "cols-none" "span" "col-none") (no_hosts_line ()) 12.0 400 (faint ()) wide
+    }
+    crate::egui_box::shown ui (&p) (area (x + 4.0) y wide 32.0)
+  | _ = None
+
+-- One row at the cursor: where the next goes (2 under it), and the row
+-- clicked so far.
+row_laid : &mut egui::Ui -> &egui::Context -> usize -> bool -> f64 -> f64 -> (f64, Option Row) -> &Row -> (f64, Option Row)
+row_laid ui ctx col at x wide acc r =
+  p = row_piece ctx r col at wide
+  s = size_of ctx (&p)
+  hit = crate::egui_box::shown ui (&p) (area (x + 4.0) acc.0 wide s.1)
+  (acc.0 + s.1 + 2.0, acc.1.or ((hit.is_some ()).then_some (r.clone ())))
+
+-- The pane: the New session form, a picked file, the picked session's
+-- chat, else a line that says none is picked. The id clicked in it.
+pane_shown : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> egui::Rect -> Option String
+pane_shown ui hub a canvas p =
+  h = (host a).unwrap_or_default ()
+  file = ((a.cols.file.clone ()).filter (\_f -> a.cols.pane == Pane::File)).and_then (\f -> ((crate::state::shown a).nodes.get (f.as_str ())).cloned ())
+  | a.cols.pane == Pane::New && a.as_of.is_none () && !h.is_empty () = crate::egui_forms::form_pane ui hub a (&h) p
+  | file is Some f = file_pane ui a (&f) p
+  | (chat_shown a).is_some () =
+    crate::egui_chat::pane ui hub a canvas p
+    None
+  | _ = empty_pane ui p
+
+-- No session picked.
+empty_pane : &mut egui::Ui -> egui::Rect -> Option String
+empty_pane ui p =
+  named ui p (&el "cols-pane" "div" "cols-pane")
+  _ = ui.painter ().add (egui::Shape::rect_filled p 0.0 (colour (panel ())))
+  w = f64::from (p.width ())
+  none_line = Piece {
+    pad = (14.0, 14.0, 14.0, 14.0),
+    ...line_of (el "cols-empty" "p" "pane-empty") "No session picked. Pick one, or start a new one." 12.5 400 (mute ()) w
+  }
+  s = size_of (ui.ctx ()) (&none_line)
+  crate::egui_box::shown ui (&none_line) (area (f64::from p.min.x) (f64::from p.min.y) w s.1)
+
+-- A picked file: its path, what the calls that touched it kept (a diff's
+-- lines in their colours), and the way back to the chat.
+file_pane : &mut egui::Ui -> &Atlas -> &Node -> egui::Rect -> Option String
+file_pane ui a f p =
+  x = f64::from p.min.x
+  y = f64::from p.min.y
+  w = f64::from (p.width ())
+  named ui p (&el "cols-pane" "div" "cols-pane")
+  _ = ui.painter ().add (egui::Shape::rect_filled p 0.0 (colour (panel ())))
+  all = ui.clip_rect ()
+  ui.set_clip_rect (all.intersect p)
+  hit = crate::egui_box::shown ui (&file_head (ui.ctx ()) f w) (area x y w 52.0)
+  rule ui (x, y + 51.5) (x + w, y + 51.5)
+  parts = file_text a (&f.id)
+  said = ((parts.iter ().map (\l -> l.text.clone ())).collect () : Vec String).join "\n"
+  named ui (area x (y + 52.0) w (f64::from p.max.y - y - 52.0)) (&saying (el "cols-file" "div" "pane-thread") (&said))
+  inner = w - 28.0
+  _ = none_said ui (parts.is_empty ()) (x + 14.0) (y + 72.0) inner
+  _ = (parts.iter ()).fold (y + 72.0) (\top l -> turn_laid (&mut *ui) l (x + 14.0) top inner)
+  ui.set_clip_rect all
+  hit
+
+-- A file no call changed says so.
+none_said : &mut egui::Ui -> bool -> f64 -> f64 -> f64 -> Option String
+none_said ui none x y wide =
+  | none = crate::egui_box::shown ui (&line_of (el "cols-file-none" "p" "pane-empty") "The graph keeps no change of this file." 12.5 400 (mute ()) wide) (area x y wide 20.0)
+  | _ = None
+
+-- The file's head: Back to the chat, its path, its note.
+file_head : &egui::Context -> &Node -> f64 -> Piece
+file_head ctx f w =
+  back = crate::egui_forms::button "cols-back" "btn" "Back to the chat" (raised ()) (line ()) (fg ()) 400
+  note = chip_note f
+  room = w - 28.0 - (size_of ctx (&back)).0 - 20.0 - measured ctx (&note) 11.0 (mono ())
+  Piece {
+    wide = Some w,
+    high = Some 52.0,
+    pad = (14.0, 8.0, 14.0, 8.0),
+    gap = 10.0,
+    ...piece (el "cols-file-head" "div" "pane-head") ([
+      Part::Sub back,
+      Part::Sub (line_of (el "cols-file-path" "span" "pane-title mono") (&f.label) 14.0 (mono ()) (fg ()) ((measured ctx (&f.label) 14.0 (mono ())).min (room.max 0.0))),
+      Part::Sub (piece (el "" "span" "row-note") ([word (&note) 11.0 (mono ()) (faint ())].to_vec ())),
+      Part::Grow,
+    ].to_vec ())
+  }
+
+-- One call's changes at `top`: where the next goes (8 under it).
+turn_laid : &mut egui::Ui -> &crate::columns::Line -> f64 -> f64 -> f64 -> f64
+turn_laid ui l x top wide =
+  p = turn_piece l wide
+  s = size_of (ui.ctx ()) (&p)
+  _ = crate::egui_box::shown ui (&p) (area x top wide s.1)
+  top + s.1 + 8.0
+
+-- A call's box (`.turn.tool`): its note, then its lines, a diff's in
+-- green and red.
+pub turn_piece : &crate::columns::Line -> f64 -> Piece
+turn_piece l wide =
+  inner = wide - 20.0
+  mut parts = [Part::Sub (line_of (el "" "span" "turn-note") (&l.note) 11.0 (mono ()) (faint ()) inner), Part::Space 3.0].to_vec ()
+  parts.extend ((l.text.lines ()).map (\t -> Part::Sub (line_of (el "" "div" (diff_class t)) t 11.5 (mono ()) (diff_colour t) inner)))
+  Piece {
+    down = true,
+    wide = Some wide,
+    pad = (10.0, 7.0, 10.0, 7.0),
+    gap = 1.5,
+    radius = 8.0,
+    fill = bg (),
+    line = line (),
+    ...piece (el "" "div" "turn tool") parts
+  }
+
+diff_colour : &str -> Rgba
+diff_colour t =
+  | t.starts_with "+" = green ()
+  | t.starts_with "-" = red ()
+  | _                 = mute ()
+
+-- A row clicked: the pick (`columns::chosen`, the form prefilled when it opens).
+rows_clicked : &Hub -> &Arc (Mutex Shared) -> Option (usize, Row) -> ()
+rows_clicked hub shared hit =
+  | hit is Some (col, row) = changed hub (\s -> chosen shared s col (&row))
+  ()
+
+-- A button of the pane clicked: Back to the chat and Cancel close what the
+-- pane shows, Start starts.
+pane_clicked : &Hub -> Option String -> ()
+pane_clicked hub hit =
+  id = hit.unwrap_or_default ()
+  | id == "cols-back" || id == "cols-cancel" = changed hub (\s -> to_chat s)
+  | id == "cols-start"                       = crate::egui_forms::start hub
+  ()
+
+@cfg test
+on_columns : &str -> Hub
+on_columns scene =
+  hub = crate::egui_edge::quiet_hub scene
+  changed (&hub) (\a -> crate::state::with_mode a ViewMode::Columns)
+  hub
+
+@cfg test
+row_of : &Atlas -> usize -> &str -> Row
+row_of a col id = ((crate::columns::rows a col).into_iter ().find (\r -> r.id == id)).expect "the row"
+
+@cfg test
+ids_of : &Piece -> Vec String
+ids_of p = (((crate::egui_box::elements p).into_iter ().map (\e -> e.id)).filter (\i -> !i.is_empty ())).collect ()
+
+@cfg test
+framed : &Hub -> ()
+framed hub = crate::egui_box::in_frame (\ui -> shown ui hub (&read hub) (area 0.0 0.0 1344.0 818.0))
+
+test "the heading says the view and its keys; a column's heading its title and count"
+  assert_eq! \-> ids_of (&head_piece 800.0) \-> ["cols-head".to_string (), "columns-title".to_string (), "cols-hint".to_string ()].to_vec ()
+  keys = keys_line ()
+  assert_eq! \-> crate::egui_box::words_of (&head_piece 800.0) \-> ["Columns ", keys].concat ()
+  assert_eq! \-> crate::egui_box::words_of (&col_head 1 "5" true 200.0) \-> "Sessions 5"
+
+test "a host's row: its dot, its title, what it says, its figures' place; picked, it is lit"
+  hub = on_columns "evening"
+  a = read (&hub)
+  ctx = crate::egui_paint::fonts_ready ()
+  r = row_of (&a) 0 "host:drakkar"
+  p = row_piece (&ctx) (&r) 0 true 200.0
+  assert_eq! \-> p.el.id \-> "cols-host:drakkar"
+  assert! \-> p.el.classes.starts_with "crow" && p.high.is_some_and (\h -> h >= 40.0)
+  els = crate::egui_box::elements (&p)
+  assert! \-> els.iter ().any (\e -> e.id == "host-sys-host:drakkar" && e.text.is_empty ())
+  assert! \-> (crate::egui_box::words_of (&p)).contains "waiting on you"
+  assert_eq! \-> (p.fill, p.line) \-> (pick r.on (accentbg ()) 0, pick r.on (accent ()) (line2 ()))
+  fresh = ((crate::columns::rows (&a) 1).into_iter ().find (\r -> r.what == What::Fresh)).expect "New session"
+  assert_eq! \-> (row_piece (&ctx) (&fresh) 1 false 200.0).el.id \-> "cols-new"
+
+test "tones and bars: a state's dot, a bar's fill by how full it is, faint when stale"
+  assert_eq! \-> [tone_colour "waiting", tone_colour "running", tone_colour "online", tone_colour "idle", tone_colour "offline", tone_colour "other"].to_vec () \-> [amber (), green (), green (), mute (), red (), line2 ()].to_vec ()
+  assert_eq! \-> [bar_colour 10.0 false, bar_colour 10.0 true].to_vec () \-> [accent (), faint ()].to_vec ()
+  assert! \-> bar_colour 99.0 false != accent ()
+  assert_eq! \-> (bar_piece 50.0 44.0 false).parts[0] \-> Part::Rule 22.0 4.0 (accent ())
+
+test "the keys of the Columns view: the arrows and Enter, none with Ctrl held or for another key"
+  key = \k ctrl -> egui::Event::Key {
+    key = k,
+    physical_key = None,
+    pressed = true,
+    repeat = false,
+    modifiers = egui::Modifiers {
+      ctrl,
+      ...egui::Modifiers::NONE
+    },
+  }
+  assert_eq! \-> [column_key (&key egui::Key::ArrowLeft false), column_key (&key egui::Key::ArrowRight false), column_key (&key egui::Key::ArrowUp false), column_key (&key egui::Key::ArrowDown false), column_key (&key egui::Key::Enter false)].to_vec () \-> [Some "left", Some "right", Some "up", Some "down", Some "enter"].to_vec ()
+  assert_eq! \-> (column_key (&key egui::Key::ArrowLeft true), column_key (&key egui::Key::A false), column_key (&egui::Event::Text ("a".to_string ()))) \-> (None, None, None)
+
+test "a file's changes: its note, its lines in a diff's colours"
+  l = crate::columns::Line {
+    who = "tool".to_string (),
+    id = "tool:1".to_string (),
+    text = "+ added\n- gone\n kept".to_string (),
+    note = "Edit".to_string (),
+  }
+  p = turn_piece (&l) 400.0
+  assert_eq! \-> p.parts.len () \-> 5
+  assert_eq! \-> [diff_colour "+a", diff_colour "-a", diff_colour " a"].to_vec () \-> [green (), red (), mute ()].to_vec ()
+
+test "the view in a frame: the columns, then the pane as the state says: none picked, a session's chat, a file, the form"
+  hub = on_columns "evening"
+  framed (&hub)
+  s2 = row_of (&read (&hub)) 1 "agent:s2"
+  rows_clicked (&hub) (&hub.wiring.shared) (Some ((1, s2)))
+  assert_eq! \-> (read (&hub)).selected \-> Some "agent:s2".to_string ()
+  framed (&hub)
+  f = row_of (&read (&hub)) 4 "file:src/proxy.vlt"
+  rows_clicked (&hub) (&hub.wiring.shared) (Some ((4, f)))
+  assert_eq! \-> (read (&hub)).cols.pane \-> Pane::File
+  framed (&hub)
+  pane_clicked (&hub) (Some "cols-back".to_string ())
+  assert_eq! \-> (read (&hub)).cols.pane \-> Pane::Chat
+  m = row_of (&read (&hub)) 0 "host:mimir"
+  rows_clicked (&hub) (&hub.wiring.shared) None
+  rows_clicked (&hub) (&hub.wiring.shared) (Some ((0, m)))
+  framed (&hub)
+  fresh = ((crate::columns::rows (&read (&hub)) 1).into_iter ().find (\r -> r.what == What::Fresh)).expect "New session"
+  rows_clicked (&hub) (&hub.wiring.shared) (Some ((1, fresh)))
+  framed (&hub)
+  pane_clicked (&hub) (Some "cols-start".to_string ())
+  pane_clicked (&hub) (Some "cols-cancel".to_string ())
+  pane_clicked (&hub) None
+  assert_eq! \-> (read (&hub)).cols.pane \-> Pane::Chat
+
+test "the figures demo: a host's figures in its row, and the picked host's card over its sessions"
+  hub = on_columns "figures"
+  a = read (&hub)
+  ctx = crate::egui_paint::fonts_ready ()
+  framed (&hub)
+  cards = (((crate::columns::rows (&a) 0).iter ()).map (\r -> row_piece (&ctx) r 0 false 240.0)).collect () : Vec Piece
+  assert! \-> cards.iter ().any (\p -> (crate::egui_box::elements p).iter ().any (\e -> e.id.starts_with "host-sys-" && !e.text.is_empty ()))
+  card = (host_card (&a)).expect "drakkar's figures"
+  p = card_piece (&ctx) (&card) 230.0
+  assert_eq! \-> p.el.id \-> "host-card"
+  assert! \-> (crate::egui_box::elements (&p)).iter ().any (\e -> e.id == "host-card-title")
+  assert_eq! \-> (tick 50.0 true).parts[1] \-> Part::Rule 1.0 (spark_px 50.0) (faint ())
+  assert_eq! \-> (bar_line 30.0 (&[10.0, 20.0, 30.0]) 200.0 false).parts.len () \-> 2
+  assert_eq! \-> (pick_class true "a" "b", pick_class false "a" "b") \-> ("a", "b")
+
+test "a long title breaks between words, into lines no wider than the row"
+  ctx = crate::egui_paint::fonts_ready ()
+  lines = wrapped (&ctx) "vgateway: refuse expired logins" 12.5 400 90.0
+  assert! \-> lines.len () > 1
+  assert_eq! \-> lines.join " " \-> "vgateway: refuse expired logins"
+  assert! \-> lines.iter ().all (\l -> measured (&ctx) l 12.5 400 <= 90.0 || !l.contains ' ')
+  assert_eq! \-> wrapped (&ctx) "short" 12.5 400 90.0 \-> ["short".to_string ()].to_vec ()
+  assert_eq! \-> (wrapped_piece (&ctx) (el "" "span" "row-title") "a b" 12.5 400 (fg ()) 90.0).parts.len () \-> 1
