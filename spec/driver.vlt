@@ -85,7 +85,7 @@ setup_of name =
   | fleet_base base = fleet_setup base play
   | !play.is_empty () && base != "vpilot" && base != "graph" && base != "graph-noblobs" = Err "fixture {name}: only vpilot and graph take a play"
   | base == "default" || base == "evening" = Ok $ demo_setup "evening"
-  | base == "fleet" || base == "target" || base == "crowded" || base == "figures" || base == "chat" = Ok $ demo_setup base
+  | base == "fleet" || base == "target" || base == "crowded" || base == "figures" || base == "chat" || base == "timeline" = Ok $ demo_setup base
   | base == "vpilot"                       = daemon_setup play false
   -- graph-noblobs: the same, but its daemon cannot keep long texts (its
   -- blobs directory is a file, `prepared`): the graph names blobs not there.

@@ -294,13 +294,15 @@ window_fleet = on "none" "fleet" "vatlas --remote opens the fleet: the remotes b
 
 -- dx's devserver (docs/decisions/0002-hmr.md) is `dev`'s: a build without
 -- `hmr` never connects, whatever the environment says (port 9 refuses: a
--- connection would be said, `vatlas hmr: no devserver`).
+-- connection would be said, `vatlas hmr: no devserver`), and opens no dev
+-- eye (src/egui_deveye.vlt: it would say `vatlas dev eye`).
 window_egui : Scenario
-window_egui = on "none" "egui" "the window says which OpenGL it got, and a release takes no hot patches from dx" ([
-  script (&["cli.run@demo", "cli.env.dev-server", "cli.env.dev-build"]) "DIOXUS_DEVSERVER_IP=127.0.0.1 DIOXUS_DEVSERVER_PORT=9 DIOXUS_BUILD_ID=1 bash $SPEC/cli/window.sh 4 $VATLAS",
+window_egui = on "none" "egui" "the window says which OpenGL it got; a release takes no hot patches from dx and opens no dev eye" ([
+  script (&["cli.run@demo", "cli.env.dev-server", "cli.env.dev-build", "cli.env.dev-eye"]) "DIOXUS_DEVSERVER_IP=127.0.0.1 DIOXUS_DEVSERVER_PORT=9 DIOXUS_BUILD_ID=1 bash $SPEC/cli/window.sh 4 $VATLAS",
   said "up 4 s",
   said "vatlas: OpenGL ",
   unsaid "vatlas hmr",
+  unsaid "vatlas dev eye",
 ].to_vec ())
 
 window_no_display : Scenario

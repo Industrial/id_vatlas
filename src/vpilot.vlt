@@ -199,6 +199,13 @@ start_line slot branch dir = rust
 pub serial_of : &str -> String
 serial_of id = (((id.rsplit '-').next ()).unwrap_or id).to_string ()
 
+-- When vpilot started a session, in milliseconds since the epoch, as its id
+-- says (`v<ms>-<n>`); empty when the id is not of that form.
+pub started_of : &str -> String
+started_of id =
+  ms = ((((id.strip_prefix 'v').and_then (\r -> (r.split '-').next ())).and_then (\t -> (t.parse ()).ok ())) : Option i64)
+  | ms is Some t && t > 0 = "{t}"
+  | _                     = String::new ()
 -- Node ids: what Atlas calls vpilot's things.
 pub agent_id : &str -> String
 agent_id sid = "agent:{sid}"
@@ -274,7 +281,7 @@ session_facts host s =
   hid = "host:{host}"
   aid = agent_id (&s.id)
   wt = "wt:{s.dir}"
-  agent = node (aid.clone ()) Kind::Agent (short (&"{basename (&s.dir)} · {serial_of (&s.id)}")) (props (&[("state", (agent_state (&s.state)).to_string ()), ("vpilot state", s.state.clone ()), ("waits for", (waits_for (&s.state)).to_string ()), ("session", s.id.clone ()), ("backend", s.backend.clone ()), ("branch", s.branch.clone ().unwrap_or_default ()), ("dir", s.dir.clone ()), ("added_dirs", s.added_dirs.clone ()), ("dir_refused", s.dir_refused.clone ())]))
+  agent = node (aid.clone ()) Kind::Agent (short (&"{basename (&s.dir)} · {serial_of (&s.id)}")) (props (&[("state", (agent_state (&s.state)).to_string ()), ("vpilot state", s.state.clone ()), ("waits for", (waits_for (&s.state)).to_string ()), ("session", s.id.clone ()), ("started", started_of (&s.id)), ("backend", s.backend.clone ()), ("branch", s.branch.clone ().unwrap_or_default ()), ("dir", s.dir.clone ()), ("added_dirs", s.added_dirs.clone ()), ("dir_refused", s.dir_refused.clone ())]))
   mut nodes = [agent, node (wt.clone ()) Kind::Worktree (basename (&s.dir)) (props (&[("path", s.dir.clone ())]))].to_vec ()
   mut edges = [edge (&aid) (&wt) "works_in"].to_vec ()
   | s.slot is Some n =
@@ -909,6 +916,7 @@ test "vpilot's states, labels and summaries at their edges"
   assert_eq! \-> waits_for "awaiting-permission" \-> "a permission answer"
   assert_eq! \-> waits_for "running" \-> ""
   assert_eq! \-> serial_of "v1798440677473-3" \-> "3"
+  assert_eq! \-> [started_of "v1798440677473-3", started_of "s1", started_of "v-3", started_of "vx-3"].to_vec () \-> ["1798440677473".to_string (), String::new (), String::new (), String::new ()].to_vec ()
   assert_eq! \-> basename "/home/tom/src/atlas/" \-> "atlas"
   assert_eq! \-> short "short enough" \-> "short enough"
   assert_eq! \-> short "a label of more than thirty characters" \-> "a label of more than thirty c…"

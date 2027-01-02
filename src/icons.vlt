@@ -72,10 +72,11 @@ pub data Icon
   -- A directory (a session's working directory; not in the mockups' sheet).
   | Folder
   | Pin
+  | Lanes
 
 -- Every icon, in the icon sheet's order.
 pub all_icons : Vec Icon
-all_icons = [Desktop, Laptop, Server, Globe, SlotIcon, Mesh, AgentIcon, Subagent, User, Message, Think, Todo, Usage, Read, Write, Edit, Bash, Tool, Fetch, Search, Repo, Branch, Commit, File, Pr, IssueIcon, Running, Wait, Perm, Idle, Check, Deny, Offline, Failed, Fork, Retry, Resume, Stop, Send, At, Copy, History, LensIcon, Star, Fit, Map, Bell, Inbox, AtlasIcon, Back, Forward, Plus, Minus, Down, Sidebar, Close, Folder, Pin].to_vec ()
+all_icons = [Desktop, Laptop, Server, Globe, SlotIcon, Mesh, AgentIcon, Subagent, User, Message, Think, Todo, Usage, Read, Write, Edit, Bash, Tool, Fetch, Search, Repo, Branch, Commit, File, Pr, IssueIcon, Running, Wait, Perm, Idle, Check, Deny, Offline, Failed, Fork, Retry, Resume, Stop, Send, At, Copy, History, LensIcon, Star, Fit, Map, Bell, Inbox, AtlasIcon, Back, Forward, Plus, Minus, Down, Sidebar, Close, Folder, Pin, Lanes].to_vec ()
 
 -- One stroke of an icon: SVG path data, a circle (cx, cy, r) or a rounded
 -- rectangle (x, y, w, h, rx); a circle can be dashed (on, off).
@@ -145,6 +146,8 @@ parts i =
   | i == Sidebar   = [R 3.0 4.0 18.0 16.0 2.0, P "M9 4v16"].to_vec ()
   | i == Close     = [P "M6 6l12 12M18 6L6 18"].to_vec ()
   | i == Folder    = [P "M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"].to_vec ()
+  -- The Timeline: lanes through time, each ending in a knot.
+  | i == Lanes     = [P "M3 6h8M3 12h13M3 18h5", C 13.0 6.0 2.0, C 18.0 12.0 2.0, C 10.0 18.0 2.0].to_vec ()
   | _              = [P "M9 4h6l-1 6 4 4H6l4-4zM12 14v6"].to_vec ()
 
 -- A part as SVG path data, and its dashes (on, off) when it has them.
@@ -235,6 +238,7 @@ icon_name i =
   | i == Sidebar   = "sidebar"
   | i == Close     = "x"
   | i == Folder    = "folder"
+  | i == Lanes     = "lanes"
   | _              = "pin"
 
 -- A host's icon, by its role's first word: desktop, laptop, server.
@@ -333,10 +337,10 @@ import crate::model::kind_of
 
 test "every icon parses as path data and has strokes"
   all_icons ().iter ().for_each (\i -> assert! \-> !(parts (*i)).is_empty ())
-  assert_eq! \-> (all_icons ()).len () \-> 58
+  assert_eq! \-> (all_icons ()).len () \-> 59
   -- Names are unique.
   names = ((all_icons ()).iter ().map (\i -> icon_name (*i))).collect () : std::collections::BTreeSet (&str)
-  assert_eq! \-> names.len () \-> 58
+  assert_eq! \-> names.len () \-> 59
 
 test "circles and rectangles become paths"
   assert_eq! \-> circle_d 12.0 12.0 9.0 \-> "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0z"

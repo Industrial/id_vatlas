@@ -1376,7 +1376,7 @@ session_title n content =
 
 -- The first line of a prompt: a person's message's, or a turn's own; a
 -- long one by its first 64 characters.
-first_words : &Node -> Option String
+pub first_words : &Node -> Option String
 first_words m =
   user = kind_name (&m.kind) == "Message" && node_prop m "role" == Some ("user".to_string ())
   text =

@@ -84,12 +84,13 @@ canvas its own, each drawer its slide.
 | Id | What |
 |----|------|
 | `app` | the whole window; `data-anim` with every animation |
-| `view`, `view-graph`, `view-columns` | the view switch, first in the bar (classes `v-graph`, `v-columns`; `on` for the current one). Key: `v` |
+| `view`, `view-graph`, `view-columns`, `view-timeline` | the view switch, first in the bar (classes `v-graph`, `v-columns`, `v-timeline`; `on` for the current one). Keys: `v` the next view, `V` the one before |
 | `logo` | the mark, after the view switch |
 | `back`, `forward` | history of where you looked |
 | `crumbs`, `crumb-{node id}` | the breadcrumbs, one per ancestor (a session by its title, else as its card names it) |
 | `search`, `search-hint` | opens the jump palette (⌘K); its hint, one line always: cut with an ellipsis where long breadcrumbs leave the box less than its 382 px (to 140) |
 | `needs` | "N needs you": jumps to the next waiting thing |
+| `attn` | the attention meter, in `needs` where its bell was: four bars filled by the attention debt (each open wait's minutes times what its delay costs; classes `attn level-{0..4}`: none, a minute's, five, twenty, more). No text |
 | `level`, `level-fleet`, `level-host`, `level-session` | the level of detail (classes `l-fleet`, `l-host`, `l-session`; `on` where the camera is): every host, one host, one session opened. Graph view only |
 | `zoom`, `zoom-out`, `zoom-pct`, `zoom-in`, `zoom-fit` | the zoom control; `zoom-pct`'s text is the zoom. Graph view only |
 | `history-toggle` | opens the History drawer |
@@ -108,7 +109,19 @@ canvas its own, each drawer its slide.
 | `cols-chat` | the picked session's chat: a canvas, on which the graph's open card is painted (the same header, thread, request, composer; src/columns.vlt, `pane_marks`). What is in it is the canvas's: `hot:{action}` for its clickable parts (`hot:allow:{request}`, `hot:always:…`, `hot:deny:…`, `hot:stop:{card}`, `hot:stop!:{card}`, `hot:send:{card}`, `hot:cwd:{card}`), `canvas-text` for what it says, and the shell's text boxes over it (`composer-{card}`, `reason-{request}`, `cwd-{card}`). Esc interrupts the running session it shows |
 | `cols-file-head`, `cols-file-path`, `cols-file`, `cols-file-none`, `cols-back` | a picked file: its path, what the calls that touched it kept (lines of class `dl`, `add`, `del`), Back to the chat |
 | `cols-new-head`, `cols-new-title`, `cols-new-form`, `cols-new-from`, `cols-new-dir`, `cols-new-branch`, `cols-new-prompt`, `cols-new-slot`, `cols-new-none`, `cols-start`, `cols-cancel` | the New session form: its fields, the free slot it starts in or the line that there is none (then `cols-start` has class `off`), Start, Cancel. `cols-new-from` only when it was opened by "Start a new session here": which session it stands beside. `/cd PATH` as the first prompt is the directory, not a prompt |
+| `timeline`, `tl-head`, `tl-span`, `tl-tide`, `tl-hint` | the Timeline view, in the canvas's box: its header, the window's length ("4 h"), what the fleet spends ("burn $0.90/h · $0.90 in the window · budget $2.00/h"), its keys |
+| `tl-axis`, `tl-tick:{HH:MM}`, `tl-now`, `tl-now-handle`, `tl-follow` | the time axis, a tick on it (its label), the now edge ("now HH:MM"), the now edge's handle (dragged back, every view rewinds there), Now (back to following now, when panned away) |
+| `tl-budget` | the budget's dashed line over the tide's bars (`Budget` nodes' `dollars_per_hour`) |
+| `tl-lanes`, `tl-host:{host}`, `tl-lane:{session}` | the lanes' box (its text: the lanes in order), a host's heading, a session's lane (classes its state; `burning` while it spends) |
+| `tl-bead:{session}`, `tl-knot:{id}`, `tl-tip` | how a thread ended (✓ ✕ ⏸ …), a turn, tool call or request on a lane, the tip over a hovered knot |
+| `tl-you`, `tl-ask:{request}` | the You row: the person's waits, each tied to its thread (class `open` for one still waiting) |
+| `tl-cause:{key}`, `tl-cause-card` | a rail over the threads of one cause ("id_vgateway#12 · 2 attempts"; class `open` when pressed), and its card: the cause, what it is for, each attempt |
+| `tl-collide:{thing}` | a red cross where the last of two live sessions touched one file or branch |
+| `tl-card`, `tl-chat` | the open card beside what it is open at, and its chat |
+| `tl-then`, `tl-live` | rewound: the line at the time every view shows ("then HH:MM"), and Live, back to now |
+| `tl-mark:a`, `tl-mark:b`, `tl-diff`, `tl-diff-said`, `tl-diff-close` | the marks a click on the axis drops (their time), and with both, what changed between them: its counts ("started 3 · ended 1 · spent $0.00 · merged 0"), who started (+) and ended (−); × lifts the marks |
 | `status`, `status-live`, `status-hint` | the status bar, the live dot, the hint (the keys of the view that shows: the graph's, or the Columns view's "←/→ columns · ↑/↓ within · Enter picks · V graph") |
+| `status-spend` | in the status bar, once the fleet has spent anything: "burn $0.90/h · today $0.90" (the last hour, since local midnight) |
 | `drawer-lenses` | the lens drawer |
 | `drawer-pin`, `drawer-close` | pin, close (either drawer's header) |
 | `drawer-lens-{slug}`, `drawer-lens-saved-{i}` | a lens, a saved lens |

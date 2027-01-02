@@ -1,0 +1,1275 @@
+-- The Timeline view's core (docs/decisions/0004-timeline.md): the window of
+-- time it shows, where a time is across it, its ticks, and how the person
+-- moves it. Pure functions of the state and the clock; what is painted is
+-- src/egui_timeline.vlt's.
+--
+-- Time runs left to right. The window is a length and a right edge; with
+-- no edge it is now, and the window follows the clock.
+
+import std::collections::{BTreeMap, BTreeSet}
+
+import crate::model::{Change, Delta, Graph, Kind, Node, kind_name, node_prop, state_of}
+import crate::state::Atlas
+
+pub const MINUTE : i64 = 60000
+pub const HOUR : i64 = 3600000
+const DAY : i64 = 86400000
+
+-- The shortest and the longest window.
+const SHORTEST : i64 = 60000
+const LONGEST : i64 = 2592000000
+
+-- Ticks are at least this far apart, in pixels.
+const TICK_GAP : f64 = 96.0
+
+-- The window: how long it is, its right edge (None: now), how far its
+-- lanes are scrolled down, in pixels, and where the open card is (x, y,
+-- width, height in the canvas box's pixels; the view places it each frame,
+-- the card's hotspots read it, see `card_marks`).
+@derive Debug Clone Copy PartialEq
+pub data Tl
+  pub span i64
+  pub end  (Option i64)
+  pub top  f64
+  pub card (Option (f64, f64, f64, f64))
+  -- The cause whose card is open (a rail pressed), by its key (cause_key).
+  pub cause (Option u64)
+  -- The marks dropped on the axis (a click there): with both, the diff
+  -- between them.
+  pub marks (Option i64, Option i64)
+
+-- The window a view starts with: the last four hours, following the clock.
+pub fresh : Tl
+fresh = Tl {
+  span = 4 * HOUR,
+  end = None,
+  top = 0.0,
+  card = None,
+  cause = None,
+  marks = (None, None),
+}
+
+-- The window's right edge at `now`.
+pub right : &Tl -> i64 -> i64
+right tl now = tl.end.unwrap_or now
+
+-- Its left edge.
+pub left : &Tl -> i64 -> i64
+left tl now = right tl now - tl.span
+
+-- Where `t` is across a window `width` pixels wide.
+pub x_of : &Tl -> i64 -> f64 -> i64 -> f64
+x_of tl now width t = ((t - left tl now) as f64) * width / (tl.span as f64)
+
+-- The time `x` pixels across.
+pub t_of : &Tl -> i64 -> f64 -> f64 -> i64
+t_of tl now width x = left tl now + ((x / width.max 1.0) * (tl.span as f64)).round () as i64
+
+-- `tl` as a window of `span` ending at `end`: at or past now it follows the clock.
+settled : Tl -> i64 -> i64 -> i64 -> Tl
+settled tl span end now = at_now (Tl {
+  span,
+  end = Some end,
+  ...tl
+}) now
+
+at_now : Tl -> i64 -> Tl
+at_now t now =
+  | t.end.is_some_and (\e -> e >= now) = followed t
+  | _ = t
+
+-- A drag `dx` pixels to the right: the window goes back in time as far as
+-- the drag is across it. Dragged to now or past it, it follows again.
+pub panned : Tl -> i64 -> f64 -> f64 -> Tl
+panned tl now width dx =
+  shift = (dx / width.max 1.0 * (tl.span as f64)).round () as i64
+  settled tl tl.span (right (&tl) now - shift) now
+
+-- The lanes scrolled `dy` pixels up (a drag up), within [0, `most`].
+pub scrolled : Tl -> f64 -> f64 -> Tl
+scrolled tl dy most = Tl {
+  top = (tl.top - dy).clamp 0.0 (most.max 0.0),
+  ...tl
+}
+
+-- `notches` of the wheel at `x` (as the graph reads them: more than 0 is in): each notch in is a
+-- window 1/1.25 as long. The time under the pointer stays under it; a
+-- window that follows the clock keeps following (its right edge stays now).
+pub zoomed : Tl -> i64 -> f64 -> f64 -> f64 -> Tl
+zoomed tl now width x notches =
+  span = (((tl.span as f64) * f64::powf 1.25 (0.0 - notches)).round () as i64).clamp SHORTEST LONGEST
+  at = t_of (&tl) now width x
+  frac = (x / width.max 1.0).clamp 0.0 1.0
+  | tl.end.is_none () = Tl {
+    span,
+    ...tl
+  }
+  | _ = settled tl span (at + ((1.0 - frac) * (span as f64)).round () as i64) now
+
+-- Back to now, following the clock.
+pub followed : Tl -> Tl
+followed tl = Tl {
+  end = None,
+  ...tl
+}
+
+-- The window's length as it is read: "4 h", "2 h 3 min", "45 min", "3 d 6 h".
+pub span_label : i64 -> String
+span_label ms =
+  mins = ((ms as f64) / (MINUTE as f64)).round () as i64
+  d = mins / 1440
+  h = (mins % 1440) / 60
+  m = mins % 60
+  | d > 0 && h > 0 = "{d} d {h} h"
+  | d > 0          = "{d} d"
+  | h > 0 && m > 0 = "{h} h {m} min"
+  | h > 0          = "{h} h"
+  | _              = "{m} min"
+
+-- The steps ticks may be apart.
+steps : Vec i64
+steps = [MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE, 15 * MINUTE, 30 * MINUTE, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY].to_vec ()
+
+-- The shortest step whose ticks are at least `TICK_GAP` apart.
+pub step_for : i64 -> f64 -> i64
+step_for span width = ((steps ()).into_iter ().find (\s -> (*s as f64) * width / (span.max 1) as f64 >= TICK_GAP)).unwrap_or (7 * DAY)
+
+-- A tick of the axis: where, what it reads, whether a day starts there.
+@derive Debug Clone PartialEq
+pub data Tick
+  pub x     f64
+  pub label String
+  pub day   bool
+
+-- The ticks across a window `width` wide, on the step's whole multiples in
+-- a clock `off` ms from UTC (the local one).
+pub ticks : &Tl -> i64 -> f64 -> i64 -> Vec Tick
+ticks tl now width off =
+  step = step_for tl.span width
+  lo = left tl now
+  hi = right tl now
+  first = ((lo + off).div_euclid step + 1) * step - off
+  n = ((hi - first).div_euclid step + 1).max 0
+  ((0..n).map (\i -> tick_at tl now width off step (first + i * step))).collect ()
+
+tick_at : &Tl -> i64 -> f64 -> i64 -> i64 -> i64 -> Tick
+tick_at tl now width off step t =
+  local = t + off
+  day = local.rem_euclid DAY == 0
+  Tick {
+    x = x_of tl now width t,
+    label = tick_label local step,
+    day,
+  }
+
+-- A tick's words: the clock, or the day where a day starts and for a step
+-- of a day or more.
+pub tick_label : i64 -> i64 -> String
+tick_label local step =
+  | step >= DAY || local.rem_euclid DAY == 0 = day_label local
+  | _                                        = crate::model::clock local
+
+-- A day as it is read: "Jan 2". `rust`: jiff's formatting.
+pub day_label : i64 -> String
+day_label local = rust
+  jiff::Timestamp::from_millisecond(local).map(|t| t.strftime("%b %-d").to_string()).unwrap_or_default()
+
+-- Threads -------------------------------------------------------------------
+
+-- How a session that is over ended: cleanly, killed (a signal), or failed.
+@derive Debug Clone Copy PartialEq Eq
+pub data Ending
+  = Open
+  | Clean
+  | Killed
+  | Failed
+
+-- The class of its bead (`tl-bead:ID`).
+pub ending_name : Ending -> &'static str
+ending_name e =
+  | e == Ending::Clean  = "clean"
+  | e == Ending::Killed = "killed"
+  | e == Ending::Failed = "failed"
+  | _                   = "open"
+
+-- A session as a thread through time: from its first fact (its own or one
+-- of its turns') to its last, or to now while it lives.
+@derive Debug Clone PartialEq
+pub data Thread
+  pub id    String
+  pub label String
+  pub host  String
+  pub state String
+  pub from  i64
+  pub to    i64
+  pub live  bool
+  pub end   Ending
+  -- Where it came from (provenance_of): its origin and cause ("" for
+  -- none), and what it is for.
+  pub origin  String
+  pub cause   String
+  pub purpose String
+
+-- Whether a session still lives.
+pub alive : &Node -> bool
+alive n = state_of n != "stopped" && state_of n != "ended" && (node_prop n "ended").is_none ()
+
+-- How a session ended, from what it says (`ended`: "signal 9 (SIGKILL)",
+-- "prompt_input_exit"; `outcome`, `error`).
+pub ending_of : &Node -> Ending
+ending_of n =
+  ended = ((node_prop n "ended").unwrap_or_default ()).to_lowercase ()
+  outcome = ((node_prop n "outcome").unwrap_or_default ()).to_lowercase ()
+  | alive n = Ending::Open
+  | ended.contains "signal" || ended.contains "kill" = Ending::Killed
+  | outcome.contains "fail" || (node_prop n "error").is_some () = Ending::Failed
+  | _ = Ending::Clean
+
+-- A session is an agent that is not a subagent (those are its own).
+session : &Node -> bool
+session n = n.kind == Kind::Agent && (node_prop n "subagent").is_none ()
+
+-- Whose time a node's is: a session's own, the session it names, or the
+-- session it is part of (a turn, its tool calls: `up`, the part_of map).
+owner : &Graph -> &BTreeMap String String -> &Node -> Option String
+owner g up n =
+  | session n = Some n.id.clone ()
+  | (node_prop n "session") is Some s && (g.nodes.get (s.as_str ())).is_some_and (\o -> session o) = Some s
+  | _ = session_of g up (&n.id) 4
+
+-- The first and last time of each session: its nodes' and its turns'
+-- `since`, and when the log saw them change.
+pub extents : &Graph -> &[Delta] -> BTreeMap String (i64, i64)
+extents g log =
+  up = parents g
+  from_nodes = (g.nodes.values ()).fold (BTreeMap::new ()) (\m n -> widened m (owner g (&up) n) n.since)
+  from_log = (log.iter ()).fold from_nodes (\m d -> widened m (delta_owner g (&up) d) d.at)
+  (g.nodes.values ()).fold from_log (\m n -> widened m (owner g (&up) n) (started n))
+
+-- When its source says a session started (vpilot's `started`), else 0.
+pub started : &Node -> i64
+started n = ((node_prop n "started").and_then (\s -> (s.parse ()).ok ())).unwrap_or 0
+
+delta_owner : &Graph -> &BTreeMap String String -> &Delta -> Option String
+delta_owner g up d =
+  | (&d.change) is Change::NodeUp n = owner g up n
+  | _ = None
+
+widened : BTreeMap String (i64, i64) -> Option String -> i64 -> BTreeMap String (i64, i64)
+widened m who t =
+  mut out = m
+  | who is Some id && t > 0 =
+    was = (out.get (&id)).copied ().unwrap_or ((t, t))
+    out.insert id ((was.0.min t, was.1.max t))
+  out
+
+-- Every session as a thread, at `now`.
+pub threads : &Graph -> &[Delta] -> i64 -> Vec Thread
+threads g log now =
+  ext = extents g log
+  ((g.nodes.values ().filter (\n -> session n)).map (\n -> thread_of g (&ext) n now)).collect ()
+
+thread_of : &Graph -> &BTreeMap String (i64, i64) -> &Node -> i64 -> Thread
+thread_of g ext n now =
+  span = (ext.get (&n.id)).copied ().unwrap_or ((n.since, n.since))
+  live = alive n
+  to =
+    | live = now.max span.1
+    | _    = span.1
+  (origin, cause) = provenance_of n
+  Thread {
+    id = n.id.clone (),
+    label = crate::scene::session_title n (&[]),
+    host = (crate::history::host_of g (&n.id) 4).unwrap_or ("elsewhere".to_string ()),
+    state = state_of n,
+    from = span.0,
+    to,
+    live,
+    end = ending_of n,
+    origin,
+    cause,
+    purpose = (node_prop n "purpose").unwrap_or_default (),
+  }
+
+-- Where a session came from, (origin, cause): as vpilot says it (its
+-- provenance), else as its work tree's name does (equilibrium's
+-- OWNER--NAME--fix-N-ATTEMPT: a fix of pull request N); else nothing.
+pub provenance_of : &Node -> (String, String)
+provenance_of n =
+  said = (node_prop n "cause").unwrap_or_default ()
+  | !said.is_empty () = ((node_prop n "origin").unwrap_or_default (), said)
+  | (node_prop n "dir").and_then (\d -> fixing (&d)) is Some c = ("equilibrium".to_string (), c)
+  | _ = ((node_prop n "origin").unwrap_or_default (), String::new ())
+
+-- The pull request an equilibrium work tree fixes, from its name.
+pub fixing : &str -> Option String
+fixing dir =
+  base = ((dir.trim_end_matches '/').rsplit '/').next ().unwrap_or ""
+  (owner, rest) = (base.split_once "--")?
+  at = (rest.rfind "fix-")?
+  (head, tail) = rest.split_at at
+  name = (head.trim_end_matches '-').to_string ()
+  digits = (((tail.trim_start_matches "fix-").chars ()).take_while (\c -> c.is_ascii_digit ())).collect () : String
+  | owner.is_empty () || name.is_empty () || digits.is_empty () = None
+  | _ = Some "https://github.com/{owner}/{name}/pull/{digits}"
+
+-- A cause as the open card keeps it (Tl is Copy): a hash of its words.
+pub cause_key : &str -> u64
+cause_key c =
+  mut h = std::collections::hash_map::DefaultHasher::new ()
+  std::hash::Hash::hash c (&mut h)
+  std::hash::Hasher::finish (&h)
+
+-- A cause as a rail says it: a pull request as NAME#N, else as it is.
+pub cause_said : &str -> String
+cause_said c =
+  parts = ((c.trim_end_matches '/').split '/').collect () : Vec &str
+  n = parts.len ()
+  | c.starts_with "https://github.com/" && n >= 7 && parts[n - 2] == "pull" = "{parts[n - 3]}#{parts[n - 1]}"
+  | _ = c.to_string ()
+
+-- Who needs the person first: waiting, then running, then idle, then the rest.
+pub rank : &str -> u8
+rank state =
+  | state == "waiting" = 0
+  | state == "running" = 1
+  | state == "idle"    = 2
+  | _                  = 3
+
+-- A row of the lanes: the person's (how many requests wait on them), a
+-- host's heading (its name, its threads in the window), or a thread.
+@derive Debug Clone PartialEq
+pub data Row
+  = You usize
+  | Heading String usize
+  -- A rail over the threads of one cause that follow it (how many, and
+  -- what the first that says it is for).
+  | Cause String usize String
+  | Lane Thread
+
+-- The rows over the window [lo, hi]: the threads that touch it, by host
+-- (the host of whoever needs the person most first), each host's threads
+-- by who needs the person, then the latest first.
+pub rows : Vec Thread -> i64 -> i64 -> Vec Row
+rows ts lo hi =
+  mut seen = ((ts.into_iter ()).filter (\t -> t.to >= lo && t.from <= hi)).collect () : Vec Thread
+  seen.sort_by_key (\t -> (rank (&t.state), std::cmp::Reverse t.to, t.id.clone ()))
+  hosts = seen.iter ().fold (Vec::new ()) (\acc t -> with_host acc (&t.host))
+  ((hosts.iter ()).flat_map (\h -> host_rows (&seen) h)).collect ()
+
+with_host : Vec String -> &str -> Vec String
+with_host acc h =
+  mut out = acc
+  | !out.iter ().any (\x -> x == h) =
+    out.push (h.to_string ())
+  out
+
+-- A host's heading, then its threads; threads of one cause (two or more)
+-- together under a rail where the first of them would be, earliest first.
+host_rows : &[Thread] -> &str -> Vec Row
+host_rows seen h =
+  mine = (((seen.iter ()).filter (\t -> t.host == h)).cloned ()).collect () : Vec Thread
+  counts = (mine.iter ()).fold (BTreeMap::new ()) (\m t -> counted m (&t.cause))
+  body = (mine.iter ()).fold (Vec::new ()) (\acc t -> railed acc (&mine) (&counts) t)
+  (([Row::Heading (h.to_string ()) (mine.len ())].into_iter ()).chain body).collect ()
+
+counted : BTreeMap String usize -> &String -> BTreeMap String usize
+counted m c =
+  mut out = m
+  | !c.is_empty () =
+    was = (out.get (c)).copied ().unwrap_or 0
+    _ = out.insert (c.clone ()) (was + 1)
+  out
+
+railed : Vec Row -> &[Thread] -> &BTreeMap String usize -> &Thread -> Vec Row
+railed acc mine counts t =
+  mut out = acc
+  n = (counts.get (&t.cause)).copied ().unwrap_or 0
+  done = out.iter ().any (\r -> matches!(r, Row::Cause (c, _, _) if *c == t.cause))
+  | n < 2 =
+    out.push (Row::Lane (t.clone ()))
+  | !done =
+    mut group = (((mine.iter ()).filter (\u -> u.cause == t.cause)).cloned ()).collect () : Vec Thread
+    group.sort_by_key (\u -> (u.from, u.id.clone ()))
+    purpose = (((group.iter ()).map (\u -> u.purpose.clone ())).find (\p -> !p.is_empty ())).unwrap_or_default ()
+    out.push (Row::Cause (t.cause.clone ()) n purpose)
+    out.extend (group.into_iter ().map Row::Lane)
+  out
+
+-- A row's height: the person's, a heading's, a lane's.
+pub you_h : f64
+you_h = 40.0
+
+pub heading_h : f64
+heading_h = 26.0
+
+pub cause_h : f64
+cause_h = 24.0
+
+pub lane_h : f64
+lane_h = 30.0
+
+pub row_h : &Row -> f64
+row_h r =
+  | r is Row::You _       = you_h ()
+  | r is Row::Heading _ _ = heading_h ()
+  | r is Row::Cause _ _ _ = cause_h ()
+  | _                     = lane_h ()
+
+-- How tall the rows are together.
+pub rows_h : &[Row] -> f64
+rows_h rs = (rs.iter ().map (\r -> row_h r)).sum ()
+
+-- The rows within `high` pixels from `top` down, each with its top there.
+pub visible : &[Row] -> f64 -> f64 -> Vec (f64, Row)
+visible rs top high =
+  placed = (rs.iter ()).fold ((0.0, Vec::new ())) (\acc r -> placed_row acc r)
+  (((placed.1).into_iter ().filter (\p -> p.0 + row_h (&p.1) > top && p.0 < top + high)).map (\p -> (p.0 - top, p.1))).collect ()
+
+placed_row : (f64, Vec (f64, Row)) -> &Row -> (f64, Vec (f64, Row))
+placed_row acc r =
+  mut out = acc.1
+  out.push ((acc.0, r.clone ()))
+  (acc.0 + row_h r, out)
+
+-- Knots ---------------------------------------------------------------------
+
+-- A moment on a thread: one of its turns, or (zoomed in) a tool call.
+@derive Debug Clone PartialEq
+pub data Knot
+  pub id      String
+  pub session String
+  pub at      i64
+  pub tool    bool
+  pub label   String
+
+-- How much a lane shows at a zoom (pixels an hour takes): its thread alone,
+-- its turns, or their tool calls too.
+@derive Debug Clone Copy PartialEq Eq
+pub data Detail
+  = Bare
+  | Turns
+  | Tools
+
+pub detail : &Tl -> f64 -> Detail
+detail tl width =
+  px_h = width * (HOUR as f64) / (tl.span as f64).max 1.0
+  | px_h >= 600.0 = Detail::Tools
+  | px_h >= 20.0  = Detail::Turns
+  | _             = Detail::Bare
+
+-- Whether a lane at `d` shows knot `k`.
+pub shows : Detail -> &Knot -> bool
+shows d k =
+  | d == Detail::Tools = true
+  | d == Detail::Turns = !k.tool
+  | _                  = false
+
+-- What each node is `part_of`.
+parents : &Graph -> BTreeMap String String
+parents g = (((g.edges.values ()).filter (\e -> e.pred == "part_of")).map (\e -> (e.from.clone (), e.to.clone ()))).collect ()
+
+-- The session a node is of: itself, the session it names, or its parent's
+-- (a tool call is its turn's), at most `depth` steps up.
+pub session_of : &Graph -> &BTreeMap String String -> &str -> usize -> Option String
+session_of g up id depth =
+  n = g.nodes.get (id)
+  named = ((n.and_then (\m -> node_prop m "session")).filter (\s -> (g.nodes.get (s.as_str ())).is_some_and (\o -> session o)))
+  parent = ((up.get (id)).cloned ()).filter (\_p -> depth > 0)
+  | n.is_some_and (\m -> session m) = Some (id.to_string ())
+  | named.is_some ()                = named
+  | parent is Some p                = session_of g up (&p) (depth - 1)
+  | _                               = None
+
+-- Every session's knots, by session, in time order.
+pub knots : &Graph -> BTreeMap String (Vec Knot)
+knots g =
+  up = parents g
+  mut all = ((g.nodes.values ()).filter_map (\n -> knot_of g (&up) n)).collect () : Vec Knot
+  all.sort_by_key (\k -> (k.at, k.id.clone ()))
+  (all.into_iter ()).fold (BTreeMap::new ()) (\m k -> filed m k)
+
+filed : BTreeMap String (Vec Knot) -> Knot -> BTreeMap String (Vec Knot)
+filed m k =
+  mut out = m
+  (out.entry (k.session.clone ())).or_default ().push k
+  out
+
+knot_of : &Graph -> &BTreeMap String String -> &Node -> Option Knot
+knot_of g up n =
+  k = kind_name (&n.kind)
+  tool = k == "ToolCall"
+  | !(tool || k == "Turn") = None
+  | _ = (session_of g up (&n.id) 3).map (\s -> Knot { id = n.id.clone (), session = s, at = n.since, tool, label = knot_label n tool })
+
+-- What a knot's tip says: a turn's first words; a tool call's tool, what
+-- it was on, and its note ("Edit · src/proxy.vlt · +5 −4").
+pub knot_label : &Node -> bool -> String
+knot_label n tool =
+  parts = [node_prop n "tool", node_prop n "target", node_prop n "note"].to_vec ()
+  said = ((parts.into_iter ().flatten ()).filter (\p -> !p.is_empty ())).collect () : Vec String
+  | tool && !said.is_empty () = said.join " · "
+  | !tool && (crate::scene::first_words n) is Some w = w
+  | _ = n.label.clone ()
+
+-- Knots at least `gap` pixels apart: the first of a crowd stands for it.
+pub thinned : Vec (f64, Knot) -> f64 -> Vec (f64, Knot)
+thinned xs gap = (xs.into_iter ()).fold (Vec::new ()) (\acc p -> kept acc p gap)
+
+kept : Vec (f64, Knot) -> (f64, Knot) -> f64 -> Vec (f64, Knot)
+kept acc p gap =
+  mut out = acc
+  room = (out.last ()).is_none_or (\q -> p.0 - q.0 >= gap)
+  | room =
+    out.push p
+  out
+
+-- The knot nearest (x, y) within `reach` pixels, of those placed at (x, y).
+pub knot_at : &[(f64, f64, Knot)] -> f64 -> f64 -> f64 -> Option Knot
+knot_at placed x y reach =
+  near = (placed.iter ()).filter (\p -> (p.0 - x).hypot (p.1 - y) <= reach)
+  (near.min_by (\a b -> ((a.0 - x).hypot (a.1 - y)).total_cmp (&(b.0 - x).hypot (b.1 - y)))).map (\p -> p.2.clone ())
+
+-- The card -------------------------------------------------------------------
+
+-- The session the selection opens (the selection itself, or the session
+-- of the turn or tool call it is), and the time it opens at: the turn's or
+-- tool call's; None for the session itself (its thread's end).
+pub opened : &Graph -> Option String -> Option (String, Option i64)
+opened g sel =
+  up = parents g
+  sel.and_then (\id -> (session_of g (&up) (&id) 3).map (\s -> (s.clone (), at_of g (&id) (&s))))
+
+at_of : &Graph -> &str -> &str -> Option i64
+at_of g id s =
+  | id == s = None
+  | _       = (g.nodes.get (id)).map (\n -> n.since)
+
+-- The card's width, and the room kept about it.
+pub card_w : f64
+card_w = 440.0
+
+-- Where a card opens, in a box `w` × `h` (the lanes' own pixels): beside
+-- `x` (right of it, else left when there is no room) from the row at `y`
+-- down, inside the box.
+pub card_rect : f64 -> f64 -> f64 -> f64 -> (f64, f64, f64, f64)
+card_rect x y w h =
+  cw = ((card_w ()).min (w - 16.0)).max 160.0
+  ch = (((h * 0.7).clamp 240.0 560.0).min (h - 16.0)).max 120.0
+  cx =
+    | x + 12.0 + cw <= w - 8.0 = x + 12.0
+    | _                        = (x - 12.0 - cw).max 8.0
+  cy = (y.min (h - ch - 8.0)).max 8.0
+  (cx, cy, cw, ch)
+
+-- The open card's marks (src/state.vlt, `marks_of`, for the Timeline): the
+-- session's chat as the graph's open card, where the view last placed it.
+pub card_marks : &Atlas -> Vec crate::scene::Mark
+card_marks a =
+  g = crate::state::shown a
+  n = ((opened g (a.selected.clone ())).and_then (\o -> (g.nodes.get (o.0.as_str ())).cloned ()))
+  | a.tl.card is Some r && n is Some s = crate::scene::pane_card g (&a.layout) (&s) r (a.as_of.unwrap_or a.latest) (&a.chat)
+  | _ = Vec::new ()
+
+-- Collisions ------------------------------------------------------------------
+
+-- Two or more live sessions using the same file or branch (as the graph
+-- lays out what sessions use, src/layout.vlt `live_uses`): a risk of
+-- conflict before any merge, from when the last of them touched it.
+@derive Debug Clone PartialEq
+pub data Collision
+  pub thing    String
+  pub label    String
+  pub at       i64
+  pub sessions (Vec String)
+
+-- Every collision, in time order, of what live sessions use (`u`: the
+-- layout keeps it, `Layout.uses`).
+pub collisions : &Graph -> &crate::layout::Uses -> Vec Collision
+collisions g u =
+  users = ((u.files.iter ()).chain (u.branches.iter ())).fold (BTreeMap::new ()) (\m p -> users_of g m p.0 p.1)
+  shared = ((users.into_iter ()).filter (\p -> p.1.len () > 1)).collect () : BTreeMap String (BTreeSet String)
+  | shared.is_empty () = Vec::new ()
+  | _ =
+    up = parents g
+    firsts = (g.edges.values ()).fold (BTreeMap::new ()) (\m e -> touched g (&up) (&shared) m e)
+    mut out = ((shared.iter ()).map (\p -> collision_of g (&firsts) p.0 p.1)).collect () : Vec Collision
+    out.sort_by_key (\c -> (c.at, c.thing.clone ()))
+    out
+
+-- Who uses each thing, of the sessions (a subagent's use is not a thread's).
+users_of : &Graph -> BTreeMap String (BTreeSet String) -> &String -> &BTreeSet String -> BTreeMap String (BTreeSet String)
+users_of g m s things =
+  | (g.nodes.get (s.as_str ())).is_some_and (\n -> session n) = (things.iter ()).fold m (\acc t -> with_user acc t s)
+  | _ = m
+
+with_user : BTreeMap String (BTreeSet String) -> &String -> &String -> BTreeMap String (BTreeSet String)
+with_user m t s =
+  mut out = m
+  _ = ((out.entry (t.clone ())).or_default ()).insert (s.clone ())
+  out
+
+-- An edge between a shared thing and a session (or its content): when that
+-- session first touched it.
+touched : &Graph -> &BTreeMap String String -> &BTreeMap String (BTreeSet String) -> BTreeMap (String, String) i64 -> &crate::model::Edge -> BTreeMap (String, String) i64
+touched g up shared m e =
+  ends = [(e.to.clone (), e.from.clone ()), (e.from.clone (), e.to.clone ())].to_vec ()
+  (ends.into_iter ()).fold m (\acc p -> first_touch g up shared acc (&p.0) (&p.1) e.since)
+
+first_touch : &Graph -> &BTreeMap String String -> &BTreeMap String (BTreeSet String) -> BTreeMap (String, String) i64 -> &str -> &str -> i64 -> BTreeMap (String, String) i64
+first_touch g up shared m thing other t =
+  mut out = m
+  who = ((shared.get (thing)).and_then (\ss -> (session_of g up other 3).filter (\s -> ss.contains (s))))
+  | who is Some s =
+    key = (thing.to_string (), s)
+    was = (out.get (&key)).copied ().unwrap_or t
+    _ = out.insert key (was.min t)
+  out
+
+collision_of : &Graph -> &BTreeMap (String, String) i64 -> &String -> &BTreeSet String -> Collision
+collision_of g firsts thing ss =
+  at = ((ss.iter ()).map (\s -> (firsts.get (&(thing.clone (), s.clone ()))).copied ().unwrap_or 0)).max ()
+  Collision {
+    thing = thing.clone (),
+    label = ((g.nodes.get (thing.as_str ())).map (\n -> n.label.clone ())).unwrap_or (thing.clone ()),
+    at = at.unwrap_or 0,
+    sessions = ss.iter ().cloned ().collect (),
+  }
+
+-- What a collision says: "src/proxy.vlt · 2 sessions".
+pub collision_said : &Collision -> String
+collision_said c = "{c.label} · {c.sessions.len ()} sessions"
+
+-- Marks and the diff --------------------------------------------------------------
+
+-- A mark dropped at `t`: the first, then the second; a third starts again.
+pub marked : (Option i64, Option i64) -> i64 -> (Option i64, Option i64)
+marked ms t =
+  | ms.0.is_some () && ms.1.is_none () = (ms.0, Some t)
+  | _                                  = (Some t, None)
+
+-- What changed between two times: the sessions that started and ended
+-- then (their titles), what the fleet spent, the pull requests merged.
+@derive Debug Clone PartialEq
+pub data Diff
+  pub lo      i64
+  pub hi      i64
+  pub started (Vec String)
+  pub ended   (Vec String)
+  pub spent   f64
+  pub merged  usize
+
+-- The diff between two marks (in either order).
+pub diff_of : &[Thread] -> &[(i64, u64)] -> &[Delta] -> i64 -> i64 -> Diff
+diff_of ts spends log a b =
+  lo = a.min b
+  hi = a.max b
+  within = \t -> t >= lo && t <= hi
+  merges = ((log.iter ()).filter_map (\d -> merge_of d)).filter (\m -> within m.1)
+  Diff {
+    lo,
+    hi,
+    started = (((ts.iter ()).filter (\t -> within t.from)).map (\t -> t.label.clone ())).collect (),
+    ended = (((ts.iter ()).filter (\t -> !t.live && within t.to)).map (\t -> t.label.clone ())).collect (),
+    spent = dollars_in spends lo (hi + 1),
+    merged = ((merges.map (\m -> m.0)).collect () : BTreeSet String).len (),
+  }
+
+-- A pull request said merged, and when.
+merge_of : &Delta -> Option (String, i64)
+merge_of d =
+  | (&d.change) is Change::NodeUp n && kind_name (&n.kind) == "PullRequest" && state_of n == "merged" = Some ((n.id.clone (), d.at))
+  | _ = None
+
+-- What a diff says in a line: "started 2 · ended 1 · spent $0.42 · merged 0".
+pub diff_said : &Diff -> String
+diff_said d = "started {d.started.len ()} · ended {d.ended.len ()} · spent ${d.spent:.2} · merged {d.merged}"
+
+-- The log as it was at `t`: what came after it left out.
+pub log_at : &[Delta] -> i64 -> Vec Delta
+log_at log t = (((log.iter ()).filter (\d -> d.at <= t)).cloned ()).collect ()
+-- Spend -----------------------------------------------------------------------
+
+-- Every model call's cost (its Usage: when, millionths of a dollar), in
+-- time order.
+pub spent : &Graph -> Vec (i64, u64)
+spent g =
+  mut out = (((g.nodes.values ()).filter (\n -> kind_name (&n.kind) == "Usage")).map (\n -> (n.since, crate::chat::num_of n "cost_micros"))).collect () : Vec (i64, u64)
+  out.sort ()
+  out
+
+-- Dollars spent in [lo, hi).
+pub dollars_in : &[(i64, u64)] -> i64 -> i64 -> f64
+dollars_in spends lo hi = ((((spends.iter ()).filter (\s -> s.0 >= lo && s.0 < hi)).map (\s -> s.1)).sum () : u64) as f64 / 1000000.0
+
+-- The tide: from `lo` to `hi` in steps of `bucket` ms, each step's start
+-- and what was spent in it, as dollars an hour.
+pub tide : &[(i64, u64)] -> i64 -> i64 -> i64 -> Vec (i64, f64)
+tide spends lo hi bucket =
+  step = bucket.max 1
+  n = ((hi - lo) + step - 1) / step
+  ((0..n.max 0).map (\i -> (lo + i * step, dollars_in spends (lo + i * step) (lo + (i + 1) * step) * (HOUR as f64) / (step as f64)))).collect ()
+
+-- A tide's step for a window: 16 of them, none shorter than five minutes.
+pub bucket_for : i64 -> i64
+bucket_for span = (span / 16).max (5 * MINUTE)
+
+-- The fleet's budget, dollars an hour (its Budget nodes' `dollars_per_hour`
+-- together); None when none is set.
+pub budget : &Graph -> Option f64
+budget g =
+  each = (((g.nodes.values ()).filter (\n -> kind_name (&n.kind) == "Budget")).filter_map (\n -> (node_prop n "dollars_per_hour").and_then (\v -> (v.parse ()).ok ()))).collect () : Vec f64
+  | each.is_empty () = None
+  | _                = Some (each.iter ().sum ())
+
+-- What the tide says: the fleet's burn over the last hour, what the window
+-- spent, and the budget: "burn $0.90/h · $0.90 in the window · budget $2.00/h".
+pub tide_said : f64 -> f64 -> Option f64 -> String
+tide_said burn window limit =
+  head = "burn ${burn:.2}/h · ${window:.2} in the window"
+  | limit is Some b = "{head} · budget ${b:.2}/h"
+  | _               = head
+
+-- How thick a thread is drawn for what its session burns an hour: 3 px
+-- with none, 4 px more a dollar, at most 9.
+pub thickness : f64 -> f64
+thickness burn = (3.0 + 4.0 * burn).clamp 3.0 9.0
+-- The person ------------------------------------------------------------------
+
+-- A wait on the person: a request from when it asked to when it was
+-- answered (None: it still waits), its session, and what its delay costs
+-- (`cost_of_delay`).
+@derive Debug Clone PartialEq
+pub data Wait
+  pub id      String
+  pub session String
+  pub label   String
+  pub from    i64
+  pub to      (Option i64)
+  pub cost    f64
+
+-- A request as the log tells it: the node last seen, when it asked, when it
+-- was gone.
+type Asked = (Node, i64, Option i64)
+
+-- Every request's wait: from when the log first saw it to when it was gone;
+-- one the graph still holds still waits (one it held from the start asked
+-- at its own time).
+pub waits : &Graph -> &[Delta] -> i64 -> Vec Wait
+waits g log now =
+  told = (log.iter ()).fold (BTreeMap::new ()) (\m d -> asked m d)
+  all = ((g.nodes.values ()).filter (\n -> n.kind == Kind::PermissionRequest)).fold told (\m n -> held m n)
+  bs = burns g now
+  mut out = ((all.into_iter ()).map (\kv -> wait_of g (&bs) kv.1)).collect () : Vec Wait
+  out.sort_by_key (\w -> (w.from, w.id.clone ()))
+  out
+
+asked : BTreeMap String Asked -> &Delta -> BTreeMap String Asked
+asked m d =
+  mut out = m
+  | (&d.change) is Change::NodeUp n && n.kind == Kind::PermissionRequest =
+    was = (out.get (&n.id)).cloned ()
+    from = ((was.filter (\w -> w.2.is_none ())).map (\w -> w.1)).unwrap_or d.at
+    _ = out.insert (n.id.clone ()) ((n.clone (), from, None))
+  | (&d.change) is Change::Gone id && out.contains_key (id) =
+    was = (out.get (id)).cloned ()
+    | was is Some w =
+      _ = out.insert (id.clone ()) ((w.0, w.1, Some d.at))
+  | _ = ()
+  out
+
+held : BTreeMap String Asked -> &Node -> BTreeMap String Asked
+held m n =
+  mut out = m
+  from = ((out.get (&n.id)).map (\w -> w.1)).unwrap_or n.since
+  _ = out.insert (n.id.clone ()) ((n.clone (), from, None))
+  out
+
+wait_of : &Graph -> &BTreeMap String f64 -> Asked -> Wait
+wait_of g bs w =
+  n = w.0
+  s = (node_prop (&n) "session").unwrap_or_default ()
+  Wait {
+    id = n.id.clone (),
+    label = n.label.clone (),
+    from = w.1,
+    to = w.2,
+    cost = cost_of_delay g bs (&s),
+    session = s,
+  }
+
+-- What a session spends an hour, in dollars: its Usage over the last hour.
+pub burns : &Graph -> i64 -> BTreeMap String f64
+burns g now =
+  up = parents g
+  recent = (g.nodes.values ()).filter (\n -> kind_name (&n.kind) == "Usage" && n.since > now - HOUR)
+  recent.fold (BTreeMap::new ()) (\m n -> burned m (session_of g (&up) (&n.id) 4) (crate::chat::num_of n "cost_micros"))
+
+burned : BTreeMap String f64 -> Option String -> u64 -> BTreeMap String f64
+burned m s micros =
+  mut out = m
+  | s is Some id =
+    was = (out.get (&id)).copied ().unwrap_or 0.0
+    _ = out.insert id (was + (micros as f64) / 1000000.0)
+  out
+
+-- What a request's delay costs: the threads it blocks (its session and the
+-- subagents it runs) times what the session burns (one more than its
+-- dollars an hour, so a session with no usage known still counts).
+pub cost_of_delay : &Graph -> &BTreeMap String f64 -> &str -> f64
+cost_of_delay g bs s =
+  blocked = 1 + ((g.edges.values ()).filter (\e -> e.from == s && e.pred == "spawned" && (g.nodes.get (e.to.as_str ())).is_some_and (\n -> alive n))).count ()
+  (blocked as f64) * (1.0 + (bs.get (s)).copied ().unwrap_or 0.0)
+
+-- The requests that still wait, the costliest delay first, then the oldest.
+pub queue : &[Wait] -> Vec Wait
+queue ws =
+  mut open = (((ws.iter ()).filter (\w -> w.to.is_none ())).cloned ()).collect () : Vec Wait
+  open.sort_by (\a b -> (b.cost.total_cmp (&a.cost)).then (a.from.cmp (&b.from)))
+  open
+
+-- The attention debt: over the open waits, how long each has waited (in
+-- minutes) times what its delay costs.
+pub debt : &[Wait] -> i64 -> f64
+debt ws now = ((((ws.iter ()).filter (\w -> w.to.is_none ())).map (\w -> (((now - w.from).max 0) as f64) / (MINUTE as f64) * w.cost)).sum ()) : f64
+
+-- How full the attention meter is, of 4: a minute's debt, five, twenty, more.
+pub debt_level : f64 -> usize
+debt_level d =
+  | d <= 0.0  = 0
+  | d <= 1.0  = 1
+  | d <= 5.0  = 2
+  | d <= 20.0 = 3
+  | _         = 4
+
+-- What the fleet spent since the day began (in a clock `zone` ms from UTC).
+pub today : &[(i64, u64)] -> i64 -> i64 -> f64
+today spends now zone = dollars_in spends (now - (now + zone).rem_euclid DAY) (now + 1)
+
+-- How long the person takes to answer: the median of the waits answered in
+-- [lo, hi], and how many there were.
+pub latency : &[Wait] -> i64 -> i64 -> Option (i64, usize)
+latency ws lo hi =
+  mut ds = ((ws.iter ()).filter_map (\w -> (w.to.filter (\t -> *t >= lo && *t <= hi)).map (\t -> t - w.from))).collect () : Vec i64
+  ds.sort ()
+  | ds.is_empty () = None
+  | _              = Some ((ds[ds.len () / 2], ds.len ()))
+
+-- A wait's length as it is read: "40 s", "1 min 30 s", "25 min", "2 h 3 min".
+pub wait_label : i64 -> String
+wait_label ms =
+  s = ms / 1000
+  | s < 60     = "{s} s"
+  | s < 600 && s % 60 != 0 = "{s / 60} min {s % 60} s"
+  | _          = span_label (ms.max MINUTE)
+
+-- What the person's row says: "You · answers in 1 min 30 s (1)".
+pub you_said : Option (i64, usize) -> String
+you_said l =
+  | l is Some (d, n) = "You · answers in {wait_label d} ({n})"
+  | _                = "You".to_string ()
+
+-- The rows with the person's on top, when a wait touches [lo, hi] or one
+-- still waits.
+pub with_you : Vec Row -> &[Wait] -> i64 -> i64 -> Vec Row
+with_you rs ws lo hi =
+  open = ((ws.iter ()).filter (\w -> w.to.is_none ())).count ()
+  touch = (ws.iter ()).any (\w -> w.from <= hi && w.to.is_none_or (\t -> t >= lo))
+  | touch || open > 0 = (([Row::You open].into_iter ()).chain rs).collect ()
+  | _                 = rs
+
+-- The state with the Timeline's window changed.
+pub with_tl : Atlas -> Tl -> Atlas
+with_tl a tl = Atlas {
+  tl,
+  ...a
+}
+
+-- Nothing selected: the card closes.
+-- Nothing chosen: no selection, no rail's card.
+pub deselected : Atlas -> Atlas
+deselected a = Atlas {
+  selected = None,
+  tl = Tl { cause = None, ...a.tl },
+  ...a
+}
+
+test "a window is a length and a right edge; without one it is now"
+  tl = fresh ()
+  now = 10 * HOUR
+  assert_eq! \-> (left (&tl) now, right (&tl) now) \-> (6 * HOUR, 10 * HOUR)
+  assert_eq! \-> x_of (&tl) now 800.0 (8 * HOUR) \-> 400.0
+  assert_eq! \-> t_of (&tl) now 800.0 200.0 \-> 7 * HOUR
+  past = Tl {
+    span = HOUR,
+    end = Some (5 * HOUR),
+    top = 0.0,
+    card = None,
+    cause = None,
+    marks = (None, None),
+  }
+  assert_eq! \-> right (&past) now \-> 5 * HOUR
+
+test "a drag right goes back in time; dragged to now it follows again"
+  now = 10 * HOUR
+  back = panned (fresh ()) now 800.0 400.0
+  assert_eq! \-> back.end \-> Some (8 * HOUR)
+  assert_eq! \-> (panned back now 800.0 (-200.0)).end \-> Some (9 * HOUR)
+  assert_eq! \-> (panned back now 800.0 (-1000.0)).end \-> None
+  assert_eq! \-> (followed back).end \-> None
+
+test "the wheel zooms about the pointer; a window on now stays on now; the length has bounds"
+  now = 10 * HOUR
+  assert_eq! \-> span_label ((zoomed (fresh ()) now 800.0 400.0 3.0).span) \-> "2 h 3 min"
+  assert_eq! \-> (zoomed (fresh ()) now 800.0 400.0 3.0).end \-> None
+  past = Tl {
+    span = 4 * HOUR,
+    end = Some (8 * HOUR),
+    top = 0.0,
+    card = None,
+    cause = None,
+    marks = (None, None),
+  }
+  -- The time under the pointer (6 h, half way) stays half way.
+  z = zoomed past now 800.0 400.0 1.0
+  assert_eq! \-> z.span \-> 11520000
+  assert_eq! \-> t_of (&z) now 800.0 400.0 \-> 6 * HOUR
+  assert_eq! \-> (zoomed past now 800.0 400.0 100.0).span \-> SHORTEST
+  assert_eq! \-> (zoomed past now 800.0 400.0 (-100.0)).span \-> LONGEST
+  -- Zoomed out past now, it follows.
+  assert_eq! \-> (zoomed past now 800.0 0.0 (-10.0)).end \-> None
+
+test "a length reads in days, hours and minutes"
+  assert_eq! \-> [span_label (4 * HOUR), span_label (123 * MINUTE), span_label (45 * MINUTE), span_label (DAY + 6 * HOUR), span_label (2 * DAY)].to_vec () \-> ["4 h", "2 h 3 min", "45 min", "1 d 6 h", "2 d"].to_vec ()
+
+test "ticks are a readable step apart, on the local clock's whole steps; a day's start reads its date"
+  assert_eq! \-> step_for (4 * HOUR) 1200.0 \-> 30 * MINUTE
+  assert_eq! \-> step_for (4 * HOUR) 300.0 \-> 2 * HOUR
+  assert_eq! \-> step_for (365 * DAY) 100.0 \-> 7 * DAY
+  -- 2027-01-02 10:00 UTC; an hour east.
+  now = 1798884000000
+  tl = fresh ()
+  ts = ticks (&tl) now 1200.0 HOUR
+  assert_eq! \-> ts.len () \-> 8
+  assert_eq! \-> (ts.first ()).map (\t -> t.label.clone ()) \-> Some ("07:30".to_string ())
+  assert_eq! \-> (ts.last ()).map (\t -> t.label.clone ()) \-> Some ("11:00".to_string ())
+  assert! \-> ts.iter ().all (\t -> t.x > 0.0 && t.x <= 1200.0 && !t.day)
+  -- Across midnight the day is named.
+  night = ticks (&tl) (now + 13 * HOUR + 30 * MINUTE) 1200.0 HOUR
+  assert! \-> night.iter ().any (\t -> t.day && t.label == "Jan 3")
+  assert_eq! \-> day_label (now + HOUR) \-> "Jan 2"
+  assert_eq! \-> tick_label (now + HOUR) (2 * DAY) \-> "Jan 2"
+
+-- A session for the tests: `(id, state, since, host, props)`.
+@cfg test
+type Placed = (&'static str, &'static str, i64, &'static str, &'static [(&'static str, &'static str)])
+
+-- A graph of sessions for the tests.
+@cfg test
+fleet : &[Placed] -> Graph
+fleet ss =
+  mut g = Graph::default ()
+  ss.iter ().for_each (\s -> placed (&mut g) s.0 s.1 s.2 s.3 s.4)
+  g
+
+@cfg test
+placed : &mut Graph -> &str -> &str -> i64 -> &str -> &[(&str, &str)] -> ()
+placed g id state since host props =
+  h = "host:{host}"
+  g.nodes.insert (h.clone ()) (crate::model::node (&h) Kind::Host 0)
+  base = crate::commands::with_prop (&crate::model::node id Kind::Agent since) "state" state
+  n = props.iter ().fold base (\acc p -> crate::commands::with_prop (&acc) p.0 p.1)
+  g.nodes.insert (id.to_string ()) n
+  g.edges.insert ("e:{id}") (crate::model::edge (&"e:{id}") id (&h) "runs_on" since)
+  ()
+
+@cfg test
+turn : &mut Graph -> &str -> &str -> i64 -> ()
+turn g id owner since =
+  g.nodes.insert (id.to_string ()) (crate::commands::with_prop (&crate::model::node id (Kind::Other ("Turn".to_string ())) since) "session" owner)
+  ()
+
+test "a session is a thread from its first fact to its last, its turns' too; a live one runs to now"
+  mut g = fleet (&[("agent:a", "running", 10 * HOUR, "drakkar", &[]), ("agent:b", "stopped", 2 * HOUR, "drakkar", &[("ended", "prompt_input_exit")]), ("agent:sub", "stopped", 3 * HOUR, "drakkar", &[("subagent", "done")])])
+  turn (&mut g) "turn:b/1" "agent:b" (3 * HOUR)
+  turn (&mut g) "turn:b/2" "agent:b" (5 * HOUR)
+  turn (&mut g) "turn:a/0" "agent:a" (9 * HOUR)
+  log = [Delta { cursor = 1, at = 6 * HOUR, change = Change::NodeUp (crate::model::node "agent:b" Kind::Agent (2 * HOUR)) }].to_vec ()
+  ts = threads (&g) (&log) (12 * HOUR)
+  -- The subagent is its session's, not a thread.
+  assert_eq! \-> ts.len () \-> 2
+  a = (ts.iter ().find (\t -> t.id == "agent:a")).cloned ().expect "a"
+  b = (ts.iter ().find (\t -> t.id == "agent:b")).cloned ().expect "b"
+  assert_eq! \-> (a.from, a.to, a.live, a.end, a.host.clone ()) \-> (9 * HOUR, 12 * HOUR, true, Ending::Open, "host:drakkar".to_string ())
+  assert_eq! \-> (b.from, b.to, b.live, b.end) \-> (2 * HOUR, 6 * HOUR, false, Ending::Clean)
+
+test "a session its source says started earlier than its first fact starts then; its lane is named as its card is"
+  g = fleet (&[("agent:v", "running", 10 * HOUR, "drakkar", &[("started", "7200000"), ("title", "Fix the lanes")]), ("agent:w", "running", 10 * HOUR, "drakkar", &[("started", "soon")])])
+  ts = threads (&g) (&[]) (12 * HOUR)
+  seen = ((ts.iter ().map (\t -> (t.id.clone (), t.from, t.label.clone ()))).collect ()) : Vec (String, i64, String)
+  assert_eq! \-> seen \-> [("agent:v".to_string (), 2 * HOUR, "Fix the lanes".to_string ()), ("agent:w".to_string (), 10 * HOUR, crate::scene::session_title (&g.nodes["agent:w"]) (&[]))].to_vec ()
+test "how a session ended: a signal is killed, an error failed, the rest clean"
+  g = fleet (&[("agent:k", "stopped", HOUR, "drakkar", &[("ended", "signal 9 (SIGKILL)")]), ("agent:f", "ended", HOUR, "drakkar", &[("error", "rate limited")]), ("agent:c", "stopped", HOUR, "drakkar", &[])])
+  ends = ((["agent:k", "agent:f", "agent:c"].iter ()).map (\id -> ending_of (&g.nodes[*id]))).collect () : Vec Ending
+  assert_eq! \-> ends \-> [Ending::Killed, Ending::Failed, Ending::Clean].to_vec ()
+  names = ((ends.iter ()).map (\e -> ending_name (*e))).collect () : Vec (&str)
+  assert_eq! \-> names \-> ["killed", "failed", "clean"].to_vec ()
+  assert_eq! \-> ending_name Ending::Open \-> "open"
+
+test "rows: what touches the window, by host, who needs the person first, then the latest"
+  g = fleet (&[("agent:idle", "idle", 8 * HOUR, "mimir", &[]), ("agent:old", "stopped", HOUR, "drakkar", &[]), ("agent:done", "stopped", 7 * HOUR, "drakkar", &[]), ("agent:run", "running", 9 * HOUR, "drakkar", &[]), ("agent:wait", "waiting", 9 * HOUR, "mimir", &[])])
+  rs = rows (threads (&g) (&[]) (10 * HOUR)) (6 * HOUR) (10 * HOUR)
+  said = ((rs.iter ()).map (\r -> row_said r)).collect () : Vec String
+  -- The old session ended before the window: no row.
+  assert_eq! \-> said \-> (["host:mimir 2", "agent:wait", "agent:idle", "host:drakkar 2", "agent:run", "agent:done"].map (\s -> s.to_string ())).to_vec ()
+  assert_eq! \-> rows_h (&rs) \-> 2.0 * heading_h () + 4.0 * lane_h ()
+  -- Scrolled 40 px, in 70: the first lane (partly), the second.
+  seen = visible (&rs) 40.0 70.0
+  tops = ((seen.iter ()).map (\p -> (p.0, row_said (&p.1)))).collect () : Vec (f64, String)
+  assert_eq! \-> tops \-> [(-14.0, "agent:wait".to_string ()), (16.0, "agent:idle".to_string ()), (46.0, "host:drakkar 2".to_string ())].to_vec ()
+
+test "the lanes scroll within their height"
+  tl = fresh ()
+  assert_eq! \-> (scrolled tl (-50.0) 30.0).top \-> 30.0
+  assert_eq! \-> (scrolled tl 50.0 300.0).top \-> 0.0
+  assert_eq! \-> (scrolled (scrolled tl (-50.0) 300.0) 20.0 300.0).top \-> 30.0
+
+test "200 sessions over a week, 30 turns each: their threads, knots and the rows a frame shows are quick"
+  mut g = Graph::default ()
+  (0..200).for_each (\i -> placed (&mut g) (&"agent:{i}") (["running", "stopped", "idle", "waiting"][i % 4]) (i as i64 * 50 * MINUTE) (["drakkar", "mimir", "muninn"][i % 3]) (&[]))
+  (0..200).for_each (\i -> (0..30).for_each (\k -> turn (&mut g) (&"turn:{i}/{k}") (&"agent:{i}") (i as i64 * 50 * MINUTE + k as i64 * MINUTE)))
+  began = std::time::Instant::now ()
+  now = 7 * DAY
+  ts = threads (&g) (&[]) now
+  ks = knots (&g)
+  rs = rows (ts.clone ()) (now - 4 * HOUR) now
+  seen = visible (&rs) 0.0 800.0
+  took = began.elapsed ().as_millis ()
+  assert_eq! \-> (ts.len (), ks.len (), ks["agent:7"].len ()) \-> (200, 200, 30)
+  assert! \-> seen.len () <= 31
+  assert! \-> took < 250
+
+test "a session's knots are its turns and their tool calls, in time order; the zoom says which a lane shows"
+  mut g = fleet (&[("agent:a", "running", HOUR, "drakkar", &[])])
+  turn (&mut g) "turn:a/2" "agent:a" (3 * HOUR)
+  turn (&mut g) "turn:a/1" "agent:a" (2 * HOUR)
+  -- A tool call is its turn's, by part_of; a turn of no session is no knot.
+  call = crate::commands::with_prop (&crate::model::node "tool:a/1" (Kind::Other ("ToolCall".to_string ())) (2 * HOUR + MINUTE)) "tool" "Edit"
+  g.nodes.insert ("tool:a/1".to_string ()) (crate::commands::with_prop (&call) "target" "src/a.vlt")
+  g.edges.insert ("e:t".to_string ()) (crate::model::edge "e:t" "tool:a/1" "turn:a/1" "part_of" 0)
+  g.nodes.insert ("turn:lost".to_string ()) (crate::model::node "turn:lost" (Kind::Other ("Turn".to_string ())) HOUR)
+  ks = knots (&g)
+  mine = ((ks["agent:a"].iter ().map (\k -> (k.id.clone (), k.tool))).collect ()) : Vec (String, bool)
+  assert_eq! \-> mine \-> [("turn:a/1".to_string (), false), ("tool:a/1".to_string (), true), ("turn:a/2".to_string (), false)].to_vec ()
+  assert_eq! \-> ks.len () \-> 1
+  assert_eq! \-> ks["agent:a"][1].label \-> "Edit · src/a.vlt"
+  hour = Tl {
+    span = HOUR,
+    ...fresh ()
+  }
+  week = Tl {
+    span = 7 * DAY,
+    ...fresh ()
+  }
+  assert_eq! \-> [detail (&fresh ()) 1280.0, detail (&hour) 1280.0, detail (&week) 1280.0].to_vec () \-> [Detail::Turns, Detail::Tools, Detail::Bare].to_vec ()
+  tool = &ks["agent:a"][1]
+  assert! \-> shows Detail::Tools tool && !(shows Detail::Turns tool) && shows Detail::Turns (&ks["agent:a"][0]) && !(shows Detail::Bare (&ks["agent:a"][0]))
+
+@cfg test
+kn : &str -> f64 -> (f64, Knot)
+kn id x = (x, Knot {
+  id = id.to_string (),
+  session = "agent:a".to_string (),
+  at = 0,
+  tool = false,
+  label = id.to_string (),
+})
+
+test "crowded knots thin to one every 7 px; a press finds the nearest within reach"
+  ids = (((thinned ([kn "a" 10.0, kn "b" 13.0, kn "c" 18.0, kn "d" 40.0].to_vec ()) 7.0).iter ().map (\p -> p.1.id.clone ())).collect ()) : Vec String
+  assert_eq! \-> ids \-> ["a".to_string (), "c".to_string (), "d".to_string ()].to_vec ()
+  placed = ([kn "a" 10.0, kn "c" 18.0].iter ().map (\p -> (p.0, 20.0, p.1.clone ()))).collect () : Vec (f64, f64, Knot)
+  near = (knot_at (&placed) 16.0 22.0 7.0).map (\k -> k.id)
+  assert_eq! \-> near \-> Some ("c".to_string ())
+  assert_eq! \-> knot_at (&placed) 30.0 20.0 7.0 \-> None
+
+test "the selection opens its session's card: at a turn's time, or the session's own at its end; nothing else opens one"
+  mut g = fleet (&[("agent:a", "running", HOUR, "drakkar", &[])])
+  turn (&mut g) "turn:a/1" "agent:a" (2 * HOUR)
+  assert_eq! \-> opened (&g) (Some ("turn:a/1".to_string ())) \-> Some (("agent:a".to_string (), Some (2 * HOUR)))
+  assert_eq! \-> opened (&g) (Some ("agent:a".to_string ())) \-> Some (("agent:a".to_string (), None))
+  assert_eq! \-> [opened (&g) (Some ("host:drakkar".to_string ())), opened (&g) None].to_vec () \-> [None, None].to_vec ()
+  chosen = crate::state::select (crate::state::atlas 0 0 800.0 600.0) ("agent:a".to_string ())
+  assert_eq! \-> (deselected chosen).selected \-> None
+
+@cfg test
+asking : &mut Graph -> &str -> &str -> i64 -> ()
+asking g id session since =
+  g.nodes.insert (id.to_string ()) (crate::commands::with_prop (&crate::model::node id Kind::PermissionRequest since) "session" session)
+  ()
+
+@cfg test
+told : &str -> i64 -> i64 -> Vec Delta
+told id from to = [Delta { cursor = 1, at = from, change = Change::NodeUp (crate::model::node id Kind::PermissionRequest from) }, Delta { cursor = 2, at = to, change = Change::Gone (id.to_string ()) }].to_vec ()
+
+test "a request blocking two threads waits ahead of one blocking one; what a session burns counts too"
+  mut g = fleet (&[("agent:a", "running", HOUR, "drakkar", &[]), ("agent:sub", "running", HOUR, "drakkar", &[("subagent", "running")]), ("agent:b", "running", HOUR, "drakkar", &[])])
+  g.edges.insert ("e:sp".to_string ()) (crate::model::edge "e:sp" "agent:a" "agent:sub" "spawned" HOUR)
+  asking (&mut g) "perm:a" "agent:a" (5 * HOUR)
+  asking (&mut g) "perm:b" "agent:b" (3 * HOUR)
+  now = 6 * HOUR
+  none = BTreeMap::new ()
+  assert_eq! \-> (cost_of_delay (&g) (&none) "agent:a", cost_of_delay (&g) (&none) "agent:b") \-> (2.0, 1.0)
+  order = ((queue (&waits (&g) (&[]) now)).iter ().map (\w -> w.id.clone ())).collect () : Vec String
+  assert_eq! \-> order \-> ["perm:a".to_string (), "perm:b".to_string ()].to_vec ()
+  -- b spends $2 an hour: 1 × 3 is more than 2 × 1.
+  turn (&mut g) "turn:b/1" "agent:b" (5 * HOUR)
+  spent = crate::commands::with_prop (&crate::model::node "use:b" (Kind::Other ("Usage".to_string ())) (now - 10 * MINUTE)) "cost_micros" "2000000"
+  g.nodes.insert ("use:b".to_string ()) spent
+  g.edges.insert ("e:u".to_string ()) (crate::model::edge "e:u" "use:b" "turn:b/1" "part_of" now)
+  assert_eq! \-> (burns (&g) now).get ("agent:b") \-> Some (&2.0)
+  burnt = ((queue (&waits (&g) (&[]) now)).iter ().map (\w -> (w.id.clone (), w.cost))).collect () : Vec (String, f64)
+  assert_eq! \-> burnt \-> [("perm:b".to_string (), 3.0), ("perm:a".to_string (), 2.0)].to_vec ()
+
+test "a request waits from when it asked to when it was gone; the person answers in the median of those answered"
+  mut g = fleet (&[("agent:a", "waiting", HOUR, "drakkar", &[])])
+  asking (&mut g) "perm:open" "agent:a" (5 * HOUR)
+  log = [told "perm:c" HOUR (HOUR + 90000), told "perm:d" (2 * HOUR) (2 * HOUR + 10 * MINUTE), told "perm:e" (3 * HOUR) (3 * HOUR + 30000)].concat ()
+  ws = waits (&g) (&log) (6 * HOUR)
+  spans = ((ws.iter ()).map (\w -> (w.id.clone (), w.from, w.to))).collect () : Vec (String, i64, Option i64)
+  assert_eq! \-> spans \-> [("perm:c".to_string (), HOUR, Some (HOUR + 90000)), ("perm:d".to_string (), 2 * HOUR, Some (2 * HOUR + 10 * MINUTE)), ("perm:e".to_string (), 3 * HOUR, Some (3 * HOUR + 30000)), ("perm:open".to_string (), 5 * HOUR, None)].to_vec ()
+  assert_eq! \-> latency (&ws) 0 (6 * HOUR) \-> Some ((90000, 3))
+  assert_eq! \-> latency (&ws) (4 * HOUR) (6 * HOUR) \-> None
+  assert_eq! \-> [you_said (latency (&ws) 0 (6 * HOUR)), you_said None].to_vec () \-> ["You · answers in 1 min 30 s (3)".to_string (), "You".to_string ()].to_vec ()
+  assert_eq! \-> [wait_label 40000, wait_label 90000, wait_label (25 * MINUTE), wait_label (2 * MINUTE)].to_vec () \-> ["40 s".to_string (), "1 min 30 s".to_string (), "25 min".to_string (), "2 min".to_string ()].to_vec ()
+  -- The person's row tops the lanes while a wait touches the window or one waits.
+  rs = [Row::Heading ("host:drakkar".to_string ()) 0].to_vec ()
+  topped = ((with_you (rs.clone ()) (&ws) (4 * HOUR) (6 * HOUR)).iter ().map (\r -> row_said r)).collect () : Vec String
+  assert_eq! \-> topped \-> ["you 1".to_string (), "host:drakkar 0".to_string ()].to_vec ()
+  answered = (((ws.iter ()).filter (\w -> w.to.is_some ())).cloned ()).collect () : Vec Wait
+  assert_eq! \-> with_you (rs.clone ()) (&answered) (4 * HOUR) (6 * HOUR) \-> rs
+  assert_eq! \-> row_h (&Row::You 0) \-> 40.0
+test "a card opens right of what it is open at, else left; under its lane, inside the box"
+  assert_eq! \-> card_rect 100.0 50.0 1300.0 800.0 \-> (112.0, 50.0, 440.0, 560.0)
+  assert_eq! \-> card_rect 1200.0 700.0 1300.0 800.0 \-> (748.0, 232.0, 440.0, 560.0)
+  -- A small box: the card is as large as it can be, at its top left.
+  assert_eq! \-> card_rect 50.0 50.0 300.0 200.0 \-> (8.0, 8.0, 284.0, 184.0)
+
+@cfg test
+row_said : &Row -> String
+row_said r =
+  | r is Row::Heading h n = "{h} {n}"
+  | r is Row::Lane t      = t.id.clone ()
+  | r is Row::You n       = "you {n}"
+  | r is Row::Cause c n _ = "cause {c} {n}"
+
+-- Session `s` editing file:a.vlt at `t`, through a turn and a tool call.
+@cfg test
+edit : &mut Graph -> &str -> i64 -> ()
+edit g s t =
+  tn = "turn:{s}"
+  tool = "tool:{s}"
+  turn g (&tn) (&"agent:{s}") t
+  g.edges.insert ("e:{s}/t") (crate::model::edge (&"e:{s}/t") (&tn) (&"agent:{s}") "part_of" t)
+  g.nodes.insert (tool.clone ()) (crate::model::node (&tool) (Kind::Other ("ToolCall".to_string ())) t)
+  g.edges.insert ("e:{s}/p") (crate::model::edge (&"e:{s}/p") (&tool) (&tn) "part_of" t)
+  g.edges.insert ("e:{s}/e") (crate::model::edge (&"e:{s}/e") (&tool) "file:a.vlt" "edited" t)
+  ()
+
+test "two live sessions editing a file collide at the later edit; a stopped one does not count, nor one alone"
+  mut g = fleet (&[("agent:a", "running", HOUR, "drakkar", &[]), ("agent:b", "idle", HOUR, "drakkar", &[]), ("agent:c", "stopped", HOUR, "drakkar", &[])])
+  g.nodes.insert ("file:a.vlt".to_string ()) (crate::model::node "file:a.vlt" (Kind::Other ("File".to_string ())) HOUR)
+  edit (&mut g) "a" (2 * HOUR)
+  assert_eq! \-> collisions (&g) (&crate::layout::live_uses (&g)) \-> Vec::new ()
+  edit (&mut g) "b" (3 * HOUR)
+  edit (&mut g) "c" (4 * HOUR)
+  cs = collisions (&g) (&crate::layout::live_uses (&g))
+  seen = ((cs.iter ()).map (\c -> (c.thing.clone (), c.at, c.sessions.clone ()))).collect () : Vec (String, i64, Vec String)
+  assert_eq! \-> seen \-> [("file:a.vlt".to_string (), 3 * HOUR, ["agent:a".to_string (), "agent:b".to_string ()].to_vec ())].to_vec ()
+  said = "{cs[0].label} · 2 sessions"
+  assert_eq! \-> collision_said (&cs[0]) \-> said
+
+test "the tide is what was spent in each bucket as dollars an hour; the budget sums its nodes; a thread thickens with its burn"
+  spends = [(10 * MINUTE, 500000), (20 * MINUTE, 250000), (70 * MINUTE, 1000000), (2 * HOUR, 9)].to_vec ()
+  t = tide (&spends) 0 (2 * HOUR) HOUR
+  assert_eq! \-> t \-> [(0, 0.75), (HOUR, 1.0)].to_vec ()
+  half = tide (&spends) 0 HOUR (30 * MINUTE)
+  assert_eq! \-> half \-> [(0, 1.5), (30 * MINUTE, 0.0)].to_vec ()
+  assert_eq! \-> dollars_in (&spends) 0 (3 * HOUR) \-> 1.750009
+  assert_eq! \-> bucket_for (4 * HOUR) \-> 15 * MINUTE
+  assert_eq! \-> bucket_for (48 * HOUR) \-> 3 * HOUR
+  mut g = fleet (&[("agent:a", "running", HOUR, "drakkar", &[])])
+  assert_eq! \-> budget (&g) \-> None
+  g.nodes.insert ("budget:a".to_string ()) (with_props (crate::model::node "budget:a" (Kind::Other ("Budget".to_string ())) 0) (&[("dollars_per_hour", "2")]))
+  g.nodes.insert ("budget:b".to_string ()) (with_props (crate::model::node "budget:b" (Kind::Other ("Budget".to_string ())) 0) (&[("dollars_per_hour", "0.5")]))
+  assert_eq! \-> budget (&g) \-> Some 2.5
+  g.nodes.insert ("use:1".to_string ()) (with_props (crate::model::node "use:1" (Kind::Other ("Usage".to_string ())) (2 * HOUR)) (&[("cost_micros", "300000")]))
+  assert_eq! \-> spent (&g) \-> [(2 * HOUR, 300000)].to_vec ()
+  assert_eq! \-> tide_said 0.9 0.9 (Some 2.0) \-> "burn $0.90/h · $0.90 in the window · budget $2.00/h"
+  assert_eq! \-> tide_said 0.0 1.25 None \-> "burn $0.00/h · $1.25 in the window"
+  assert_eq! \-> thickness 0.0 \-> 3.0
+  assert_eq! \-> thickness 1.0 \-> 7.0
+  assert_eq! \-> thickness 10.0 \-> 9.0
+
+@cfg test
+with_props : Node -> &[(&str, &str)] -> Node
+with_props n ps =
+  mut out = n
+  out.props.extend (ps.iter ().map (\p -> (p.0.to_string (), p.1.to_string ())))
+  out
+
+test "a session's cause is vpilot's, else its equilibrium work tree's pull request; a rail says it as NAME#N"
+  said = with_props (crate::model::node "agent:a" Kind::Agent 0) (&[("origin", "equilibrium"), ("cause", "https://github.com/o/r/pull/7")])
+  assert_eq! \-> provenance_of (&said) \-> ("equilibrium".to_string (), "https://github.com/o/r/pull/7".to_string ())
+  dir = with_props (crate::model::node "agent:b" Kind::Agent 0) (&[("dir", "/var/lib/equilibrium/work/Industrial--id_vverify--fix-3-2/")])
+  assert_eq! \-> provenance_of (&dir) \-> ("equilibrium".to_string (), "https://github.com/Industrial/id_vverify/pull/3".to_string ())
+  person = with_props (crate::model::node "agent:c" Kind::Agent 0) (&[("dir", "/home/tom/.dotfiles"), ("origin", "person")])
+  assert_eq! \-> provenance_of (&person) \-> ("person".to_string (), String::new ())
+  assert_eq! \-> [fixing "/w/o--r-fix-12", fixing "/w/o--r--fix-", fixing "/w/--r--fix-1", fixing "/w/plain"].to_vec () \-> [Some ("https://github.com/o/r/pull/12".to_string ()), None, None, None].to_vec ()
+  assert_eq! \-> cause_said "https://github.com/Industrial/id_vgateway/pull/12" \-> "id_vgateway#12"
+  assert_eq! \-> cause_said "refs/heads/main" \-> "refs/heads/main"
+
+test "threads of one cause run together under its rail, earliest first, where the first of them would be; a lone one has none"
+  rs = rows ([cause_thread "a" "pr1" 50, cause_thread "b" "" 10, cause_thread "c" "pr1" 20, cause_thread "d" "pr2" 30].to_vec ()) 0 200
+  said = ((rs.iter ()).map (\r -> row_said r)).collect () : Vec String
+  assert_eq! \-> said \-> (["host:d 4", "cause pr1 2", "c", "a", "b", "d"].map (\s -> s.to_string ())).to_vec ()
+
+@cfg test
+cause_thread : &str -> &str -> i64 -> Thread
+cause_thread id cause from = Thread {
+  id = id.to_string (),
+  label = id.to_string (),
+  host = "host:d".to_string (),
+  state = "idle".to_string (),
+  from,
+  to = 100,
+  live = true,
+  end = Ending::Open,
+  origin = String::new (),
+  cause = cause.to_string (),
+  purpose = "fix it".to_string (),
+}
+
+test "marks: the first, then the second, a third starts again; the diff between them says what started, ended, was spent and merged"
+  assert_eq! \-> marked (None, None) 5 \-> (Some 5, None)
+  assert_eq! \-> marked (Some 5, None) 9 \-> (Some 5, Some 9)
+  assert_eq! \-> marked (Some 5, Some 9) 2 \-> (Some 2, None)
+  a = cause_thread "a" "" 10
+  b = Thread { live = false, to = 40, ...cause_thread "b" "" 5 }
+  c = cause_thread "c" "" 60
+  spends = [(20, 250000), (50, 1000000)].to_vec ()
+  pr = crate::model::node "pr:1" (Kind::Other ("PullRequest".to_string ())) 0
+  merged = Delta { cursor = 1, at = 30, change = Change::NodeUp (with_props pr (&[("state", "merged")])) }
+  d = diff_of (&[a, b, c].to_vec ()) (&spends) (&[merged.clone ()].to_vec ()) 45 0
+  assert_eq! \-> (d.lo, d.hi, d.started.clone (), d.ended.clone (), d.merged) \-> (0, 45, ["a".to_string (), "b".to_string ()].to_vec (), ["b".to_string ()].to_vec (), 1)
+  assert_eq! \-> diff_said (&d) \-> "started 2 · ended 1 · spent $0.25 · merged 1"
+  assert_eq! \-> (log_at (&[merged].to_vec ()) 29).len () \-> 0
+
+test "the attention debt: each open wait's minutes times its cost; the meter fills at a minute, five, twenty and more; today is since local midnight"
+  w = \from to cost -> Wait { id = "p".to_string (), session = "s".to_string (), label = "l".to_string (), from, to, cost }
+  ws = [w 0 None 2.0, w (3 * MINUTE) None 1.0, w 0 (Some MINUTE) 9.0].to_vec ()
+  assert_eq! \-> debt (&ws) (6 * MINUTE) \-> 15.0
+  assert_eq! \-> [debt_level 0.0, debt_level 0.5, debt_level 3.0, debt_level 15.0, debt_level 60.0].to_vec () \-> [0, 1, 2, 3, 4].to_vec ()
+  spends = [(DAY - HOUR, 1000000), (DAY + HOUR, 500000)].to_vec ()
+  assert_eq! \-> today (&spends) (DAY + 2 * HOUR) 0 \-> 0.5
+  assert_eq! \-> today (&spends) (DAY + 2 * HOUR) (2 * HOUR) \-> 1.5

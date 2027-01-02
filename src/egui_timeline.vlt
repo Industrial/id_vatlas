@@ -1,0 +1,962 @@
+-- The egui shell's Timeline view (`ViewMode::Timeline`,
+-- docs/decisions/0004-timeline.md): what the canvas's box holds in its
+-- place. Its heading (the title, the window's length, the keys), the time
+-- axis with its ticks, the grid under it, and the now edge at the right;
+-- Now, while the window is left in the past.
+--
+-- Where a time is and how the window moves are src/timeline.vlt's; the
+-- wheel and a drag go through the hub.
+
+import std::collections::BTreeMap
+import std::sync::{Arc, Mutex}
+
+import crate::egui_box::{Part, Piece, piece, word}
+import crate::egui_edge::{Hub, changed}
+import crate::egui_ids::{el, named, saying}
+import crate::egui_look::colour
+import crate::egui_paint::{area, pos, stroke, text_on}
+import crate::icons::Icon
+import crate::model::{Delta, state_of}
+import crate::scene::Align
+import crate::state::Atlas
+import crate::theme::{accent, accentbg, bg, faint, fg, green, line, line2, mute, panel, red}
+import crate::timeline::{Collision, Detail, Diff, Ending, HOUR, MINUTE, diff_of, diff_said, log_at, marked, t_of, cause_h, cause_key, cause_said, Knot, Row, Thread, Tl, Wait, bucket_for, budget, burns, card_rect, collision_said, collisions, dollars_in, spent, thickness, tide, tide_said, deselected, detail, ending_name, followed, heading_h, knot_at, knots, lane_h, latency, left, opened, panned, queue, right, rows, rows_h, scrolled, shows, span_label, thinned, threads, ticks, visible, waits, with_tl, with_you, x_of, you_said, zoomed}
+
+-- The heading's height, and the axis band's under it.
+pub head_h : f64
+head_h = 46.0
+
+pub axis_h : f64
+axis_h = 28.0
+
+-- Room right of the now edge, for its label.
+pub margin : f64
+margin = 64.0
+
+-- The clock the view reads: the window's, and never before the latest
+-- time the source has told of (a given state's clock may be behind it).
+pub now_of : &Hub -> &Atlas -> i64
+now_of hub a = (hub.wiring.clock.0.now_ms () as i64).max a.latest
+
+-- The width time runs across in a box `w` wide.
+pub run_w : f64 -> f64
+run_w w = (w - margin ()).max 1.0
+
+-- The Timeline in `rect`, from the state; the wheel and a drag go through
+-- the hub, a rewind through History's (`asked`: the last one asked for).
+pub shown : &mut egui::Ui -> &Hub -> &Arc (Mutex u64) -> &Atlas -> egui::Rect -> ()
+shown ui hub asked a rect =
+  now = now_of hub a
+  x = f64::from rect.min.x
+  y = f64::from rect.min.y
+  w = f64::from (rect.width ())
+  h = f64::from (rect.height ())
+  tw = run_w w
+  off = crate::wiring::zone_offset_ms now
+  named ui rect (&el "timeline" "div" "timeline")
+  painter = ui.painter ().with_clip_rect rect
+  _ = painter.add (egui::Shape::rect_filled rect 0.0 (colour (bg ())))
+  -- The sessions in the window, as rows; the lanes' box scrolls them. While
+  -- rewound, as they were then: the graph then, the log up to then.
+  g = crate::state::shown a
+  then = a.as_of.unwrap_or now
+  past = a.as_of.map (\t -> log_at (&a.log) t)
+  log = (past.as_deref ()).unwrap_or (&a.log)
+  ws = waits g log then
+  q = queue (&ws)
+  ts_all = threads g log then
+  rs = with_you (rows (ts_all.clone ()) (left (&a.tl) now) (right (&a.tl) now)) (&ws) (left (&a.tl) now) (right (&a.tl) now)
+  lanes_h = h - head_h () - axis_h ()
+  most = rows_h (&rs) - lanes_h
+  -- Time: the axis band and the lanes under it take the wheel and a drag;
+  -- the now edge's handle, over them, a drag of its own.
+  band = area x (y + head_h ()) w (h - head_h ())
+  press = took ui hub band now tw most
+  replayed ui hub asked (area (x + x_of (&a.tl) now tw then - 6.0) (y + head_h ()) 72.0 (axis_h ())) (&a.tl) now tw x a.as_of
+  ts = ticks (&a.tl) now tw off
+  axis = area x (y + head_h ()) w (axis_h ())
+  _ = painter.add (egui::Shape::rect_filled axis 0.0 (colour (panel ())))
+  named ui axis (&el "tl-axis" "div" "axis")
+  -- The tide: what the fleet spent, as bars along the axis's foot, and the budget over them.
+  spends = spent g
+  limit = budget g
+  tide_drawn (&painter) ui (&tide (&spends) (left (&a.tl) now) (right (&a.tl) now) (bucket_for a.tl.span)) limit (&a.tl) now tw x (y + head_h () + axis_h ())
+  lanes = area x (y + head_h () + axis_h ()) w lanes_h
+  named ui lanes (&saying (el "tl-lanes" "div" "lanes") (&order_of (&rs)))
+  now_x = x_of (&a.tl) now tw now
+  ts.iter ().for_each (\t -> tick_drawn (&painter) ui t x (y + head_h ()) (f64::from rect.max.y) now_x)
+  _ = painter.add (egui::Shape::line_segment ([pos x (y + head_h () + axis_h () - 0.5), pos (x + w) (y + head_h () + axis_h () - 0.5)]) (stroke 1.0 (line ())))
+  in_lanes = ui.painter ().with_clip_rect lanes
+  ly = y + head_h () + axis_h ()
+  seen = visible (&rs) (a.tl.top.min (most.max 0.0)) lanes_h
+  bs = burns g now
+  seen.iter ().for_each (\p -> row_drawn (&in_lanes) ui g (&bs) (&a.tl) now tw x (ly + p.0) w (&p.1))
+  -- The person's row: their waits, tied to their threads; what still waits
+  -- lines up at the now edge.
+  asks = you_drawn (&in_lanes) ui (&seen) (&ws) (&q) (&a.tl) now tw x ly w
+  -- The knots the zoom shows, over the lanes; a press picks one (or a lane).
+  placed = placed_knots (&seen) (&knots g) (detail (&a.tl) tw) (&a.tl) now tw x ly
+  placed.iter ().for_each (\p -> knot_drawn (&in_lanes) ui p (a.selected.as_deref () == Some (p.2.id.as_str ())))
+  -- Live sessions sharing a file or branch: where the last one touched it.
+  (collisions g (&a.layout.uses)).iter ().for_each (\c -> collision_drawn (&in_lanes) ui (&seen) c (&a.tl) now tw x ly)
+  -- The marks on the axis, down the lanes.
+  marks_drawn (&painter) ui (&a.tl) now tw off x (y + head_h ()) (f64::from rect.max.y)
+  pressed hub (hit_at (&seen) (&placed) (&asks) ly (press.filter (\q -> lanes.contains (pos q.0 q.1))))
+  -- A click on the axis drops a mark there.
+  | (press.filter (\q -> axis.contains (pos q.0 q.1))) is Some q =
+    t = t_of (&a.tl) now tw (q.0 - x)
+    changed hub (move \s -> with_tl (s.clone ()) (Tl { marks = marked s.tl.marks t, ...s.tl }))
+  now_drawn (&painter) ui (&a.tl) now tw off x (y + head_h ()) (f64::from rect.max.y)
+  -- Nothing in the window: said, faintly.
+  | rs.is_empty () =
+    _ = painter.add (text_on (ui.ctx ()) "No sessions in this window" (x + tw / 2.0) (y + head_h () + axis_h () + 40.0) 12.0 (faint ()) 400 Align::Centre false)
+  head = crate::egui_box::shown ui (&head_piece (&a.tl) (&tide_said (dollars_in (&spends) (now - HOUR) now) (dollars_in (&spends) (left (&a.tl) now) (right (&a.tl) now)) limit) w) (area x y w (head_h ()))
+  _ = painter.add (egui::Shape::line_segment ([pos x (y + head_h () - 0.5), pos (x + w) (y + head_h () - 0.5)]) (stroke 1.0 (line ())))
+  follow =
+    | a.tl.end.is_some () = crate::egui_box::shown ui (&follow_piece ()) (area (x + tw - 96.0) (y + head_h () + axis_h () + 12.0) 84.0 28.0)
+    | _ = None
+  clicked hub (head.or follow)
+  -- The open card: placed beside what it is open at, then drawn there.
+  want = card_placed (opened g (a.selected.clone ())) (&seen) (&a.tl) now tw w lanes_h
+  | a.tl.card != want = changed hub (move \s -> with_tl (s.clone ()) (Tl { card = want, ...s.tl }))
+  | want is Some r && a.tl.card == want = card_drawn ui hub a rect r
+  tip_drawn ui (&painter) (&placed) (ui.input (\i -> i.pointer.hover_pos ())) lanes off
+  -- A pressed rail's card: what caused its threads, what they are for, each attempt.
+  cause_card_drawn ui (&rs) (&seen) (&a.tl) x ly
+  -- Two marks: what changed between them, in a panel at the lanes' top right
+  -- (under Now and Live).
+  diffed ui hub (&a.tl) (&ts_all) (&spends) log off (x + w - diff_w () - 16.0) (ly + 48.0)
+  -- Rewound: the time every view shows, and the way back to live.
+  | a.as_of is Some t =
+    back = then_drawn (&painter) ui (&a.tl) now tw off x (y + head_h ()) (f64::from rect.max.y) t
+    | back = crate::egui_history::went_live hub asked
+  ()
+  ()
+
+-- A rail's card under its rail (`tl-cause-card`): the cause, what it is
+-- for, and each attempt, its state and how long it ran.
+cause_card_drawn : &mut egui::Ui -> &[Row] -> &[(f64, Row)] -> &Tl -> f64 -> f64 -> ()
+cause_card_drawn ui rs seen tl left top =
+  at = tl.cause.and_then (\key -> (seen.iter ()).find (\p -> matches!(&p.1, Row::Cause (k, _, _) if cause_key (k) == key)))
+  | at is Some p =
+    | (&p.1) is Row::Cause c n purpose =
+      attempts = ((rs.iter ()).filter_map (\r -> attempt_of r c)).collect () : Vec Thread
+      card = cause_piece c (*n) purpose (&attempts)
+      (cw, ch) = crate::egui_box::size_of (ui.ctx ()) (&card)
+      _ = ui.painter ().add (egui::Shape::rect_filled ((area (left + 16.0) (top + p.0 + cause_h ()) cw ch).expand 6.0) 14.0 (egui::Color32::from_black_alpha 90))
+      _ = crate::egui_box::shown ui (&card) (area (left + 16.0) (top + p.0 + cause_h ()) cw ch)
+    | _ = ()
+  | _ = ()
+  ()
+
+-- How wide a rail's card's lines are.
+pub cause_card_w : f64
+cause_card_w = 400.0
+
+-- A line of the card, held to its left edge (a column centres its parts).
+flush : Part -> Part
+flush w = Part::Sub (Piece {
+  wide = Some (cause_card_w ()),
+  ...piece (el "" "span" "line") ([w, Part::Grow].to_vec ())
+})
+
+attempt_of : &Row -> &str -> Option Thread
+attempt_of r c =
+  | r is Row::Lane t && t.cause == c = Some (t.clone ())
+  | _ = None
+
+pub cause_piece : &str -> usize -> &str -> &[Thread] -> Piece
+cause_piece c n purpose attempts =
+  head = [flush (word (&"{cause_said c} · {n} attempts") 12.5 700 (fg ())), flush (word c 11.0 400 (faint ()))].to_vec ()
+  said =
+    | purpose.is_empty () = Vec::new ()
+    | _                   = [flush (word purpose 11.5 500 (mute ()))].to_vec ()
+  each = ((attempts.iter ()).map (\t -> flush (word (&"{t.label} · {t.state} · {span_label (t.to - t.from)}") 11.5 400 (fg ())))).collect () : Vec Part
+  Piece {
+    down = true,
+    wide = Some (cause_card_w () + 24.0),
+    pad = (12.0, 10.0, 12.0, 10.0),
+    gap = 6.0,
+    fill = panel (),
+    line = line2 (),
+    radius = 8.0,
+    ...piece (el "tl-cause-card" "div" "cause-card") ((((head.into_iter ()).chain said).chain each).collect ())
+  }
+
+-- A rail: what caused the threads under it and how many they are, the
+-- line down their left edge (`tl-cause:CAUSE`).
+cause_drawn : &egui::Painter -> &egui::Ui -> f64 -> f64 -> f64 -> &str -> usize -> &str -> bool -> ()
+cause_drawn painter ui left top w c n purpose open =
+  said = "{cause_said c} · {n} attempts"
+  kind =
+    | open = "cause open"
+    | _    = "cause"
+  named ui (area left top w (cause_h ())) (&saying (el (&"tl-cause:{c}") "div" kind) (&said))
+  _ = painter.add (egui::Shape::line_segment ([pos (left + 8.0) (top + cause_h () / 2.0), pos (left + 8.0) (top + cause_h () + (n as f64) * lane_h () - lane_h () / 2.0)]) (stroke 2.0 (accent ())))
+  _ = painter.add (egui::Shape::circle_filled (pos (left + 8.0) (top + cause_h () / 2.0)) 3.5 (colour (accent ())))
+  _ = painter.add (text_on (ui.ctx ()) (&said) (left + 18.0) (top + cause_h () / 2.0) 11.0 (accent ()) 600 Align::Start false)
+  | !purpose.is_empty () =
+    _ = painter.add (text_on (ui.ctx ()) purpose (left + 30.0 + crate::egui_paint::measured (ui.ctx ()) (&said) 11.0 600) (top + cause_h () / 2.0) 11.0 (faint ()) 400 Align::Start false)
+  ()
+-- A tick: its rule down the view, its words on the axis, unless they would
+-- run into the now edge's (`now_x`, in the box's pixels).
+tick_drawn : &egui::Painter -> &egui::Ui -> &crate::timeline::Tick -> f64 -> f64 -> f64 -> f64 -> ()
+tick_drawn painter ui t left top bottom now_x =
+  tx = (left + t.x).round () + 0.5
+  rule_c =
+    | t.day = line2 ()
+    | _     = line ()
+  _ = painter.add (egui::Shape::line_segment ([pos tx (top + axis_h () - 6.0), pos tx bottom]) (stroke 1.0 rule_c))
+  words_c =
+    | t.day = fg ()
+    | _     = mute ()
+  | !(label_clashes t.x now_x) =
+    _ = painter.add (text_on (ui.ctx ()) (&t.label) (tx + 5.0) (top + axis_h () / 2.0) 11.0 words_c 400 Align::Start false)
+    named ui (area (tx - 2.0) top 40.0 (axis_h ())) (&saying (el (&"tl-tick:{t.label}") "span" "tick") (&t.label))
+  ()
+
+-- Replay ---------------------------------------------------------------------------
+
+-- The now edge's handle on the axis (`tl-now-handle`): dragged back, every
+-- view rewinds to the time under it (History's rewind, once a minute
+-- moved); dragged to the now edge, live again.
+replayed : &egui::Ui -> &Hub -> &Arc (Mutex u64) -> egui::Rect -> &Tl -> i64 -> f64 -> f64 -> Option i64 -> ()
+replayed ui hub asked handle tl now tw x0 was =
+  named ui handle (&el "tl-now-handle" "div" "handle")
+  resp = ui.interact handle (egui::Id::new "vatlas-timeline-now") (egui::Sense::drag ())
+  at = ((resp.dragged () || resp.drag_stopped ()).then_some (resp.interact_pointer_pos ())).flatten ()
+  | at is Some q =
+    replay hub asked (t_of tl now tw (f64::from q.x - x0)) now was
+  ()
+
+-- Where a replay goes for time `t`: live at (or within a minute of) now,
+-- else back to `t` unless it is already there, to the minute.
+pub replay : &Hub -> &Arc (Mutex u64) -> i64 -> i64 -> Option i64 -> ()
+replay hub asked t now was =
+  | t >= now - MINUTE && was.is_some () = crate::egui_history::went_live hub asked
+  | t < now - MINUTE && (was.map (\w -> w / MINUTE)) != Some (t / MINUTE) = crate::egui_history::rewind hub asked t
+  ()
+
+-- Rewound to `t`: its line down the view in the waiting colour, "then
+-- HH:MM" on the axis (`tl-then`), and Live (`tl-live`); whether Live was
+-- pressed.
+then_drawn : &egui::Painter -> &mut egui::Ui -> &Tl -> i64 -> f64 -> i64 -> f64 -> f64 -> f64 -> i64 -> bool
+then_drawn painter ui tl now tw off left top bottom t =
+  tx = (left + x_of tl now tw t).round () - 0.5
+  amber = crate::egui_columns::tone_colour "waiting"
+  _ = painter.add (egui::Shape::line_segment ([pos tx top, pos tx bottom]) (stroke 2.0 amber))
+  said = "then {(crate::model::clock (t + off))}"
+  named ui (area (tx - 4.0) top 8.0 (bottom - top)) (&saying (el "tl-then" "div" "then") (&said))
+  _ = painter.add (egui::Shape::rect_filled (area (tx + 2.0) (top + 4.0) (crate::egui_paint::measured (ui.ctx ()) (&said) 11.0 600 + 8.0) (axis_h () - 8.0)) 4.0 (colour (panel ())))
+  _ = painter.add (text_on (ui.ctx ()) (&said) (tx + 6.0) (top + axis_h () / 2.0) 11.0 amber 600 Align::Start false)
+  (crate::egui_box::shown (&mut *ui) (&live_piece ()) (area (left + tw - 96.0) (top + axis_h () + 12.0) 84.0 28.0)).is_some ()
+
+-- Live: back from a rewind.
+pub live_piece : Piece
+live_piece = Piece {
+  el = el "tl-live" "button" "btn live",
+  parts = [word "Live" 12.0 600 (accent ()), Part::Grow, Part::Glyph Icon::Forward 14.0 (accent ())].to_vec (),
+  ...follow_piece ()
+}
+
+-- Marks and the diff ---------------------------------------------------------------
+
+-- The marks in the window: a dashed line down the view, A and B on the axis
+-- (`tl-mark:a`, `tl-mark:b`, their times).
+marks_drawn : &egui::Painter -> &egui::Ui -> &Tl -> i64 -> f64 -> i64 -> f64 -> f64 -> f64 -> ()
+marks_drawn painter ui tl now tw off left top bottom =
+  each = [("a", "A", tl.marks.0), ("b", "B", tl.marks.1)].to_vec ()
+  each.iter ().for_each (\m -> mark_drawn painter ui tl now tw off left top bottom m.0 m.1 m.2)
+  ()
+
+mark_drawn : &egui::Painter -> &egui::Ui -> &Tl -> i64 -> f64 -> i64 -> f64 -> f64 -> f64 -> &str -> &str -> Option i64 -> ()
+mark_drawn painter ui tl now tw off left top bottom key name at =
+  | at is Some t && x_of tl now tw t >= 0.0 && x_of tl now tw t <= tw =
+    mx = (left + x_of tl now tw t).round () + 0.5
+    _ = painter.add (egui::Shape::dashed_line (&[pos mx top, pos mx bottom]) (stroke 1.0 (fg ())) 3.0 3.0)
+    _ = painter.add (egui::Shape::circle_filled (pos mx (top + axis_h () - 7.0)) 7.0 (colour (fg ())))
+    _ = painter.add (text_on (ui.ctx ()) name mx (top + axis_h () - 7.0) 9.5 (bg ()) 700 Align::Centre false)
+    named ui (area (mx - 7.0) (top + axis_h () - 14.0) 14.0 14.0) (&saying (el (&"tl-mark:{key}") "span" "mark") (&crate::model::clock (t + off)))
+  ()
+
+-- How wide the diff panel is.
+pub diff_w : f64
+diff_w = 340.0
+
+-- With two marks, what changed between them (`tl-diff`): their times and
+-- length, a line of counts (`tl-diff-said`), who started and who ended;
+-- × (`tl-diff-close`) lifts both marks.
+diffed : &mut egui::Ui -> &Hub -> &Tl -> &[Thread] -> &[(i64, u64)] -> &[Delta] -> i64 -> f64 -> f64 -> ()
+diffed ui hub tl ts spends log off left top =
+  | tl.marks is (Some a, Some b) =
+    d = diff_of ts spends log a b
+    p = diff_piece (&d) off
+    (pw, ph) = crate::egui_box::size_of (ui.ctx ()) (&p)
+    _ = ui.painter ().add (egui::Shape::rect_filled ((area left top pw ph).expand 6.0) 14.0 (egui::Color32::from_black_alpha 90))
+    hit = crate::egui_box::shown ui (&p) (area left top pw ph)
+    | hit.as_deref () == Some "tl-diff-close" = changed hub (\s -> with_tl (s.clone ()) (Tl { marks = (None, None), ...s.tl }))
+  | _ = ()
+  ()
+
+pub diff_piece : &Diff -> i64 -> Piece
+diff_piece d off =
+  head = "{crate::model::clock (d.lo + off)} → {crate::model::clock (d.hi + off)} · {span_label (d.hi - d.lo)}"
+  close = Piece {
+    pad = (6.0, 0.0, 6.0, 0.0),
+    high = Some 20.0,
+    radius = 4.0,
+    clicks = true,
+    ...piece (el "tl-diff-close" "button" "btn close") ([word "×" 14.0 600 (mute ())].to_vec ())
+  }
+  top = Part::Sub (Piece {
+    wide = Some (diff_w () - 24.0),
+    ...piece (el "" "div" "line") ([word (&head) 12.5 700 (fg ()), Part::Grow, Part::Sub close].to_vec ())
+  })
+  said = Part::Sub (Piece {
+    wide = Some (diff_w () - 24.0),
+    ...piece (el "tl-diff-said" "div" "said") ([word (&diff_said d) 11.5 500 (mute ()), Part::Grow].to_vec ())
+  })
+  who = ((d.started.iter ()).map (\s -> diff_line (&"+ {s}") (green ()))).chain ((d.ended.iter ()).map (\s -> diff_line (&"− {s}") (faint ())))
+  Piece {
+    down = true,
+    wide = Some (diff_w ()),
+    pad = (12.0, 10.0, 12.0, 10.0),
+    gap = 6.0,
+    fill = panel (),
+    line = line2 (),
+    radius = 8.0,
+    ...piece (el "tl-diff" "div" "diff") ((([top, said].into_iter ()).chain who).collect ())
+  }
+
+diff_line : &str -> crate::theme::Rgba -> Part
+diff_line t c = Part::Sub (Piece {
+  wide = Some (diff_w () - 24.0),
+  ...piece (el "" "div" "line") ([word t 11.5 400 c, Part::Grow].to_vec ())
+})
+
+-- Whether a tick's words (about 44 px from it) run into the now edge's.
+pub label_clashes : f64 -> f64 -> bool
+label_clashes x now_x = x < now_x && now_x - x < 48.0
+
+-- The now edge, when it is in the window: a line down the view in the
+-- accent, "now HH:MM" on the axis.
+now_drawn : &egui::Painter -> &egui::Ui -> &Tl -> i64 -> f64 -> i64 -> f64 -> f64 -> f64 -> ()
+now_drawn painter ui tl now tw off left top bottom =
+  nx = x_of tl now tw now
+  | nx >= 0.0 && nx <= tw + 0.5 =
+    lx = (left + nx).round () - 0.5
+    _ = painter.add (egui::Shape::line_segment ([pos lx top, pos lx bottom]) (stroke 2.0 (accent ())))
+    said = "now {(crate::model::clock (now + off))}"
+    named ui (area (lx - 4.0) top 8.0 (bottom - top)) (&saying (el "tl-now" "div" "now") (&said))
+    _ = painter.add (text_on (ui.ctx ()) (&said) (lx + 6.0) (top + axis_h () / 2.0) 11.0 (accent ()) 600 Align::Start false)
+  ()
+
+-- The heading: "Timeline", the window's length, and at its right the keys.
+pub head_piece : &Tl -> &str -> f64 -> Piece
+head_piece tl said wide = Piece {
+  wide = Some wide,
+  high = Some (head_h ()),
+  pad = (16.0, 0.0, 16.0, 0.0),
+  gap = 12.0,
+  fill = panel (),
+  ...piece (el "tl-head" "div" "tl-head") ([
+    Part::Sub (piece (el "timeline-title" "h2" "timeline-title") ([word "Timeline" 15.0 700 (fg ())].to_vec ())),
+    Part::Sub (Piece {
+      pad = (8.0, 0.0, 8.0, 0.0),
+      high = Some 22.0,
+      radius = 11.0,
+      fill = accentbg (),
+      ...piece (el "tl-span" "span" "span") ([word (&span_label tl.span) 11.5 600 (accent ())].to_vec ())
+    }),
+    Part::Grow,
+    Part::Sub (piece (el "tl-tide" "span" "tide") ([word said 11.5 500 (mute ())].to_vec ())),
+    Part::Sub (piece (el "tl-hint" "span" "hint") ([word "scroll zooms · drag pans" 11.5 400 (faint ())].to_vec ())),
+  ].to_vec ())
+}
+
+-- Now: back to the clock.
+pub follow_piece : Piece
+follow_piece = Piece {
+  wide = Some 84.0,
+  high = Some 28.0,
+  pad = (12.0, 0.0, 10.0, 0.0),
+  gap = 6.0,
+  radius = 6.0,
+  fill = accentbg (),
+  line = accent (),
+  clicks = true,
+  ...piece (el "tl-follow" "button" "btn follow") ([word "Now" 12.0 600 (accent ()), Part::Grow, Part::Glyph Icon::Forward 14.0 (accent ())].to_vec ())
+}
+
+-- The pointer on the band: a drag pans the time and scrolls the lanes (at
+-- most `most` down), the wheel zooms the time; where a click was, if one was.
+took : &egui::Ui -> &Hub -> egui::Rect -> i64 -> f64 -> f64 -> Option (f64, f64)
+took ui hub band now tw most =
+  resp = ui.interact band (egui::Id::new "vatlas-timeline") (egui::Sense::click_and_drag ())
+  | resp.dragged () =
+    dragged hub now tw (f64::from (resp.drag_delta ().x)) (f64::from (resp.drag_delta ().y)) most
+  | resp.contains_pointer () && (ui.input (\i -> i.pointer.hover_pos ())) is Some p =
+    turns = ui.input (\i -> (i.events.iter ().filter_map (\e -> crate::egui_canvas::turn_of e)).collect ()) : Vec (f64, bool)
+    turns.iter ().for_each (\t -> wheeled hub now tw (f64::from p.x - f64::from band.min.x) t.0)
+  at = ((resp.clicked ()).then_some (resp.interact_pointer_pos ())).flatten ()
+  at.map (\q -> (f64::from q.x, f64::from q.y))
+
+-- A drag (`dx`, `dy`) on the window: the time pans (src/timeline.vlt,
+-- `panned`), the lanes scroll (`scrolled`).
+pub dragged : &Hub -> i64 -> f64 -> f64 -> f64 -> f64 -> ()
+dragged hub now tw dx dy most =
+  | dx != 0.0 || dy != 0.0 = changed hub (move \s -> with_tl (s.clone ()) (scrolled (panned s.tl now tw dx) dy most))
+  ()
+
+-- The lanes' words in their order, one a line: what the driver reads of them.
+pub order_of : &[Row] -> String
+order_of rs = (((rs.iter ()).filter_map (\r -> lane_label r)).collect () : Vec String).join "\n"
+
+lane_label : &Row -> Option String
+lane_label r =
+  | r is Row::Lane t = Some t.label.clone ()
+  | _                = None
+
+-- A host's name, from the graph (its id without `host:` if it is gone).
+host_name : &crate::model::Graph -> &str -> String
+host_name g id = ((g.nodes.get (id)).map (\n -> n.label.clone ())).unwrap_or ((id.trim_start_matches "host:").to_string ())
+
+-- A row whose top is at `top`: a host's heading, or a session's lane.
+row_drawn : &egui::Painter -> &egui::Ui -> &crate::model::Graph -> &BTreeMap String f64 -> &Tl -> i64 -> f64 -> f64 -> f64 -> f64 -> &Row -> ()
+row_drawn painter ui g bs tl now tw left top w r =
+  | r is Row::Heading h n =
+    name = host_name g h
+    said = "{name} · {n}"
+    named ui (area left top w (heading_h ())) (&saying (el (&"tl-host:{name}") "div" "host") (&said))
+    _ = painter.add (egui::Shape::rect_filled (area left top w (heading_h ())) 0.0 (colour (panel ())))
+    _ = painter.add (text_on (ui.ctx ()) (&name) (left + 16.0) (top + heading_h () / 2.0) 11.5 (fg ()) 600 Align::Start false)
+    _ = painter.add (text_on (ui.ctx ()) (&"{n}") (left + 24.0 + crate::egui_paint::measured (ui.ctx ()) (&name) 11.5 600) (top + heading_h () / 2.0) 11.0 (faint ()) 400 Align::Start false)
+  | r is Row::Cause c n p =
+    cause_drawn painter ui left top w c (*n) p (tl.cause == Some (cause_key c))
+  | r is Row::Lane t =
+    lane_drawn painter ui tl now tw left top w t (((bs.get (t.id.as_str ())).copied ()).unwrap_or 0.0)
+  | _ = ()
+  ()
+
+-- A session's lane: its thread from its first fact to its last (or now), in
+-- its state's colour, its name over it, and how it ended at its end.
+lane_drawn : &egui::Painter -> &egui::Ui -> &Tl -> i64 -> f64 -> f64 -> f64 -> f64 -> &Thread -> f64 -> ()
+lane_drawn painter ui tl now tw left top w t burn =
+  x0 = left + (x_of tl now tw t.from).max (-4.0)
+  x1 = (left + (x_of tl now tw t.to).min (tw + 2.0)).max (x0 + 3.0)
+  ly = top + 20.0
+  tone = crate::egui_columns::tone_colour (&t.state)
+  -- As thick as what its session burns an hour.
+  thick = thickness burn
+  hot =
+    | burn > 0.0 = " burning"
+    | _          = ""
+  named ui (area left top w (lane_h ())) (&saying (el (&"tl-lane:{t.id}") "div" (&"lane {t.state}{hot}")) (&t.label))
+  _ = painter.add (egui::Shape::rect_filled (area x0 (ly - thick / 2.0) (x1 - x0) thick) ((thick / 2.0) as f32) (colour tone))
+  words =
+    | t.live = fg ()
+    | _      = mute ()
+  shape = text_on (ui.ctx ()) (&t.label) 0.0 0.0 11.0 words 500 Align::Start false
+  bounds = shape.visual_bounding_rect ()
+  wide = f64::from (bounds.width ())
+  _ = painter.add (text_on (ui.ctx ()) (&t.label) (label_x x0 left tw wide) (top + 9.0) 11.0 words 500 Align::Start false)
+  | !t.live =
+    bead_drawn painter ui x1 ly t
+  ()
+
+-- Where a lane's label starts: at its thread's start, held inside the view
+-- (`left` to `left + tw`) so a thread at the now edge still reads.
+pub label_x : f64 -> f64 -> f64 -> f64 -> f64
+label_x x0 left tw wide = ((x0 + 2.0).min (left + tw - wide - 6.0)).max (left + 6.0)
+
+-- Knots ---------------------------------------------------------------------
+
+-- How far down its row a lane's thread runs (its knots sit on it).
+pub bar_y : f64
+bar_y = 20.0
+
+-- Where the zoom's knots are (in the window's pixels): each visible lane's
+-- in the window, at its time on its thread, no two closer than 7 px.
+pub placed_knots : &[(f64, Row)] -> &BTreeMap String (Vec Knot) -> Detail -> &Tl -> i64 -> f64 -> f64 -> f64 -> Vec (f64, f64, Knot)
+placed_knots seen ks d tl now tw x0 top = ((seen.iter ()).flat_map (\p -> lane_knots p ks d tl now tw x0 top)).collect ()
+
+lane_knots : &(f64, Row) -> &BTreeMap String (Vec Knot) -> Detail -> &Tl -> i64 -> f64 -> f64 -> f64 -> Vec (f64, f64, Knot)
+lane_knots p ks d tl now tw x0 top =
+  lo = crate::timeline::left tl now
+  hi = right tl now
+  | (&p.1) is Row::Lane t =
+    mine = ((ks.get (&t.id)).cloned ()).unwrap_or_default ()
+    xs = (((mine.into_iter ()).filter (\k -> shows d k && k.at >= lo && k.at <= hi)).map (\k -> (x0 + x_of tl now tw k.at, k))).collect () : Vec (f64, Knot)
+    ky = top + p.0 + bar_y ()
+    ((thinned xs 7.0).into_iter ().map (\q -> (q.0, ky, q.1))).collect ()
+  | _ = Vec::new ()
+
+-- A knot (`tl-knot:ID`, classes knot turn|tool, chosen while selected): a
+-- dot on its thread, ringed in the background; a tool call's smaller, muted.
+knot_drawn : &egui::Painter -> &egui::Ui -> &(f64, f64, Knot) -> bool -> ()
+knot_drawn painter ui p chosen =
+  k = &p.2
+  r =
+    | k.tool = 2.5
+    | _      = 4.0
+  fill =
+    | chosen = accent ()
+    | k.tool = mute ()
+    | _      = fg ()
+  named ui (area (p.0 - 6.0) (p.1 - 6.0) 12.0 12.0) (&saying (el (&"tl-knot:{k.id}") "span" (&knot_class k chosen)) (&k.label))
+  _ = painter.add (egui::Shape::circle_filled (pos p.0 p.1) (r + 1.5) (colour (bg ())))
+  _ = painter.add (egui::Shape::circle_filled (pos p.0 p.1) r (colour fill))
+  ()
+
+pub knot_class : &Knot -> bool -> String
+knot_class k chosen =
+  what =
+    | k.tool = "tool"
+    | _      = "turn"
+  | chosen = "knot {what} chosen"
+  | _      = "knot {what}"
+
+-- What a press at `at` (in the window's pixels) is on: a knot within 7 px,
+-- else a lane (its row's top is `top` down), else the lanes' empty room.
+pub hit_at : &[(f64, Row)] -> &[(f64, f64, Knot)] -> &[Ask] -> f64 -> Option (f64, f64) -> Option String
+hit_at seen placed asks top at =
+  ask = at.and_then (\q -> ((asks.iter ()).find (\k -> q.0 >= k.0 && q.0 <= k.0 + k.2 && q.1 >= k.1 && q.1 <= k.1 + k.3)).map (\k -> k.4.clone ()))
+  knot = at.and_then (\q -> knot_at placed q.0 q.1 7.0)
+  lane = at.and_then (\q -> (seen.iter ()).find_map (\p -> lane_under p (q.1 - top)))
+  rail = at.and_then (\q -> (seen.iter ()).find_map (\p -> rail_under p (q.1 - top)))
+  | ask is Some id  = Some "tl-ask:{id}"
+  | knot is Some k  = Some "tl-knot:{k.id}"
+  | lane is Some id = Some "tl-lane:{id}"
+  | rail is Some c  = Some "tl-cause:{c}"
+  | at.is_some ()   = Some ("tl-lanes".to_string ())
+  | _               = None
+
+rail_under : &(f64, Row) -> f64 -> Option String
+rail_under p y =
+  | (&p.1) is Row::Cause c _ _ && y >= p.0 && y < p.0 + cause_h () = Some c.clone ()
+  | _ = None
+
+lane_under : &(f64, Row) -> f64 -> Option String
+lane_under p y =
+  | (&p.1) is Row::Lane t && y >= p.0 && y < p.0 + lane_h () = Some t.id.clone ()
+  | _ = None
+
+-- A press on the lanes: a knot opens its session's card at it, a lane at
+-- its thread's end (both the selection, as in Graph and Columns); the
+-- empty room closes it.
+pub pressed : &Hub -> Option String -> ()
+pressed hub hit =
+  rail = (hit.as_ref ()).and_then (\id -> (id.strip_prefix "tl-cause:").map (\k -> k.to_string ()))
+  knot = (hit.as_ref ()).and_then (\id -> (id.strip_prefix "tl-knot:").map (\k -> k.to_string ()))
+  lane = (hit.as_ref ()).and_then (\id -> (id.strip_prefix "tl-lane:").map (\k -> k.to_string ()))
+  ask = (hit.as_ref ()).and_then (\id -> (id.strip_prefix "tl-ask:").map (\k -> k.to_string ()))
+  chosen = (knot.or lane).or ask
+  -- A rail opens its card, or closes it when it is open; any other press closes it.
+  | rail is Some c = changed hub (move \s -> with_tl (s.clone ()) (Tl { cause = toggled s.tl.cause (cause_key (&c)), ...s.tl }))
+  | chosen is Some c = changed hub (move \s -> crate::state::select (s.clone ()) (c.clone ()))
+  | hit.is_some ()   = changed hub (\s -> deselected (s.clone ()))
+  ()
+
+-- A rail's card: open at `key`, or closed when it was.
+pub toggled : Option u64 -> u64 -> Option u64
+toggled was key =
+  | was == Some key = None
+  | _               = Some key
+
+-- The tide ----------------------------------------------------------------------
+
+-- What the fleet spent, bucket by bucket, as bars up from the axis's foot
+-- (`foot`), 8 px at a quarter over the most of the tide and the budget (below the axis's times); the budget a line
+-- across them (`tl-budget`), a bar over it in the waiting colour.
+tide_drawn : &egui::Painter -> &egui::Ui -> &[(i64, f64)] -> Option f64 -> &Tl -> i64 -> f64 -> f64 -> f64 -> ()
+tide_drawn painter ui t limit tl now tw x0 foot =
+  top = tide_top t limit * 1.25
+  step = ((t.get 1).map (\b -> b.0 - t[0].0)).unwrap_or tl.span
+  t.iter ().for_each (\b -> tide_bar painter b step top limit tl now tw x0 foot)
+  | limit is Some l =
+    ly = foot - 8.0 * l / top
+    _ = painter.add (egui::Shape::dashed_line (&[pos x0 ly, pos (x0 + tw) ly]) (stroke 1.0 (crate::egui_columns::tone_colour "waiting")) 4.0 3.0)
+    named ui (area x0 (ly - 2.0) tw 4.0) (&saying (el "tl-budget" "div" "budget") (&"budget ${l:.2}/h"))
+  ()
+
+tide_bar : &egui::Painter -> &(i64, f64) -> i64 -> f64 -> Option f64 -> &Tl -> i64 -> f64 -> f64 -> f64 -> ()
+tide_bar painter b step top limit tl now tw x0 foot =
+  xa = x0 + x_of tl now tw b.0
+  xb = x0 + x_of tl now tw (b.0 + step)
+  hb = 8.0 * b.1 / top
+  over = limit.is_some_and (\l -> b.1 > l)
+  tone =
+    | over = colour (crate::egui_columns::tone_colour "waiting")
+    | _    = colour (accent ())
+  | b.1 > 0.0 =
+    _ = painter.add (egui::Shape::rect_filled (area xa (foot - hb) ((xb - xa - 1.0).max 1.0) hb) 0.0 (tone.gamma_multiply 0.6))
+  ()
+
+-- What a bar of the tide's full height is: the most it reached, or the
+-- budget when that is higher; a dollar an hour when there is neither.
+pub tide_top : &[(i64, f64)] -> Option f64 -> f64
+tide_top t limit =
+  most = ((t.iter ()).map (\b -> b.1)).fold (limit.unwrap_or 0.0) f64::max
+  | most > 0.0 = most
+  | _          = 1.0
+
+-- Collisions ------------------------------------------------------------------
+
+-- A collision in the window: a red cross on each of its sessions' lanes in
+-- sight at its time, joined by a line (`tl-collide:ID`, what it is and how
+-- many share it).
+collision_drawn : &egui::Painter -> &egui::Ui -> &[(f64, Row)] -> &Collision -> &Tl -> i64 -> f64 -> f64 -> f64 -> ()
+collision_drawn painter ui seen c tl now tw x0 top =
+  cx = x0 + x_of tl now tw c.at
+  ys = ((((seen.iter ()).filter (\p -> (c.sessions.iter ()).any (\s -> lane_is p s))).map (\p -> top + p.0 + bar_y ())).collect ()) : Vec f64
+  inside = cx >= x0 && cx <= x0 + tw
+  | inside && !ys.is_empty () =
+    lo = ys.iter ().copied ().fold f64::INFINITY f64::min
+    hi = ys.iter ().copied ().fold f64::NEG_INFINITY f64::max
+    _ = painter.add (egui::Shape::line_segment ([pos cx lo, pos cx hi]) (stroke 1.0 (red ())))
+    ys.iter ().for_each (\y -> cross_drawn painter cx (*y))
+    named ui (area (cx - 7.0) (lo - 7.0) 14.0 14.0) (&saying (el (&"tl-collide:{c.thing}") "span" "collide") (&collision_said c))
+  ()
+
+cross_drawn : &egui::Painter -> f64 -> f64 -> ()
+cross_drawn painter x y =
+  _ = painter.add (egui::Shape::circle_filled (pos x y) 7.0 (colour (bg ())))
+  _ = painter.add (egui::Shape::line_segment ([pos (x - 4.5) (y - 4.5), pos (x + 4.5) (y + 4.5)]) (stroke 2.0 (red ())))
+  _ = painter.add (egui::Shape::line_segment ([pos (x - 4.5) (y + 4.5), pos (x + 4.5) (y - 4.5)]) (stroke 2.0 (red ())))
+  ()
+-- The person -----------------------------------------------------------------
+
+-- A request's chip at the now edge: x, y, width, height (the window's
+-- pixels) and the request's id.
+type Ask = (f64, f64, f64, f64, String)
+
+-- The person's row, if it is in sight (`tl-you`: how fast they answer):
+-- each wait in the window a bar on it from when it asked to when it was
+-- answered (or now), tied down to its session's lane; the requests that
+-- still wait as chips at the now edge (`tl-ask:ID`), the costliest delay
+-- nearest it, the first's keys said. Their places, for a press.
+you_drawn : &egui::Painter -> &egui::Ui -> &[(f64, Row)] -> &[Wait] -> &[Wait] -> &Tl -> i64 -> f64 -> f64 -> f64 -> f64 -> Vec Ask
+you_drawn painter ui seen ws q tl now tw x0 top w =
+  row = (seen.iter ()).find (\p -> is_you (&p.1))
+  | row is Some p =
+    y = top + p.0
+    band = area x0 y w (crate::timeline::you_h ())
+    said = you_said (latency ws (crate::timeline::left tl now) (right tl now))
+    named ui band (&saying (el "tl-you" "div" "you") (&said))
+    _ = painter.add (egui::Shape::rect_filled band 0.0 (colour (panel ())))
+    _ = painter.add (text_on (ui.ctx ()) (&said) (x0 + 16.0) (y + 12.0) 11.5 (fg ()) 600 Align::Start false)
+    | !q.is_empty () =
+      keys_x = x0 + 32.0 + crate::egui_paint::measured (ui.ctx ()) (&said) 11.5 600
+      _ = painter.add (text_on (ui.ctx ()) "a allow · A always · d deny · ⏎ open" keys_x (y + 12.0) 11.0 (faint ()) 400 Align::Start false)
+    by = y + 32.0
+    _ = painter.add (egui::Shape::line_segment ([pos x0 by, pos (x0 + tw) by]) (stroke 1.0 (line ())))
+    ws.iter ().for_each (\v -> wait_drawn painter seen v tl now tw x0 top by)
+    asks_laid ui painter q (x0 + x_of tl now tw now - 8.0) (y + 4.0) (x0 + 320.0)
+  | _ = Vec::new ()
+
+is_you : &Row -> bool
+is_you r =
+  | r is Row::You _ = true
+  | _               = false
+
+-- A wait in the window: its bar on the person's row at `by` (the waiting
+-- colour while open, faint once answered) and its tie down to its
+-- session's lane, at when it asked.
+wait_drawn : &egui::Painter -> &[(f64, Row)] -> &Wait -> &Tl -> i64 -> f64 -> f64 -> f64 -> f64 -> ()
+wait_drawn painter seen v tl now tw x0 top by =
+  xa = x0 + (x_of tl now tw v.from).clamp (-4.0) (tw + 2.0)
+  xb = ((x0 + (x_of tl now tw (v.to.unwrap_or now)).clamp (-4.0) (tw + 2.0))).max (xa + 3.0)
+  tone =
+    | v.to.is_none () = crate::egui_columns::tone_colour "waiting"
+    | _               = line2 ()
+  lane = (seen.iter ()).find (\p -> lane_is p (&v.session))
+  | lane is Some p =
+    _ = painter.add (egui::Shape::line_segment ([pos xa (top + p.0 + bar_y ()), pos xa by]) (stroke 1.0 tone))
+  _ = painter.add (egui::Shape::rect_filled (area xa (by - 2.0) (xb - xa) 4.0) 2.0 (colour tone))
+  ()
+
+-- The requests that still wait as chips leftward from `right` (the first,
+-- the costliest delay, nearest the now edge), none left of `least`.
+asks_laid : &egui::Ui -> &egui::Painter -> &[Wait] -> f64 -> f64 -> f64 -> Vec Ask
+asks_laid ui painter q right y least =
+  widths = ((q.iter ()).map (\v -> crate::egui_paint::measured (ui.ctx ()) (&v.label) 11.5 500 + 20.0)).collect () : Vec f64
+  laid = chips_at (&widths) right least
+  ((laid.iter ()).map (\c -> ask_drawn ui painter (&q[c.0]) c.1 y c.2 (c.0 == 0))).collect ()
+
+-- Where chips of these widths go, leftward from `right` 6 px apart, none
+-- left of `least`: (which, x, width).
+pub chips_at : &[f64] -> f64 -> f64 -> Vec (usize, f64, f64)
+chips_at widths right least = ((widths.iter ().enumerate ()).fold ((right, Vec::new ())) (\acc p -> chip_next acc p.0 (*p.1) least)).1
+
+chip_next : (f64, Vec (usize, f64, f64)) -> usize -> f64 -> f64 -> (f64, Vec (usize, f64, f64))
+chip_next acc i cw least =
+  mut out = acc.1
+  x = acc.0 - cw
+  | x >= least && out.len () == i =
+    out.push ((i, x, cw))
+  (x - 6.0, out)
+
+-- A chip: the request's label (`tl-ask:ID`, classes ask, and first for the
+-- one the keys answer).
+ask_drawn : &egui::Ui -> &egui::Painter -> &Wait -> f64 -> f64 -> f64 -> bool -> Ask
+ask_drawn ui painter v x y cw first =
+  b = area x y cw 22.0
+  kind =
+    | first = "ask first"
+    | _     = "ask"
+  fill =
+    | first = accentbg ()
+    | _     = bg ()
+  named ui b (&saying (el (&"tl-ask:{v.id}") "button" kind) (&v.label))
+  _ = painter.add (egui::Shape::Rect (egui::epaint::RectShape::new b 11.0 (colour fill) (stroke 1.0 (crate::egui_columns::tone_colour "waiting")) egui::StrokeKind::Inside))
+  _ = painter.add (text_on (ui.ctx ()) (&v.label) (x + 10.0) (y + 11.0) 11.5 (fg ()) 500 Align::Start false)
+  (x, y, cw, 22.0, v.id.clone ())
+
+-- A key on the Timeline for the request the person's row offers first: a
+-- allows it, A allows it always, d opens its reason field (its card opened
+-- at it), Enter opens its card. Whether the key was the row's.
+pub key_answered : &Hub -> &Atlas -> &str -> bool
+key_answered hub a name =
+  g = crate::state::shown a
+  q = queue (&waits g (&a.log) (now_of hub a))
+  first = (q.first ()).and_then (\v -> (g.nodes.get (v.id.as_str ())).cloned ())
+  free = a.mode == crate::state::ViewMode::Timeline && a.palette.is_none () && a.chat.reason.is_none ()
+  | !free = false
+  | &first is Some n && name == "a" =
+    crate::egui_acts::acted hub (n.clone ()) crate::actions::Action::Allow
+    true
+  | &first is Some n && name == "A" =
+    crate::egui_acts::acted hub (n.clone ()) crate::actions::Action::AllowAlways
+    true
+  | &first is Some n && name == "d" =
+    id = n.id.clone ()
+    changed hub (move \s -> crate::state::hotted (crate::state::select (s.clone ()) (id.clone ())) (&"deny:{id}") 0.0 0.0)
+    true
+  | &first is Some n && name == "enter" =
+    id = n.id.clone ()
+    changed hub (move \s -> crate::state::select (s.clone ()) (id.clone ()))
+    true
+  | _ = false
+
+-- The card -------------------------------------------------------------------
+
+-- Where the open card goes (in the canvas box's pixels), if one is open:
+-- beside the knot it is open at (else its thread's end), under its lane.
+pub card_placed : Option (String, Option i64) -> &[(f64, Row)] -> &Tl -> i64 -> f64 -> f64 -> f64 -> Option (f64, f64, f64, f64)
+card_placed open seen tl now tw w lanes_h =
+  | open is Some o =
+    row = (seen.iter ()).find (\p -> lane_is p (&o.0))
+    end = (row.and_then (\p -> lane_end p)).unwrap_or now
+    x = (x_of tl now tw (o.1.unwrap_or end)).clamp 0.0 tw
+    y = (row.map (\p -> p.0 + lane_h ())).unwrap_or 8.0
+    r = card_rect x y w lanes_h
+    Some ((r.0, head_h () + axis_h () + r.1, r.2, r.3))
+  | _ = None
+
+lane_is : &(f64, Row) -> &str -> bool
+lane_is p id =
+  | (&p.1) is Row::Lane t = t.id == id
+  | _                     = false
+
+lane_end : &(f64, Row) -> Option i64
+lane_end p =
+  | (&p.1) is Row::Lane t = Some t.to
+  | _                     = None
+
+-- The open card at `r` (in the canvas box's pixels): a shadow, its frame
+-- (`tl-card`, classes card agent open STATE, the session's name), and the
+-- session's chat, as the Columns view's pane draws it.
+card_drawn : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> (f64, f64, f64, f64) -> ()
+card_drawn ui hub a canvas r =
+  p = area (f64::from canvas.min.x + r.0) (f64::from canvas.min.y + r.1) r.2 r.3
+  g = crate::state::shown a
+  s = (opened g (a.selected.clone ())).and_then (\o -> (g.nodes.get (o.0.as_str ())).cloned ())
+  | s is Some n =
+    _ = ui.painter ().add (egui::Shape::rect_filled (p.expand 8.0) 16.0 (egui::Color32::from_black_alpha 110))
+    frame = saying (el "tl-card" "div" (&"card agent open {state_of (&n)}")) (&crate::scene::session_title (&n) (&[]))
+    crate::egui_chat::card_in ui hub a canvas p (&frame) (&el "tl-chat" "canvas" "")
+  ()
+
+-- The knot under the pointer: its time and words in a tip over it (`tl-tip`).
+tip_drawn : &egui::Ui -> &egui::Painter -> &[(f64, f64, Knot)] -> Option egui::Pos2 -> egui::Rect -> i64 -> ()
+tip_drawn ui painter placed at lanes off =
+  over = at.filter (\q -> lanes.contains (*q))
+  k = over.and_then (\q -> knot_at placed (f64::from q.x) (f64::from q.y) 7.0)
+  | k is Some n && over is Some q =
+    said = "{crate::model::clock (n.at + off)} · {n.label}"
+    wide = crate::egui_paint::measured (ui.ctx ()) (&said) 11.5 500 + 20.0
+    tx = ((f64::from q.x - wide / 2.0).min (f64::from lanes.max.x - wide - 4.0)).max (f64::from lanes.min.x + 4.0)
+    ty = f64::from q.y - 36.0
+    b = area tx ty wide 24.0
+    named ui b (&saying (el "tl-tip" "div" "tip") (&said))
+    _ = painter.add (egui::Shape::Rect (egui::epaint::RectShape::new b 6.0 (colour (panel ())) (stroke 1.0 (line2 ())) egui::StrokeKind::Inside))
+    _ = painter.add (text_on (ui.ctx ()) (&said) (tx + 10.0) (ty + 12.0) 11.5 (fg ()) 500 Align::Start false)
+  ()
+-- How a session ended, at its thread's end: a green dot, a red cross, a red ring.
+bead_drawn : &egui::Painter -> &egui::Ui -> f64 -> f64 -> &Thread -> ()
+bead_drawn painter ui x y t =
+  named ui (area (x - 6.0) (y - 6.0) 12.0 12.0) (&el (&"tl-bead:{t.id}") "span" (&"bead {(ending_name t.end)}"))
+  | t.end == Ending::Killed =
+    _ = painter.add (egui::Shape::line_segment ([pos (x - 4.0) (y - 4.0), pos (x + 4.0) (y + 4.0)]) (stroke 2.0 (red ())))
+    _ = painter.add (egui::Shape::line_segment ([pos (x - 4.0) (y + 4.0), pos (x + 4.0) (y - 4.0)]) (stroke 2.0 (red ())))
+  | t.end == Ending::Failed =
+    _ = painter.add (egui::Shape::circle_stroke (pos x y) 4.0 (stroke 2.0 (red ())))
+  | _ =
+    _ = painter.add (egui::Shape::circle_filled (pos x y) 4.0 (colour (green ())))
+  ()
+
+-- Wheel notches at `x`: the time zooms about it (src/timeline.vlt, `zoomed`).
+pub wheeled : &Hub -> i64 -> f64 -> f64 -> f64 -> ()
+wheeled hub now tw x notches = changed hub (move \s -> with_tl (s.clone ()) (zoomed s.tl now tw x notches))
+
+-- A click on the view's own elements.
+pub clicked : &Hub -> Option String -> ()
+clicked hub hit =
+  | hit is Some id && id == "tl-follow" = changed hub (\s -> with_tl (s.clone ()) (followed s.tl))
+  ()
+
+@cfg test
+evening : (crate::egui_shell::Shell, egui::Context)
+evening =
+  eg = egui::Context::default ()
+  shell = crate::egui_app::shell_in (&eg) (crate::picture::demo_wiring crate::lens::Lens::Everything None 1344.0 818.0)
+  changed (&shell.hub) (\s -> crate::state::with_mode s crate::state::ViewMode::Timeline)
+  (shell, eg)
+
+@cfg test
+ran : &egui::Context -> &mut crate::egui_shell::Shell -> Vec egui::Event -> ()
+ran eg shell events =
+  mut out = eg.run_ui (egui::RawInput {
+    screen_rect = Some (egui::Rect::from_min_size egui::Pos2::ZERO (egui::vec2 1400.0 900.0)),
+    events,
+    ...egui::RawInput::default ()
+  }) (\u -> crate::egui_shell::frame (&mut *shell) u)
+  out.textures_delta.clear ()
+  ()
+
+test "the Timeline's heading reads its window's length; Now is a button of its own"
+  p = head_piece (&crate::timeline::fresh ()) "burn $0.00/h · $0.00 in the window" 900.0
+  assert_eq! \-> crate::egui_box::words_of (&p) \-> "Timeline 4 h burn $0.00/h · $0.00 in the window scroll zooms · drag pans"
+  -- The tide's bars: up to 8 px, scaled to the most of the tide and the budget.
+  assert_eq! \-> tide_top (&[(0, 1.0), (1, 0.5)].to_vec ()) None \-> 1.0
+  assert_eq! \-> tide_top (&[(0, 1.0)].to_vec ()) (Some 2.0) \-> 2.0
+  assert_eq! \-> tide_top (&Vec::new ()) None \-> 1.0
+  assert! \-> follow_piece ().clicks
+  assert_eq! \-> run_w 1000.0 \-> 936.0
+  assert_eq! \-> run_w 10.0 \-> 1.0
+  assert_eq! \-> [label_clashes 900.0 936.0, label_clashes 880.0 936.0, label_clashes 940.0 936.0].to_vec () \-> [true, false, false].to_vec ()
+  -- A label keeps its thread's start, inside the view either side.
+  assert_eq! \-> [label_x 300.0 64.0 1000.0 80.0, label_x 1060.0 64.0 1000.0 80.0, label_x 10.0 64.0 1000.0 80.0].to_vec () \-> [302.0, 978.0, 70.0].to_vec ()
+
+test "in the window: a drag pans the time and leaves now, the wheel zooms it, Now follows the clock again"
+  pair = evening ()
+  eg = pair.1.clone ()
+  mut shell = pair.0
+  ran (&eg) (&mut shell) (Vec::new ())
+  ran (&eg) (&mut shell) (Vec::new ())
+  hub = shell.hub.clone ()
+  a = crate::egui_edge::read (&hub)
+  now = now_of (&hub) (&a)
+  dragged (&hub) now 1000.0 250.0 0.0 0.0
+  dragged (&hub) now 1000.0 0.0 0.0 0.0
+  moved = (crate::egui_edge::read (&hub)).tl
+  assert_eq! \-> moved.end \-> Some (now - 3600000)
+  wheeled (&hub) now 1000.0 500.0 1.0
+  assert_eq! \-> (crate::egui_edge::read (&hub)).tl.span \-> 11520000
+  clicked (&hub) (Some ("nothing".to_string ()))
+  assert! \-> (crate::egui_edge::read (&hub)).tl.end.is_some ()
+  clicked (&hub) (Some ("tl-follow".to_string ()))
+  assert_eq! \-> (crate::egui_edge::read (&hub)).tl.end \-> None
+  -- A real wheel over the lanes zooms, a real drag pans.
+  at = egui::pos2 700.0 500.0
+  ran (&eg) (&mut shell) ([egui::Event::PointerMoved (at), egui::Event::MouseWheel { unit = egui::MouseWheelUnit::Line, delta = egui::vec2 0.0 1.0, modifiers = egui::Modifiers::NONE, phase = egui::TouchPhase::Move }].to_vec ())
+  assert! \-> (crate::egui_edge::read (&hub)).tl.span < 11520000
+  ran (&eg) (&mut shell) ([egui::Event::PointerButton { pos = at, button = egui::PointerButton::Primary, pressed = true, modifiers = egui::Modifiers::NONE }].to_vec ())
+  ran (&eg) (&mut shell) ([egui::Event::PointerMoved (egui::pos2 760.0 500.0)].to_vec ())
+  ran (&eg) (&mut shell) ([egui::Event::PointerMoved (egui::pos2 900.0 500.0), egui::Event::PointerButton { pos = egui::pos2 900.0 500.0, button = egui::PointerButton::Primary, pressed = false, modifiers = egui::Modifiers::NONE }].to_vec ())
+  assert! \-> (crate::egui_edge::read (&hub)).tl.end.is_some ()
+
+test "a press is on a knot within reach, else on the lane under it, else on the lanes' empty room; a card opens beside its time, under its lane"
+  t = Thread {
+    id = "agent:a".to_string (),
+    label = "a".to_string (),
+    host = "host:d".to_string (),
+    state = "running".to_string (),
+    from = 0,
+    to = 10,
+    live = true,
+    end = Ending::Open,
+    origin = String::new (),
+    cause = String::new (),
+    purpose = String::new (),
+  }
+  seen = [(0.0, Row::Heading ("host:d".to_string ()) 1), (26.0, Row::Lane t)].to_vec ()
+  k = Knot {
+    id = "turn:a/1".to_string (),
+    session = "agent:a".to_string (),
+    at = 5,
+    tool = false,
+    label = "go".to_string (),
+  }
+  placed = [(100.0, 246.0, k.clone ())].to_vec ()
+  asks = [(400.0, 240.0, 80.0, 22.0, "perm:x".to_string ())].to_vec ()
+  hits = [hit_at (&seen) (&placed) (&asks) 200.0 (Some ((410.0, 250.0))), hit_at (&seen) (&placed) (&asks) 200.0 (Some ((103.0, 248.0))), hit_at (&seen) (&placed) (&asks) 200.0 (Some ((300.0, 240.0))), hit_at (&seen) (&placed) (&asks) 200.0 (Some ((300.0, 210.0))), hit_at (&seen) (&placed) (&asks) 200.0 None].to_vec ()
+  assert_eq! \-> hits \-> [Some ("tl-ask:perm:x".to_string ()), Some ("tl-knot:turn:a/1".to_string ()), Some ("tl-lane:agent:a".to_string ()), Some ("tl-lanes".to_string ()), None].to_vec ()
+  tool = Knot {
+    tool = true,
+    ...k.clone ()
+  }
+  assert_eq! \-> [knot_class (&k) false, knot_class (&tool) true].to_vec () \-> ["knot turn".to_string (), "knot tool chosen".to_string ()].to_vec ()
+  tl = Tl {
+    span = 10,
+    ...crate::timeline::fresh ()
+  }
+  at_turn = card_placed (Some (("agent:a".to_string (), Some 5))) (&seen) (&tl) 10 1000.0 1064.0 800.0
+  assert_eq! \-> at_turn \-> Some ((512.0, 130.0, 440.0, 560.0))
+  -- A session out of sight opens at now, at the lanes' top.
+  away = card_placed (Some (("agent:z".to_string (), None))) (&seen) (&tl) 10 1000.0 1064.0 800.0
+  assert_eq! \-> away \-> Some ((548.0, 82.0, 440.0, 560.0))
+  assert_eq! \-> card_placed None (&seen) (&tl) 10 1000.0 1064.0 800.0 \-> None
+
+test "in the window: a press on a knot opens its session's card, a lane its own; the empty room closes it"
+  pair = evening ()
+  eg = pair.1.clone ()
+  mut shell = pair.0
+  ran (&eg) (&mut shell) (Vec::new ())
+  hub = shell.hub.clone ()
+  pressed (&hub) (Some ("tl-knot:turn:s2/1".to_string ()))
+  assert_eq! \-> (crate::egui_edge::read (&hub)).selected \-> Some ("turn:s2/1".to_string ())
+  ran (&eg) (&mut shell) (Vec::new ())
+  ran (&eg) (&mut shell) (Vec::new ())
+  a = crate::egui_edge::read (&hub)
+  assert! \-> a.tl.card.is_some ()
+  assert! \-> !(crate::state::marks_of (&a)).is_empty ()
+  pressed (&hub) (Some ("tl-lane:agent:s1".to_string ()))
+  assert_eq! \-> (crate::egui_edge::read (&hub)).selected \-> Some ("agent:s1".to_string ())
+  pressed (&hub) None
+  assert_eq! \-> (crate::egui_edge::read (&hub)).selected \-> Some ("agent:s1".to_string ())
+  pressed (&hub) (Some ("tl-lanes".to_string ()))
+  ran (&eg) (&mut shell) (Vec::new ())
+  closed = crate::egui_edge::read (&hub)
+  assert_eq! \-> (closed.selected.clone (), closed.tl.card) \-> (None, None)
+  assert! \-> (crate::state::marks_of (&closed)).is_empty ()
+
+test "chips line up leftward from the now edge, 6 px apart; one that does not fit ends the line"
+  assert_eq! \-> chips_at (&[100.0, 50.0, 80.0, 10.0]) 1000.0 800.0 \-> [(0, 900.0, 100.0), (1, 844.0, 50.0)].to_vec ()
+  assert_eq! \-> chips_at (&[]) 1000.0 800.0 \-> Vec::new ()
+
+test "on the Timeline, Enter opens the first request's card, d its reason field; elsewhere, or with the field open, the keys are not the row's"
+  pair = evening ()
+  eg = pair.1.clone ()
+  mut shell = pair.0
+  ran (&eg) (&mut shell) (Vec::new ())
+  hub = shell.hub.clone ()
+  a = crate::egui_edge::read (&hub)
+  assert! \-> !(key_answered (&hub) (&a) "x")
+  graph = crate::state::with_mode (a.clone ()) crate::state::ViewMode::Graph
+  assert! \-> !(key_answered (&hub) (&graph) "d")
+  assert! \-> key_answered (&hub) (&a) "enter"
+  assert_eq! \-> (crate::egui_edge::read (&hub)).selected \-> Some ("perm:s2/2".to_string ())
+  assert! \-> key_answered (&hub) (&crate::egui_edge::read (&hub)) "d"
+  assert_eq! \-> (crate::egui_edge::read (&hub)).chat.reason \-> Some (("perm:s2/2".to_string (), String::new ()))
+  assert! \-> !(key_answered (&hub) (&crate::egui_edge::read (&hub)) "a")

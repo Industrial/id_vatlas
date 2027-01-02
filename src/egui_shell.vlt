@@ -94,11 +94,13 @@ seg_parts i n c =
   | i + 1 < n = [Part::Sub c, Part::Rule 1.0 28.0 (line ())].to_vec ()
   | _         = [Part::Sub c].to_vec ()
 
--- The view switch: the graph, or the columns (V).
+-- The view switch: the graph, the columns, or the timeline (v, V).
 pub view_switch : &Atlas -> Piece
-view_switch a =
-  graph = a.mode == ViewMode::Graph
-  segments "view" ([choice "view-graph" "v-graph" (Some Icon::Mesh) "Graph" graph, choice "view-columns" "v-columns" (Some Icon::Todo) "Columns" (!graph)].to_vec ())
+view_switch a = segments "view" ([
+  choice "view-graph" "v-graph" (Some Icon::Mesh) "Graph" (a.mode == ViewMode::Graph),
+  choice "view-columns" "v-columns" (Some Icon::Todo) "Columns" (a.mode == ViewMode::Columns),
+  choice "view-timeline" "v-timeline" (Some Icon::Lanes) "Timeline" (a.mode == ViewMode::Timeline),
+].to_vec ())
 
 -- The level of detail: Fleet, Host, Session.
 pub level_control : &Atlas -> Piece
@@ -204,9 +206,10 @@ search a =
     ...piece (el "search" "div" "search") ([Part::Glyph Icon::Search 14.0 (faint ()), Part::Sub hint, Part::Grow, Part::Sub kbd].to_vec ())
   }
 
--- "N need you": flies to the oldest of what needs the person.
-needs_pill : usize -> Piece
-needs_pill need =
+-- "N need you", led by the attention meter: flies to the oldest of what
+-- needs the person.
+needs_pill : usize -> usize -> Piece
+needs_pill need level =
   text =
     | need == 1 = "1 needs you".to_string ()
     | _         = "{need} need you"
@@ -217,7 +220,17 @@ needs_pill need =
     radius = 14.0,
     fill = amberbg (),
     clicks = true,
-    ...piece (el "needs" "span" "pill attn") ([Part::Glyph Icon::Bell 14.0 (amber ()), word (&text) 12.0 600 (amber ())].to_vec ())
+    ...piece (el "needs" "span" "pill attn") ([Part::Sub (attention_meter level), word (&text) 12.0 600 (amber ())].to_vec ())
+  }
+
+-- The attention meter (`attn`), in the bell's place: four bars filled by
+-- the attention debt (crate::timeline::debt_level).
+pub attention_meter : usize -> Piece
+attention_meter level =
+  bar = \i -> Part::Rule 3.0 (5.0 + 2.0 * (i as f64)) (pick (i < level) (amber ()) (line2 ()))
+  Piece {
+    gap = 1.5,
+    ...piece (el "attn" "span" (&"attn level-{level}")) (((0..4).map bar).collect ())
   }
 
 -- The top bar: the logo, back and forward, the breadcrumbs; then, at the
@@ -237,7 +250,11 @@ top_bar a =
     Part::Sub (view_switch a),
     Part::Sub (search a),
   ].to_vec ()
-  parts.extend (((need > 0).then_some (needs_pill need)).map Part::Sub)
+  -- What needs the person, its meter filled by what their waits cost.
+  now = crate::state::figures_now a
+  ws = crate::timeline::waits (crate::state::shown a) (&a.log) now
+  debt = crate::timeline::debt_level (crate::timeline::debt (&ws) now)
+  parts.extend (((need > 0).then_some (needs_pill need debt)).map Part::Sub)
   -- The level of detail and the zoom are the graph's.
   parts.extend ((([level_control a, zoom_control a].to_vec ()).into_iter ().filter (\_p -> a.mode == ViewMode::Graph)).map Part::Sub)
   parts.push (Part::Sub (button (el "history-toggle" "span" (&classes "btn" history "on")) ([Part::Glyph Icon::History 14.0 tone, word "History" 12.5 400 tone].to_vec ()) history))
@@ -333,6 +350,10 @@ status_bar a zone err =
     | _             = piece (el "status-hint" "span" "hints") ([word (hint_for a.mode) 11.5 400 (faint ())].to_vec ())
   mut parts = [Part::Sub live, Part::Sub (status_item (el "" "span" "host") (Part::Glyph Icon::Mesh 14.0 (mute ())) "fleet" 400 (mute ()))].to_vec ()
   (crate::nav::status_hosts a).iter ().for_each (\h -> parts.push (Part::Sub (status_host h)))
+  -- What the fleet burns and spent today, when it has spent anything.
+  spends = crate::timeline::spent (crate::state::shown a)
+  now = crate::state::figures_now a
+  parts.extend (((!spends.is_empty ()).then_some (spend_item (crate::timeline::dollars_in (&spends) (now - crate::timeline::HOUR) (now + 1)) (crate::timeline::today (&spends) now zone))).map Part::Sub)
   parts.push Part::Grow
   parts.push (Part::Sub hint)
   Piece {
@@ -341,6 +362,10 @@ status_bar a zone err =
     ...piece (el "status" "div" "status") parts
   }
 
+-- The status bar's spend (`status-spend`): the burn over the last hour and today's.
+pub spend_item : f64 -> f64 -> Piece
+spend_item burn day = piece (el "status-spend" "span" "spend") ([word (&"burn ${burn:.2}/h · today ${day:.2}") 11.5 400 (mute ())].to_vec ())
+
 -- What a click on an element of the bars does: the state's transition the
 -- Dioxus shell's `onclick` of that id calls. An id that is no bar's leaves
 -- the state as it is.
@@ -348,6 +373,7 @@ pub clicked : &Arc (Mutex Shared) -> Atlas -> &str -> Atlas
 clicked shared a id =
   | id == "view-graph"     = switched shared a ViewMode::Graph
   | id == "view-columns"   = switched shared a ViewMode::Columns
+  | id == "view-timeline"  = switched shared a ViewMode::Timeline
   | id == "back"           = crate::nav::went_back a
   | id == "forward"        = crate::nav::went_forward a
   | id == "search"         = crate::nav::opened_palette a
@@ -383,7 +409,7 @@ keyed shared a name =
   | s is Shortcut::Back      = crate::nav::went_back a
   | s is Shortcut::Toggle d  = toggled_drawer a d
   | s is Shortcut::Fitted    = fit a
-  | s is Shortcut::Viewed    = switched shared (a.clone ()) (crate::state::other_mode a.mode)
+  | s is Shortcut::Viewed    = switched shared (a.clone ()) (crate::state::stepped_mode a.mode (name != "V"))
   | s is Shortcut::Picked l  = picked_lens a l
   | s is Shortcut::Queried q = crate::nav::with_query a q
   | _                        = a
@@ -391,7 +417,9 @@ keyed shared a name =
 is_column_key : &str -> bool
 is_column_key name = ["left", "right", "up", "down", "enter"].contains (&name)
 
--- A key into the state through the hub. Esc on a running session (the
+-- A key into the state through the hub. On the Timeline, a, A, d and Enter
+-- answer the request its person's row offers first (src/egui_timeline.vlt,
+-- `key_answered`). Esc on a running session (the
 -- selected open one, else the last open one that runs, with nothing over
 -- it) interrupts it (src/egui_acts.vlt) and changes nothing else.
 pub pressed : &Hub -> &str -> ()
@@ -399,6 +427,8 @@ pressed hub name =
   shared = hub.wiring.shared.clone ()
   a = read hub
   stops = (crate::state::esc_interrupts (&a) None).filter (\_id -> name == "Escape")
+  answered = crate::egui_timeline::key_answered hub (&a) name
+  | answered = ()
   | stops is Some id && ((crate::state::shown (&a)).nodes.get (id.as_str ())).cloned () is Some n =
     crate::egui_acts::acted hub n crate::actions::Action::Interrupt
   | _ =
@@ -554,7 +584,7 @@ frame shell ui =
     | _                                    = 0
   -- The root: everything is in it.
   named ui full (&el "app" "div" "app")
-  crate::egui_canvas::shown ui (&hub) (&a) middle
+  crate::egui_canvas::shown ui (&hub) (&shell.asked) (&a) middle
   ground ui top ((pos (f64::from top.min.x) (f64::from top.max.y - 0.5), pos (f64::from top.max.x) (f64::from top.max.y - 0.5)))
   ground ui side ((pos (f64::from side.max.x - 0.5) (f64::from side.min.y), pos (f64::from side.max.x - 0.5) (f64::from side.max.y)))
   ground ui bottom ((pos (f64::from bottom.min.x) (f64::from bottom.min.y + 0.5), pos (f64::from bottom.max.x) (f64::from bottom.min.y + 0.5)))
@@ -587,23 +617,23 @@ ids p = (((crate::egui_box::elements p).into_iter ().map (\e -> e.id)).filter (\
 
 test "the top bar: the logo, back, forward and the breadcrumbs; then the view switch left of the search, what needs the person, the level, the zoom, History"
   a = evening ()
-  assert_eq! \-> ids (&top_bar (&a)) \-> ["logo", "back", "forward", "crumbs", "view", "view-graph", "view-columns", "search", "search-hint", "needs", "level", "level-fleet", "level-host", "level-session", "zoom", "zoom-out", "zoom-pct", "zoom-in", "zoom-fit", "history-toggle"].to_vec ()
+  assert_eq! \-> ids (&top_bar (&a)) \-> ["logo", "back", "forward", "crumbs", "view", "view-graph", "view-columns", "view-timeline", "search", "search-hint", "needs", "attn", "level", "level-fleet", "level-host", "level-session", "zoom", "zoom-out", "zoom-pct", "zoom-in", "zoom-fit", "history-toggle"].to_vec ()
   els = crate::egui_box::elements (&top_bar (&a))
   class_of = \id: &str -> ((els.iter ().find (\e -> e.id == id)).map (\e -> e.classes.clone ())).unwrap_or_default ()
   text_of = \id: &str -> ((els.iter ().find (\e -> e.id == id)).map (\e -> e.text.clone ())).unwrap_or_default ()
   assert_eq! \-> (class_of "view-graph", class_of "view-columns", class_of "back", class_of "history-toggle") \-> ("vb v-graph on".to_string (), "vb v-columns".to_string (), "btn icon off".to_string (), ("btn".to_string ()))
-  assert_eq! \-> (text_of "needs", text_of "crumbs", text_of "view", text_of "level") \-> ("1 needs you".to_string (), "Everything".to_string (), "Graph Columns".to_string (), "Fleet Host Session".to_string ())
+  assert_eq! \-> (text_of "needs", text_of "crumbs", text_of "view", text_of "level") \-> ("1 needs you".to_string (), "Everything".to_string (), "Graph Columns Timeline".to_string (), "Fleet Host Session".to_string ())
   pct = "{(a.camera.zoom * 100.0).round ()}%"
   assert_eq! \-> text_of "zoom-pct" \-> pct
   -- The columns have no level and no zoom; History open is lit.
   cols = toggled_drawer (crate::state::with_mode (a.clone ()) ViewMode::Columns) Drawer::History
-  assert_eq! \-> ids (&top_bar (&cols)) \-> ["logo", "back", "forward", "crumbs", "view", "view-graph", "view-columns", "search", "search-hint", "needs", "history-toggle"].to_vec ()
+  assert_eq! \-> ids (&top_bar (&cols)) \-> ["logo", "back", "forward", "crumbs", "view", "view-graph", "view-columns", "view-timeline", "search", "search-hint", "needs", "attn", "history-toggle"].to_vec ()
   assert! \-> (crate::egui_box::elements (&top_bar (&cols))).iter ().any (\e -> e.id == "history-toggle" && e.classes == "btn on")
   -- A selection is in the breadcrumbs, the last step strong.
   picked = crate::state::select (a.clone ()) ("agent:s2".to_string ())
   assert! \-> (ids (&crumbs (&picked))).iter ().any (\i -> i == "crumb-agent:s2")
   -- Nothing needing the person: no pill; several: "N need you".
-  assert_eq! \-> crate::egui_box::words_of (&needs_pill 3) \-> "3 need you"
+  assert_eq! \-> crate::egui_box::words_of (&needs_pill 3 2) \-> "3 need you"
 
 test "the rail: the drawer's toggle, the six lenses, the saved ones; the waiting lens counts what needs the person"
   a = evening ()

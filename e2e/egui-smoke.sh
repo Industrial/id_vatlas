@@ -55,9 +55,9 @@ step "the canvas draws its cards: $(q "sum(1 for x in n if 'card' in x['classes'
 ask '{"click":{"sel":"#view-columns"}}'
 until_dump "'on' in by['view-columns']['classes'] and 'level' not in by and 'columns' in by"
 step "a click on Columns switches the view; the level and the zoom are the graph's"
-ask '{"key":{"key":"v"}}'
+ask '{"key":{"key":"V"}}'
 until_dump "'on' in by['view-graph']['classes'] and 'level' in by"
-step "V switches back"
+step "V steps back to the graph (v would step on to the Timeline)"
 
 ask '{"dump":{}}'
 before=$(q "by['zoom-pct']['text']")

@@ -24,24 +24,28 @@ pub data Drawer
   = Lenses
   | History
 
--- How the fleet is shown: the graph on the canvas (the default), or as
--- columns (src/columns.vlt). The top bar's first control and `v` switch.
+-- How the fleet is shown: the graph on the canvas (the default), as
+-- columns (src/columns.vlt), or through time (src/timeline.vlt). The top
+-- bar's first control switches; `v` steps to the next, `V` back.
 @derive Debug Clone Copy PartialEq Eq
 pub data ViewMode
   = Graph
   | Columns
+  | Timeline
 
 -- A view's name: what is kept between launches, and its button's id.
 pub mode_name : ViewMode -> &'static str
 mode_name m =
-  | m == ViewMode::Columns = "columns"
-  | _                      = "graph"
+  | m == ViewMode::Columns  = "columns"
+  | m == ViewMode::Timeline = "timeline"
+  | _                       = "graph"
 
 -- The view a name is (anything else: the graph).
 pub mode_named : &str -> ViewMode
 mode_named name =
-  | name.trim () == "columns" = ViewMode::Columns
-  | _                         = ViewMode::Graph
+  | name.trim () == "columns"  = ViewMode::Columns
+  | name.trim () == "timeline" = ViewMode::Timeline
+  | _                          = ViewMode::Graph
 
 @derive Debug Clone PartialEq
 pub data Atlas
@@ -102,6 +106,8 @@ pub data Atlas
   -- The hosts' figures: this machine's own reading, every host's trail
   -- (src/sys.vlt).
   pub sys      crate::sys::Sys
+  -- The Timeline view's window of time (src/timeline.vlt).
+  pub tl       crate::timeline::Tl
 
 pub atlas : i64 -> i64 -> f64 -> f64 -> Atlas
 atlas start latest width height = Atlas {
@@ -137,6 +143,7 @@ atlas start latest width height = Atlas {
   motion = Motion::default (),
   cols = crate::columns::fresh (),
   sys = crate::sys::Sys::default (),
+  tl = crate::timeline::fresh (),
 }
 
 -- The graph on screen: the past while rewound, else the live one.
@@ -463,11 +470,15 @@ with_mode a mode = Atlas {
   ...a
 }
 
--- The other view.
-pub other_mode : ViewMode -> ViewMode
-other_mode m =
-  | m == ViewMode::Graph = ViewMode::Columns
-  | _                    = ViewMode::Graph
+-- The next view (`forward`: Graph, Columns, Timeline and round), or the one before.
+pub stepped_mode : ViewMode -> bool -> ViewMode
+stepped_mode m forward =
+  order = [ViewMode::Graph, ViewMode::Columns, ViewMode::Timeline]
+  at = ((order.iter ()).position (\v -> *v == m)).unwrap_or 0
+  step =
+    | forward = 1
+    | _       = 2
+  order[(at + step) % 3]
 
 -- The reason field closed (sent, or Esc).
 pub reason_closed : Atlas -> Atlas
@@ -888,16 +899,18 @@ with_status a text = Atlas {
 pub marks_of : &Atlas -> Vec Mark
 marks_of a =
   | a.mode == ViewMode::Columns = crate::columns::pane_marks a
+  | a.mode == ViewMode::Timeline = crate::timeline::card_marks a
   | _ =
     c = camera_now a
     ms = crate::scene::marks_with (shown a) (&view a) (&a.layout) (&c) (a.selected.clone ()) (&a.opened) (a.as_of.unwrap_or a.latest) (&a.chat) (&a.sys) (figures_now a)
     pulsed ms (crate::nav::minimap_frame (&a.layout) (&c)) (pulse_shown (&a.motion))
 
 -- The zoom a chat is drawn at: the camera's on the graph, 100 % in the
--- Columns view's pane (the shell sizes its text boxes by it).
+-- Columns view's pane and on the Timeline's card (the shell sizes its text
+-- boxes by it).
 pub chat_zoom : &Atlas -> f64
 chat_zoom a =
-  | a.mode == ViewMode::Columns = 1.0
+  | a.mode == ViewMode::Columns || a.mode == ViewMode::Timeline = 1.0
   | _                           = a.camera.zoom
 
 -- Motion (src/motion.vlt, spec §4.2). The camera on screen: `camera` is
@@ -1604,16 +1617,17 @@ test "a folder's row among a host's files closes at a click and opens at the nex
   far = zoomed shut 0.5
   assert! \-> !far.layout.bodies.contains_key ("file:id_vatlas/src/part1.vlt")
 
-test "the view is the graph until it is switched; its name is what is kept"
+test "the view is the graph until it is switched; v steps through the three and V back; its name is what is kept"
   a = demo ()
   assert_eq! \-> a.mode \-> ViewMode::Graph
-  b = with_mode (a.clone ()) (other_mode a.mode)
+  b = with_mode (a.clone ()) (stepped_mode a.mode true)
   assert_eq! \-> b.mode \-> ViewMode::Columns
-  assert_eq! \-> other_mode b.mode \-> ViewMode::Graph
+  assert_eq! \-> [stepped_mode ViewMode::Columns true, stepped_mode ViewMode::Timeline true].to_vec () \-> [ViewMode::Timeline, ViewMode::Graph].to_vec ()
+  assert_eq! \-> [stepped_mode ViewMode::Graph false, stepped_mode ViewMode::Timeline false, stepped_mode ViewMode::Columns false].to_vec () \-> [ViewMode::Timeline, ViewMode::Columns, ViewMode::Graph].to_vec ()
   -- Nothing else changes: the graph is as it was left when the person comes back.
   assert_eq! \-> with_mode b ViewMode::Graph \-> a
-  assert_eq! \-> [mode_name ViewMode::Graph, mode_name ViewMode::Columns].to_vec () \-> ["graph", "columns"].to_vec ()
-  assert_eq! \-> [mode_named "columns\n", mode_named "graph", mode_named ""].to_vec () \-> [ViewMode::Columns, ViewMode::Graph, ViewMode::Graph].to_vec ()
+  assert_eq! \-> [mode_name ViewMode::Graph, mode_name ViewMode::Columns, mode_name ViewMode::Timeline].to_vec () \-> ["graph", "columns", "timeline"].to_vec ()
+  assert_eq! \-> [mode_named "columns\n", mode_named "graph", mode_named "", mode_named " timeline"].to_vec () \-> [ViewMode::Columns, ViewMode::Graph, ViewMode::Graph, ViewMode::Timeline].to_vec ()
 
 test "in the Columns view the pane is the chat: a wheel scrolls its thread and never zooms, Esc interrupts the session it shows and closes no card"
   run = with_mode (toggled_open (demo ()) ("agent:s1".to_string ())) ViewMode::Columns

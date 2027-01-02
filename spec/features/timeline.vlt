@@ -1,0 +1,341 @@
+-- Area: timeline. The third view (docs/decisions/0004-timeline.md): the
+-- fleet through time. Time runs left to right, the right edge is now; the
+-- wheel zooms the time about the pointer, a drag pans it, and a window left
+-- in the past has a way back to now.
+--
+-- On the evening demo (drakkar: s1 runs, s2 waits on a permission, two
+-- stopped, one idle), its camera settled on the fit.
+
+import id_vbdd::tree::{Feature, Scenario, Step, click, drag, equals, feature, given_act, given_fixture, inject, key, rule, run_query, scenario, text, then, wheel}
+
+import crate::spec::steps::{act, clicks, has, lacks_node, presses, sees, settle, shows}
+
+joined : Vec Step -> Vec Step -> Vec Step
+joined base more =
+  mut s = base
+  s.extend more
+  s
+
+-- The evening demo, the graph fitted.
+fitted : Vec Step
+fitted = [given_fixture "evening", settle 300, sees "#node:agent:s2", has ".vb.v-graph.on"].to_vec ()
+
+-- The evening demo in the Timeline view.
+timeline : Vec Step
+timeline = joined (fitted ()) ([given_act (click "#view-timeline"), sees "#timeline"].to_vec ())
+
+-- The window reads `span`.
+span_reads : &str -> Step
+span_reads span = shows (text "#tl-span" span)
+
+const READ_VIEW : &str = "cat $ROOT/state-home/vatlas/view 2>/dev/null || echo none"
+
+-- The pointer moved over `sel`, no button held.
+move_to : &str -> String
+move_to sel = "{{\"move\":{{\"sel\":\"{sel}\"}}}}"
+
+-- The switch ---------------------------------------------------------------------
+
+switch_click : Scenario
+switch_click = scenario "click" "Timeline takes the canvas's place: a time axis, the now edge, none of the graph's controls; Graph brings the graph back as it was" (joined (fitted ()) ([
+    lacks_node "#timeline",
+    clicks (&["view.timeline"]) "#view-timeline",
+    has ".vb.v-timeline.on",
+    lacks_node ".vb.v-graph.on",
+    sees "#timeline",
+    sees "#tl-axis",
+    sees "#tl-now",
+    span_reads "4 h",
+    lacks_node "#canvas",
+    lacks_node "#node:agent:s2",
+    lacks_node "#zoom",
+    lacks_node "#level",
+    sees "#rail",
+    sees "#search",
+    clicks (&["view.graph"]) "#view-graph",
+    has ".vb.v-graph.on",
+    lacks_node "#timeline",
+    sees "#node:agent:s2",
+  ].to_vec ()))
+
+switch_key : Scenario
+switch_key = scenario "key" "v steps through the three views, Graph, Columns, Timeline and round; V steps back" (joined (fitted ()) ([
+    presses (&["app.key", "key.view@=graph"]) "v",
+    has ".vb.v-columns.on",
+    presses (&["app.key", "key.view@=columns"]) "v",
+    has ".vb.v-timeline.on",
+    sees "#timeline",
+    presses (&["app.key", "key.view@=timeline"]) "v",
+    has ".vb.v-graph.on",
+    given_act (key "V"),
+    has ".vb.v-timeline.on",
+    given_act (key "V"),
+    has ".vb.v-columns.on",
+  ].to_vec ()))
+
+switch_kept : Scenario
+switch_kept = scenario "kept" "the Timeline chosen is kept for the next launch" (joined (fitted ()) ([
+    clicks (&["view.timeline"]) "#view-timeline",
+    then (run_query (&["sh", "-c", READ_VIEW])) (equals "timeline"),
+  ].to_vec ()))
+
+-- Time ---------------------------------------------------------------------------
+
+zooms : Scenario
+zooms = scenario "zoom" "the wheel zooms the time about the pointer: in, a shorter window; out, a longer one" (joined (timeline ()) ([
+    span_reads "4 h",
+    act (&["timeline.wheel"]) (wheel "#timeline" (-3) false),
+    span_reads "2 h 3 min",
+    given_act (wheel "#timeline" 6 false),
+    span_reads "7 h 49 min",
+  ].to_vec ()))
+
+pans : Scenario
+pans = scenario "pan" "a drag pans the time: the window leaves now, and Now brings it back to follow the clock" (joined (timeline ()) ([
+    lacks_node "#tl-follow",
+    act (&["timeline.drag"]) (drag "#timeline" "#tl-now"),
+    sees "#tl-follow",
+    clicks (&["timeline.follow"]) "#tl-follow",
+    lacks_node "#tl-follow",
+    sees "#tl-now",
+  ].to_vec ()))
+
+-- Threads ----------------------------------------------------------------------
+
+lanes : Scenario
+lanes = scenario "lanes" "each session is a lane under its host, in its state's colour, named as its card is; a subagent is its session's, not a lane" (joined (timeline ()) ([
+    sees "#tl-host:drakkar",
+    shows (text "#tl-host:drakkar" "drakkar · 4"),
+    sees "#tl-lane:agent:s2",
+    shows (text "#tl-lane:agent:s2" "vgateway: refuse expired logins"),
+    has ".lane.waiting",
+    has ".lane.running",
+    lacks_node "#tl-lane:agent:review",
+  ].to_vec ()))
+
+order : Scenario
+order = scenario "order" "who needs the person is on top: the waiting session first, then who runs, then the idle, then what ended, the latest first" (joined (timeline ()) ([
+    shows (text "#tl-lanes" "vgateway: refuse expired logins\nvpilot: transcript facts\n.dotfiles · you, on the host\nvgateway: refuse with 401 instead\nSTIG check: agent-vm hardening"),
+  ].to_vec ()))
+
+ended : Scenario
+ended = scenario "ended" "a session that is over ends in a bead that says how: a clean end is a green dot; one that lives has none" (joined (timeline ()) ([
+    sees "#tl-bead:agent:s2b",
+    has ".bead.clean",
+    lacks_node "#tl-bead:agent:s1",
+  ].to_vec ()))
+
+-- Knots ------------------------------------------------------------------------
+
+open_knot : Scenario
+open_knot = scenario "open" "a press on a turn's knot opens its session's card beside it, the graph's open card, its name on it; the knot is chosen" (joined (timeline ()) ([
+    lacks_node "#tl-card",
+    clicks (&["timeline.knot@=turn"]) "#tl-knot:turn:s2/1",
+    sees "#tl-card",
+    has ".card.agent.open",
+    shows (text "#tl-card" "vgateway: refuse expired logins"),
+    has ".knot.turn.chosen",
+  ].to_vec ()))
+
+tools : Scenario
+tools = scenario "tools" "zoomed in to an hour or two, a lane shows its turns' tool calls too; a press on one opens the card" (joined (timeline ()) ([
+    lacks_node ".knot.tool",
+    given_act (wheel "#timeline" (-3) false),
+    has ".knot.tool",
+    clicks (&["timeline.knot@=tool"]) "#tl-knot:tool:s2/2",
+    sees "#tl-card",
+    has ".knot.tool.chosen",
+  ].to_vec ()))
+
+lane_card : Scenario
+lane_card = scenario "lane" "a press on a lane off its knots opens its session's card at the thread's end; on the lanes' empty room the card closes" (joined (timeline ()) ([
+    clicks (&["timeline.lane"]) "#tl-lane:agent:s1",
+    sees "#tl-card",
+    shows (text "#tl-card" "vpilot: transcript facts"),
+    given_act (click "#tl-lanes"),
+    lacks_node "#tl-card",
+  ].to_vec ()))
+
+tip : Scenario
+tip = scenario "tip" "the pointer over a knot shows its time and first words in a tip" (joined (timeline ()) ([
+    lacks_node "#tl-tip",
+    act (&["timeline.tip"]) (inject (&move_to "#tl-knot:turn:s2/1")),
+    sees "#tl-tip",
+    shows (text "#tl-tip" "21:10 · Make vgateway refuse an expired Claude login with a clear 502, …"),
+  ].to_vec ()))
+
+-- The person -------------------------------------------------------------------
+
+you_row : Scenario
+you_row = scenario "row" "the person's row tops the lanes: how fast they answer; what waits on them lines up at the now edge, the costliest delay first, its keys said" (joined (timeline ()) ([
+    sees "#tl-you",
+    shows (text "#tl-you" "You · answers in 1 min 30 s (1)"),
+    sees "#tl-ask:perm:s2/2",
+    has ".ask.first",
+    clicks (&["timeline.you.ask"]) "#tl-ask:perm:s2/2",
+    sees "#tl-card",
+    shows (text "#tl-card" "vgateway: refuse expired logins"),
+  ].to_vec ()))
+
+you_allow : Scenario
+you_allow = scenario "allow" "a allows the first request without opening anything; it leaves the row" (joined (timeline ()) ([
+    sees "#tl-ask:perm:s2/2",
+    presses (&["timeline.you.allow"]) "a",
+    lacks_node "#tl-ask:perm:s2/2",
+    lacks_node "#tl-card",
+  ].to_vec ()))
+
+you_always : Scenario
+you_always = scenario "always" "A allows the first request always; it leaves the row" (joined (timeline ()) ([
+    presses (&["timeline.you.always"]) "A",
+    lacks_node "#tl-ask:perm:s2/2",
+  ].to_vec ()))
+
+you_deny : Scenario
+you_deny = scenario "deny" "d opens the first request's card with its reason field; Enter opens the card alone" (joined (timeline ()) ([
+    presses (&["timeline.you.open"]) "Enter",
+    sees "#tl-card",
+    lacks_node "#reason-perm:s2/2",
+    presses (&["timeline.you.deny"]) "d",
+    sees "#reason-perm:s2/2",
+  ].to_vec ()))
+
+-- Collisions ---------------------------------------------------------------------
+
+-- The timeline demo (the evening, and s3 in s2's repository on its branch,
+-- editing src/proxy.vlt; what the sessions spent, a budget) in the Timeline view.
+colliding : Vec Step
+colliding = [given_fixture "timeline", settle 300, sees "#node:agent:s3", given_act (click "#view-timeline"), sees "#timeline"].to_vec ()
+
+collide_file : Scenario
+collide_file = scenario "file" "two live sessions that edited the same file cross where the later one touched it" (joined (colliding ()) ([
+    sees "#tl-collide:file:src/proxy.vlt",
+    shows (text "#tl-collide:file:src/proxy.vlt" "src/proxy.vlt · 2 sessions"),
+    has ".collide",
+  ].to_vec ()))
+
+collide_branch : Scenario
+collide_branch = scenario "branch" "two live sessions on the same branch cross too" (joined (colliding ()) ([
+    sees "#tl-collide:branch:agent/s2-gw-expiry",
+    shows (text "#tl-collide:branch:agent/s2-gw-expiry" "agent/s2-gw-expiry · 2 sessions"),
+  ].to_vec ()))
+
+collide_none : Scenario
+collide_none = scenario "none" "sessions that share nothing, or share it with one that is over, do not cross" (joined (timeline ()) ([
+    sees "#tl-lane:agent:s2",
+    lacks_node ".collide",
+  ].to_vec ()))
+
+-- The tide ------------------------------------------------------------------------
+
+tide_spend : Scenario
+tide_spend = scenario "spend" "the heading says what the fleet burns an hour, what the window spent and the budget; the budget runs across the tide" (joined (colliding ()) ([
+    shows (text "#tl-tide" "burn $0.90/h · $0.90 in the window · budget $2.00/h"),
+    sees "#tl-budget",
+    shows (text "#tl-budget" "budget $2.00/h"),
+  ].to_vec ()))
+
+tide_thick : Scenario
+tide_thick = scenario "thick" "a thread whose session spent in the last hour is drawn thicker" (joined (colliding ()) ([
+    has ".lane.waiting.burning",
+    has ".lane.running.burning",
+  ].to_vec ()))
+
+tide_none : Scenario
+tide_none = scenario "none" "with nothing spent and no budget the heading says so and no line runs" (joined (timeline ()) ([
+    shows (text "#tl-tide" "burn $0.00/h · $0.00 in the window"),
+    lacks_node "#tl-budget",
+    lacks_node ".burning",
+  ].to_vec ()))
+
+-- Provenance ----------------------------------------------------------------------
+
+rail : &'static str
+rail = "#tl-cause:https://github.com/Industrial/id_vgateway/pull/12"
+
+cause_equilibrium : Scenario
+cause_equilibrium = scenario "equilibrium" "two equilibrium attempts at one pull request run under one rail; pressed, its card opens under it, pressed again it closes" (joined (colliding ()) ([
+    sees (rail ()),
+    shows (text (rail ()) "id_vgateway#12 · 2 attempts"),
+    sees "#tl-lane:agent:e1",
+    sees "#tl-lane:agent:e2",
+    lacks_node "#tl-cause-card",
+    act (&["timeline.cause"]) (click (rail ())),
+    settle 200,
+    sees "#tl-cause-card",
+    has ".cause.open",
+    given_act (click (rail ())),
+    settle 200,
+    lacks_node "#tl-cause-card",
+  ].to_vec ()))
+
+cause_none : Scenario
+cause_none = scenario "none" "sessions with no cause, or the only one of theirs, run under no rail" (joined (timeline ()) ([
+    sees "#tl-lane:agent:s2",
+    lacks_node ".cause",
+  ].to_vec ()))
+
+-- Replay and the diff --------------------------------------------------------------
+
+replay_back : Scenario
+replay_back = scenario "back" "the now edge dragged back to 21:00 rewinds every view there; Live comes back" (joined (timeline ()) ([
+    sees "#tl-lane:agent:s2b",
+    sees "#tl-now-handle",
+    act (&["timeline.replay"]) (drag "#tl-now-handle" "#tl-tick:21:00"),
+    settle 400,
+    sees "#tl-then",
+    shows (text "#tl-then" "then 21:03"),
+    lacks_node "#tl-lane:agent:s2b",
+    given_act (click "#view-graph"),
+    settle 200,
+    lacks_node "#node:agent:s2b",
+    given_act (click "#view-timeline"),
+    act (&["timeline.live"]) (click "#tl-live"),
+    settle 300,
+    lacks_node "#tl-then",
+    sees "#tl-lane:agent:s2b",
+  ].to_vec ()))
+
+replay_diff : Scenario
+replay_diff = scenario "diff" "two marks on the axis: what started, ended, was spent and merged between them; × lifts them" (joined (timeline ()) ([
+    act (&["timeline.mark"]) (click "#tl-tick:21:00"),
+    sees "#tl-mark:a",
+    lacks_node "#tl-diff",
+    act (&["timeline.mark", "timeline.diff"]) (click "#tl-tick:21:30"),
+    sees "#tl-mark:b",
+    sees "#tl-diff",
+    shows (text "#tl-diff-said" "started 3 · ended 1 · spent $0.00 · merged 0"),
+    act (&["timeline.diff"]) (click "#tl-diff-close"),
+    lacks_node "#tl-diff",
+    lacks_node "#tl-mark:a",
+  ].to_vec ()))
+
+-- Chrome ----------------------------------------------------------------------------
+
+chrome_meter : Scenario
+chrome_meter = scenario "meter" "what needs the person leads with the attention meter: its bars filled by what the waits cost" (joined (fitted ()) ([
+    sees "#needs",
+    sees "#attn",
+    has ".attn.level-2",
+  ].to_vec ()))
+
+chrome_spend : Scenario
+chrome_spend = scenario "spend" "the status bar says what the fleet burns and spent today, once it has spent anything" (joined (colliding ()) ([
+    shows (text "#status-spend" "burn $0.90/h · today $0.90"),
+  ].to_vec ()))
+
+pub area : Feature
+area =
+  rules = [
+    rule "switch" "The view switch's third view: Timeline; v steps through the three; the choice is kept" ([switch_click (), switch_key (), switch_kept ()].to_vec ()),
+    rule "time" "Time runs left to right to now: the wheel zooms it, a drag pans it, Now follows the clock again" ([zooms (), pans ()].to_vec ()),
+    rule "threads" "A session is a lane through time, grouped by host, who needs the person first; how it ended is at its end" ([lanes (), order (), ended ()].to_vec ()),
+    rule "knots" "A lane's knots are its turns (zoomed in, their tool calls too): a press opens the session's card in place, the pointer shows a tip" ([open_knot (), tools (), lane_card (), tip ()].to_vec ()),
+    rule "you" "The person's row: their waits tied to their threads, how fast they answer, and what waits on them at the now edge, answered by key" ([you_row (), you_allow (), you_always (), you_deny ()].to_vec ()),
+    rule "collide" "Live sessions sharing a file or a branch cross where the last of them touched it: a conflict risk before any merge" ([collide_file (), collide_branch (), collide_none ()].to_vec ()),
+    rule "tide" "What the fleet spends: a tide along the axis, the budget across it, threads as thick as their burn" ([tide_spend (), tide_thick (), tide_none ()].to_vec ()),
+    rule "cause" "Threads of one cause (vpilot's provenance: an equilibrium pull request's attempts) run under one rail; its card says the cause, what it is for and each attempt" ([cause_equilibrium (), cause_none ()].to_vec ()),
+    rule "replay" "The now edge dragged back rewinds every view; two marks on the axis say what changed between them" ([replay_back (), replay_diff ()].to_vec ()),
+    rule "chrome" "Around the views: the attention meter beside what needs the person, the fleet's spend in the status bar" ([chrome_meter (), chrome_spend ()].to_vec ()),
+  ].to_vec ()
+  feature "timeline" "Timeline: the fleet through time" rules

@@ -1,0 +1,56 @@
+-- A third view, Timeline: the fleet through time, beside Graph and Columns.
+--
+-- What was wrong: both views are spatial. Graph shows what touches what,
+-- Columns drills down a hierarchy; neither shows when anything happened,
+-- though the store keeps every change with its time (only History's drawer
+-- scrubs it). Nor could an agent check its work in the person's own window:
+-- the test driver drove a window of its own.
+--
+-- Now (src/timeline.vlt, src/egui_timeline.vlt, src/egui_deveye.vlt):
+-- - The view switch has a third segment, Timeline (`view-timeline`); `v`
+--   steps Graph → Columns → Timeline → Graph, `V` steps back. The choice is
+--   kept for the next launch as the others are (the view file says
+--   `timeline`).
+-- - The Timeline view takes the canvas's place: a time axis (`tl-axis`)
+--   with ticks a readable step apart, the now edge (`tl-now`) at the right,
+--   the window's length (`tl-span`, 4 h to start). The wheel zooms the time
+--   about the pointer; a drag pans it; a window left in the past has Now
+--   (`tl-follow`), which brings it back to follow the clock.
+-- - Each session is a lane (`tl-lane:ID`) under its host (`tl-host:NAME`),
+--   who needs the person first, how it ended in a bead at its end.
+-- - A lane's knots (`tl-knot:ID`) are its turns; zoomed in to an hour or
+--   two, their tool calls too. A press on one selects it and opens the
+--   session's card beside it (`tl-card`, the graph's open card); a lane opens
+--   it at its end, the empty room closes it; the pointer shows a tip.
+-- - The person's row (`tl-you`) tops the lanes: each request a bar from when
+--   it asked to when it was answered, tied down to its session's lane; how
+--   fast the person answers (the median); what still waits as chips at the
+--   now edge (`tl-ask:ID`), the costliest delay first (threads blocked ×
+--   what the session burns). a, A, d and Enter answer the first.
+-- - Live sessions sharing a file or a branch cross (`tl-collide:ID`, a red
+--   cross on each lane) where the last of them touched it. `--demo timeline`
+--   shows it: the evening, and s3 editing s2's file on s2's branch.
+-- - The tide: what the fleet spent (Usage cost_micros) as bars along the
+--   axis, a Budget's dollars an hour as a dashed line (`tl-budget`), the
+--   heading's `tl-tide` (burn over the last hour, the window's spend, the
+--   budget); a thread is as thick as its session's burn (`.burning`).
+-- - Provenance: threads of one cause (vpilot's `cause`, else an equilibrium
+--   work tree's name, OWNER--NAME--fix-N-A) run under a rail (`tl-cause:CAUSE`,
+--   "id_vgateway#12 · 2 attempts", what they are for); pressed, its card
+--   (`tl-cause-card`) says the cause, the purpose and each attempt.
+-- - Replay: the now edge's handle (`tl-now-handle`) dragged back rewinds every
+--   view there (History's rewind: `tl-then`, Live `tl-live`); a click on the
+--   axis drops mark A, then B (`tl-mark:a|b`); with both, `tl-diff` says what
+--   started, ended, was spent and merged between them. Ticks are named
+--   (`tl-tick:HH:MM`).
+-- - Chrome: the attention meter (`attn`, four bars: open waits' minutes times
+--   their cost) leads the needs pill in the bell's place; the status bar
+--   says the burn and today's spend (`status-spend`).
+-- - Under `dev` the window answers the test driver on a socket of the
+--   person's own (docs/decisions/0002-hmr.md, "The dev eye"); a release
+--   opens none (cli/window/egui says so).
+
+import id_vbdd::change::{Change, adds, implemented, modifies}
+
+pub change : Change
+change = modifies (adds (implemented "0708-timeline-view" "A third view, Timeline: time left to right to now, zoomed by the wheel and panned by a drag; the dev window answers the test driver" "Both views are spatial: nothing showed when things happened, though every change is kept with its time; and an agent could not check its work in the person's own window.") (&["timeline/switch/click", "timeline/switch/key", "timeline/switch/kept", "timeline/time/zoom", "timeline/time/pan", "timeline/threads/lanes", "timeline/threads/order", "timeline/threads/ended", "timeline/knots/open", "timeline/knots/tools", "timeline/knots/lane", "timeline/knots/tip", "timeline/you/row", "timeline/you/allow", "timeline/you/always", "timeline/you/deny", "timeline/collide/file", "timeline/collide/branch", "timeline/collide/none", "timeline/tide/spend", "timeline/tide/thick", "timeline/tide/none", "timeline/cause/equilibrium", "timeline/cause/none", "timeline/replay/back", "timeline/replay/diff", "timeline/chrome/meter", "timeline/chrome/spend"])) (&["cli/window/egui"])
