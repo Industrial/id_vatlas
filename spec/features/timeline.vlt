@@ -6,7 +6,7 @@
 -- On the evening demo (drakkar: s1 runs, s2 waits on a permission, two
 -- stopped, one idle), its camera settled on the fit.
 
-import id_vbdd::tree::{Feature, Scenario, Step, click, drag, equals, feature, given_act, given_fixture, key, rule, run_query, scenario, text, then, wheel}
+import id_vbdd::tree::{Feature, Scenario, Step, click, drag, equals, feature, given_act, given_fixture, inject, key, rule, run_query, scenario, text, then, wheel}
 
 import crate::spec::steps::{act, clicks, has, lacks_node, presses, sees, settle, shows}
 
@@ -29,6 +29,10 @@ span_reads : &str -> Step
 span_reads span = shows (text "#tl-span" span)
 
 const READ_VIEW : &str = "cat $ROOT/state-home/vatlas/view 2>/dev/null || echo none"
+
+-- The pointer moved over `sel`, no button held.
+move_to : &str -> String
+move_to sel = "{{\"move\":{{\"sel\":\"{sel}\"}}}}"
 
 -- The switch ---------------------------------------------------------------------
 
@@ -121,11 +125,51 @@ ended = scenario "ended" "a session that is over ends in a bead that says how: a
     lacks_node "#tl-bead:agent:s1",
   ].to_vec ()))
 
+-- Knots ------------------------------------------------------------------------
+
+open_knot : Scenario
+open_knot = scenario "open" "a press on a turn's knot opens its session's card beside it, the graph's open card, its name on it; the knot is chosen" (joined (timeline ()) ([
+    lacks_node "#tl-card",
+    clicks (&["timeline.knot@=turn"]) "#tl-knot:turn:s2/1",
+    sees "#tl-card",
+    has ".card.agent.open",
+    shows (text "#tl-card" "vgateway: refuse expired logins"),
+    has ".knot.turn.chosen",
+  ].to_vec ()))
+
+tools : Scenario
+tools = scenario "tools" "zoomed in to an hour or two, a lane shows its turns' tool calls too; a press on one opens the card" (joined (timeline ()) ([
+    lacks_node ".knot.tool",
+    given_act (wheel "#timeline" (-3) false),
+    has ".knot.tool",
+    clicks (&["timeline.knot@=tool"]) "#tl-knot:tool:s2/2",
+    sees "#tl-card",
+    has ".knot.tool.chosen",
+  ].to_vec ()))
+
+lane_card : Scenario
+lane_card = scenario "lane" "a press on a lane off its knots opens its session's card at the thread's end; on the lanes' empty room the card closes" (joined (timeline ()) ([
+    clicks (&["timeline.lane"]) "#tl-lane:agent:s1",
+    sees "#tl-card",
+    shows (text "#tl-card" "vpilot: transcript facts"),
+    given_act (click "#tl-lanes"),
+    lacks_node "#tl-card",
+  ].to_vec ()))
+
+tip : Scenario
+tip = scenario "tip" "the pointer over a knot shows its time and first words in a tip" (joined (timeline ()) ([
+    lacks_node "#tl-tip",
+    act (&["timeline.tip"]) (inject (&move_to "#tl-knot:turn:s2/1")),
+    sees "#tl-tip",
+    shows (text "#tl-tip" "21:10 · Make vgateway refuse an expired Claude login with a clear 502, …"),
+  ].to_vec ()))
+
 pub area : Feature
 area =
   rules = [
     rule "switch" "The view switch's third view: Timeline; v steps through the three; the choice is kept" ([switch_click (), switch_key (), switch_kept ()].to_vec ()),
     rule "time" "Time runs left to right to now: the wheel zooms it, a drag pans it, Now follows the clock again" ([zooms (), pans ()].to_vec ()),
     rule "threads" "A session is a lane through time, grouped by host, who needs the person first; how it ended is at its end" ([lanes (), order (), ended ()].to_vec ()),
+    rule "knots" "A lane's knots are its turns (zoomed in, their tool calls too): a press opens the session's card in place, the pointer shows a tip" ([open_knot (), tools (), lane_card (), tip ()].to_vec ()),
   ].to_vec ()
   feature "timeline" "Timeline: the fleet through time" rules

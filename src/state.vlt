@@ -899,16 +899,18 @@ with_status a text = Atlas {
 pub marks_of : &Atlas -> Vec Mark
 marks_of a =
   | a.mode == ViewMode::Columns = crate::columns::pane_marks a
+  | a.mode == ViewMode::Timeline = crate::timeline::card_marks a
   | _ =
     c = camera_now a
     ms = crate::scene::marks_with (shown a) (&view a) (&a.layout) (&c) (a.selected.clone ()) (&a.opened) (a.as_of.unwrap_or a.latest) (&a.chat) (&a.sys) (figures_now a)
     pulsed ms (crate::nav::minimap_frame (&a.layout) (&c)) (pulse_shown (&a.motion))
 
 -- The zoom a chat is drawn at: the camera's on the graph, 100 % in the
--- Columns view's pane (the shell sizes its text boxes by it).
+-- Columns view's pane and on the Timeline's card (the shell sizes its text
+-- boxes by it).
 pub chat_zoom : &Atlas -> f64
 chat_zoom a =
-  | a.mode == ViewMode::Columns = 1.0
+  | a.mode == ViewMode::Columns || a.mode == ViewMode::Timeline = 1.0
   | _                           = a.camera.zoom
 
 -- Motion (src/motion.vlt, spec §4.2). The camera on screen: `camera` is

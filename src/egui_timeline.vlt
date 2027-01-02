@@ -7,16 +7,19 @@
 -- Where a time is and how the window moves are src/timeline.vlt's; the
 -- wheel and a drag go through the hub.
 
+import std::collections::BTreeMap
+
 import crate::egui_box::{Part, Piece, piece, word}
 import crate::egui_edge::{Hub, changed}
 import crate::egui_ids::{el, named, saying}
 import crate::egui_look::colour
 import crate::egui_paint::{area, pos, stroke, text_on}
 import crate::icons::Icon
+import crate::model::state_of
 import crate::scene::Align
 import crate::state::Atlas
 import crate::theme::{accent, accentbg, bg, faint, fg, green, line, line2, mute, panel, red}
-import crate::timeline::{Ending, Row, Thread, Tl, ending_name, followed, heading_h, lane_h, left, panned, right, rows, rows_h, scrolled, span_label, threads, ticks, visible, with_tl, x_of, zoomed}
+import crate::timeline::{Detail, Ending, Knot, Row, Thread, Tl, card_rect, deselected, detail, ending_name, followed, heading_h, knot_at, knots, lane_h, left, opened, panned, right, rows, rows_h, scrolled, shows, span_label, thinned, threads, ticks, visible, with_tl, x_of, zoomed}
 
 -- The heading's height, and the axis band's under it.
 pub head_h : f64
@@ -58,7 +61,7 @@ shown ui hub a rect =
   most = rows_h (&rs) - lanes_h
   -- Time: the axis band and the lanes under it take the wheel and a drag.
   band = area x (y + head_h ()) w (h - head_h ())
-  took ui hub band now tw most
+  press = took ui hub band now tw most
   ts = ticks (&a.tl) now tw off
   axis = area x (y + head_h ()) w (axis_h ())
   _ = painter.add (egui::Shape::rect_filled axis 0.0 (colour (panel ())))
@@ -69,7 +72,13 @@ shown ui hub a rect =
   ts.iter ().for_each (\t -> tick_drawn (&painter) ui t x (y + head_h ()) (f64::from rect.max.y) now_x)
   _ = painter.add (egui::Shape::line_segment ([pos x (y + head_h () + axis_h () - 0.5), pos (x + w) (y + head_h () + axis_h () - 0.5)]) (stroke 1.0 (line ())))
   in_lanes = ui.painter ().with_clip_rect lanes
-  (visible (&rs) (a.tl.top.min (most.max 0.0)) lanes_h).iter ().for_each (\p -> row_drawn (&in_lanes) ui g (&a.tl) now tw x (y + head_h () + axis_h () + p.0) w (&p.1))
+  ly = y + head_h () + axis_h ()
+  seen = visible (&rs) (a.tl.top.min (most.max 0.0)) lanes_h
+  seen.iter ().for_each (\p -> row_drawn (&in_lanes) ui g (&a.tl) now tw x (ly + p.0) w (&p.1))
+  -- The knots the zoom shows, over the lanes; a press picks one (or a lane).
+  placed = placed_knots (&seen) (&knots g) (detail (&a.tl) tw) (&a.tl) now tw x ly
+  placed.iter ().for_each (\p -> knot_drawn (&in_lanes) ui p (a.selected.as_deref () == Some (p.2.id.as_str ())))
+  pressed hub (hit_at (&seen) (&placed) ly (press.filter (\q -> lanes.contains (pos q.0 q.1))))
   now_drawn (&painter) ui (&a.tl) now tw off x (y + head_h ()) (f64::from rect.max.y)
   -- Nothing in the window: said, faintly.
   | rs.is_empty () =
@@ -80,6 +89,11 @@ shown ui hub a rect =
     | a.tl.end.is_some () = crate::egui_box::shown ui (&follow_piece ()) (area (x + tw - 96.0) (y + head_h () + axis_h () + 12.0) 84.0 28.0)
     | _ = None
   clicked hub (head.or follow)
+  -- The open card: placed beside what it is open at, then drawn there.
+  want = card_placed (opened g (a.selected.clone ())) (&seen) (&a.tl) now tw w lanes_h
+  | a.tl.card != want = changed hub (move \s -> with_tl (s.clone ()) (Tl { card = want, ...s.tl }))
+  | want is Some r && a.tl.card == want = card_drawn ui hub a rect r
+  tip_drawn ui (&painter) (&placed) (ui.input (\i -> i.pointer.hover_pos ())) lanes off
   ()
 
 -- A tick: its rule down the view, its words on the axis, unless they would
@@ -152,16 +166,17 @@ follow_piece = Piece {
 }
 
 -- The pointer on the band: a drag pans the time and scrolls the lanes (at
--- most `most` down), the wheel zooms the time.
-took : &egui::Ui -> &Hub -> egui::Rect -> i64 -> f64 -> f64 -> ()
+-- most `most` down), the wheel zooms the time; where a click was, if one was.
+took : &egui::Ui -> &Hub -> egui::Rect -> i64 -> f64 -> f64 -> Option (f64, f64)
 took ui hub band now tw most =
-  resp = ui.interact band (egui::Id::new "vatlas-timeline") (egui::Sense::drag ())
+  resp = ui.interact band (egui::Id::new "vatlas-timeline") (egui::Sense::click_and_drag ())
   | resp.dragged () =
     dragged hub now tw (f64::from (resp.drag_delta ().x)) (f64::from (resp.drag_delta ().y)) most
   | resp.contains_pointer () && (ui.input (\i -> i.pointer.hover_pos ())) is Some p =
     turns = ui.input (\i -> (i.events.iter ().filter_map (\e -> crate::egui_canvas::turn_of e)).collect ()) : Vec (f64, bool)
     turns.iter ().for_each (\t -> wheeled hub now tw (f64::from p.x - f64::from band.min.x) t.0)
-  ()
+  at = ((resp.clicked ()).then_some (resp.interact_pointer_pos ())).flatten ()
+  at.map (\q -> (f64::from q.x, f64::from q.y))
 
 -- A drag (`dx`, `dy`) on the window: the time pans (src/timeline.vlt,
 -- `panned`), the lanes scroll (`scrolled`).
@@ -222,6 +237,136 @@ lane_drawn painter ui tl now tw left top w t =
 -- (`left` to `left + tw`) so a thread at the now edge still reads.
 pub label_x : f64 -> f64 -> f64 -> f64 -> f64
 label_x x0 left tw wide = ((x0 + 2.0).min (left + tw - wide - 6.0)).max (left + 6.0)
+
+-- Knots ---------------------------------------------------------------------
+
+-- How far down its row a lane's thread runs (its knots sit on it).
+pub bar_y : f64
+bar_y = 20.0
+
+-- Where the zoom's knots are (in the window's pixels): each visible lane's
+-- in the window, at its time on its thread, no two closer than 7 px.
+pub placed_knots : &[(f64, Row)] -> &BTreeMap String (Vec Knot) -> Detail -> &Tl -> i64 -> f64 -> f64 -> f64 -> Vec (f64, f64, Knot)
+placed_knots seen ks d tl now tw x0 top = ((seen.iter ()).flat_map (\p -> lane_knots p ks d tl now tw x0 top)).collect ()
+
+lane_knots : &(f64, Row) -> &BTreeMap String (Vec Knot) -> Detail -> &Tl -> i64 -> f64 -> f64 -> f64 -> Vec (f64, f64, Knot)
+lane_knots p ks d tl now tw x0 top =
+  lo = crate::timeline::left tl now
+  hi = right tl now
+  | (&p.1) is Row::Lane t =
+    mine = ((ks.get (&t.id)).cloned ()).unwrap_or_default ()
+    xs = (((mine.into_iter ()).filter (\k -> shows d k && k.at >= lo && k.at <= hi)).map (\k -> (x0 + x_of tl now tw k.at, k))).collect () : Vec (f64, Knot)
+    ky = top + p.0 + bar_y ()
+    ((thinned xs 7.0).into_iter ().map (\q -> (q.0, ky, q.1))).collect ()
+  | _ = Vec::new ()
+
+-- A knot (`tl-knot:ID`, classes knot turn|tool, chosen while selected): a
+-- dot on its thread, ringed in the background; a tool call's smaller, muted.
+knot_drawn : &egui::Painter -> &egui::Ui -> &(f64, f64, Knot) -> bool -> ()
+knot_drawn painter ui p chosen =
+  k = &p.2
+  r =
+    | k.tool = 2.5
+    | _      = 4.0
+  fill =
+    | chosen = accent ()
+    | k.tool = mute ()
+    | _      = fg ()
+  named ui (area (p.0 - 6.0) (p.1 - 6.0) 12.0 12.0) (&saying (el (&"tl-knot:{k.id}") "span" (&knot_class k chosen)) (&k.label))
+  _ = painter.add (egui::Shape::circle_filled (pos p.0 p.1) (r + 1.5) (colour (bg ())))
+  _ = painter.add (egui::Shape::circle_filled (pos p.0 p.1) r (colour fill))
+  ()
+
+pub knot_class : &Knot -> bool -> String
+knot_class k chosen =
+  what =
+    | k.tool = "tool"
+    | _      = "turn"
+  | chosen = "knot {what} chosen"
+  | _      = "knot {what}"
+
+-- What a press at `at` (in the window's pixels) is on: a knot within 7 px,
+-- else a lane (its row's top is `top` down), else the lanes' empty room.
+pub hit_at : &[(f64, Row)] -> &[(f64, f64, Knot)] -> f64 -> Option (f64, f64) -> Option String
+hit_at seen placed top at =
+  knot = at.and_then (\q -> knot_at placed q.0 q.1 7.0)
+  lane = at.and_then (\q -> (seen.iter ()).find_map (\p -> lane_under p (q.1 - top)))
+  | knot is Some k  = Some "tl-knot:{k.id}"
+  | lane is Some id = Some "tl-lane:{id}"
+  | at.is_some ()   = Some ("tl-lanes".to_string ())
+  | _               = None
+
+lane_under : &(f64, Row) -> f64 -> Option String
+lane_under p y =
+  | (&p.1) is Row::Lane t && y >= p.0 && y < p.0 + lane_h () = Some t.id.clone ()
+  | _ = None
+
+-- A press on the lanes: a knot opens its session's card at it, a lane at
+-- its thread's end (both the selection, as in Graph and Columns); the
+-- empty room closes it.
+pub pressed : &Hub -> Option String -> ()
+pressed hub hit =
+  knot = (hit.as_ref ()).and_then (\id -> (id.strip_prefix "tl-knot:").map (\k -> k.to_string ()))
+  lane = (hit.as_ref ()).and_then (\id -> (id.strip_prefix "tl-lane:").map (\k -> k.to_string ()))
+  chosen = knot.or lane
+  | chosen is Some c = changed hub (move \s -> crate::state::select (s.clone ()) (c.clone ()))
+  | hit.is_some ()   = changed hub (\s -> deselected (s.clone ()))
+  ()
+
+-- The card -------------------------------------------------------------------
+
+-- Where the open card goes (in the canvas box's pixels), if one is open:
+-- beside the knot it is open at (else its thread's end), under its lane.
+pub card_placed : Option (String, Option i64) -> &[(f64, Row)] -> &Tl -> i64 -> f64 -> f64 -> f64 -> Option (f64, f64, f64, f64)
+card_placed open seen tl now tw w lanes_h =
+  | open is Some o =
+    row = (seen.iter ()).find (\p -> lane_is p (&o.0))
+    end = (row.and_then (\p -> lane_end p)).unwrap_or now
+    x = (x_of tl now tw (o.1.unwrap_or end)).clamp 0.0 tw
+    y = (row.map (\p -> p.0 + lane_h ())).unwrap_or 8.0
+    r = card_rect x y w lanes_h
+    Some ((r.0, head_h () + axis_h () + r.1, r.2, r.3))
+  | _ = None
+
+lane_is : &(f64, Row) -> &str -> bool
+lane_is p id =
+  | (&p.1) is Row::Lane t = t.id == id
+  | _                     = false
+
+lane_end : &(f64, Row) -> Option i64
+lane_end p =
+  | (&p.1) is Row::Lane t = Some t.to
+  | _                     = None
+
+-- The open card at `r` (in the canvas box's pixels): a shadow, its frame
+-- (`tl-card`, classes card agent open STATE, the session's name), and the
+-- session's chat, as the Columns view's pane draws it.
+card_drawn : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> (f64, f64, f64, f64) -> ()
+card_drawn ui hub a canvas r =
+  p = area (f64::from canvas.min.x + r.0) (f64::from canvas.min.y + r.1) r.2 r.3
+  g = crate::state::shown a
+  s = (opened g (a.selected.clone ())).and_then (\o -> (g.nodes.get (o.0.as_str ())).cloned ())
+  | s is Some n =
+    _ = ui.painter ().add (egui::Shape::rect_filled (p.expand 8.0) 16.0 (egui::Color32::from_black_alpha 110))
+    frame = saying (el "tl-card" "div" (&"card agent open {state_of (&n)}")) (&crate::scene::session_title (&n) (&[]))
+    crate::egui_chat::card_in ui hub a canvas p (&frame) (&el "tl-chat" "canvas" "")
+  ()
+
+-- The knot under the pointer: its time and words in a tip over it (`tl-tip`).
+tip_drawn : &egui::Ui -> &egui::Painter -> &[(f64, f64, Knot)] -> Option egui::Pos2 -> egui::Rect -> i64 -> ()
+tip_drawn ui painter placed at lanes off =
+  over = at.filter (\q -> lanes.contains (*q))
+  k = over.and_then (\q -> knot_at placed (f64::from q.x) (f64::from q.y) 7.0)
+  | k is Some n && over is Some q =
+    said = "{crate::model::clock (n.at + off)} · {n.label}"
+    wide = crate::egui_paint::measured (ui.ctx ()) (&said) 11.5 500 + 20.0
+    tx = ((f64::from q.x - wide / 2.0).min (f64::from lanes.max.x - wide - 4.0)).max (f64::from lanes.min.x + 4.0)
+    ty = f64::from q.y - 36.0
+    b = area tx ty wide 24.0
+    named ui b (&saying (el "tl-tip" "div" "tip") (&said))
+    _ = painter.add (egui::Shape::Rect (egui::epaint::RectShape::new b 6.0 (colour (panel ())) (stroke 1.0 (line2 ())) egui::StrokeKind::Inside))
+    _ = painter.add (text_on (ui.ctx ()) (&said) (tx + 10.0) (ty + 12.0) 11.5 (fg ()) 500 Align::Start false)
+  ()
 -- How a session ended, at its thread's end: a green dot, a red cross, a red ring.
 bead_drawn : &egui::Painter -> &egui::Ui -> f64 -> f64 -> &Thread -> ()
 bead_drawn painter ui x y t =
@@ -301,3 +446,64 @@ test "in the window: a drag pans the time and leaves now, the wheel zooms it, No
   ran (&eg) (&mut shell) ([egui::Event::PointerMoved (egui::pos2 760.0 500.0)].to_vec ())
   ran (&eg) (&mut shell) ([egui::Event::PointerMoved (egui::pos2 900.0 500.0), egui::Event::PointerButton { pos = egui::pos2 900.0 500.0, button = egui::PointerButton::Primary, pressed = false, modifiers = egui::Modifiers::NONE }].to_vec ())
   assert! \-> (crate::egui_edge::read (&hub)).tl.end.is_some ()
+
+test "a press is on a knot within reach, else on the lane under it, else on the lanes' empty room; a card opens beside its time, under its lane"
+  t = Thread {
+    id = "agent:a".to_string (),
+    label = "a".to_string (),
+    host = "host:d".to_string (),
+    state = "running".to_string (),
+    from = 0,
+    to = 10,
+    live = true,
+    end = Ending::Open,
+  }
+  seen = [(0.0, Row::Heading ("host:d".to_string ()) 1), (26.0, Row::Lane t)].to_vec ()
+  k = Knot {
+    id = "turn:a/1".to_string (),
+    session = "agent:a".to_string (),
+    at = 5,
+    tool = false,
+    label = "go".to_string (),
+  }
+  placed = [(100.0, 246.0, k.clone ())].to_vec ()
+  hits = [hit_at (&seen) (&placed) 200.0 (Some ((103.0, 248.0))), hit_at (&seen) (&placed) 200.0 (Some ((300.0, 240.0))), hit_at (&seen) (&placed) 200.0 (Some ((300.0, 210.0))), hit_at (&seen) (&placed) 200.0 None].to_vec ()
+  assert_eq! \-> hits \-> [Some ("tl-knot:turn:a/1".to_string ()), Some ("tl-lane:agent:a".to_string ()), Some ("tl-lanes".to_string ()), None].to_vec ()
+  tool = Knot {
+    tool = true,
+    ...k.clone ()
+  }
+  assert_eq! \-> [knot_class (&k) false, knot_class (&tool) true].to_vec () \-> ["knot turn".to_string (), "knot tool chosen".to_string ()].to_vec ()
+  tl = Tl {
+    span = 10,
+    ...crate::timeline::fresh ()
+  }
+  at_turn = card_placed (Some (("agent:a".to_string (), Some 5))) (&seen) (&tl) 10 1000.0 1064.0 800.0
+  assert_eq! \-> at_turn \-> Some ((512.0, 130.0, 440.0, 560.0))
+  -- A session out of sight opens at now, at the lanes' top.
+  away = card_placed (Some (("agent:z".to_string (), None))) (&seen) (&tl) 10 1000.0 1064.0 800.0
+  assert_eq! \-> away \-> Some ((548.0, 82.0, 440.0, 560.0))
+  assert_eq! \-> card_placed None (&seen) (&tl) 10 1000.0 1064.0 800.0 \-> None
+
+test "in the window: a press on a knot opens its session's card, a lane its own; the empty room closes it"
+  pair = evening ()
+  eg = pair.1.clone ()
+  mut shell = pair.0
+  ran (&eg) (&mut shell) (Vec::new ())
+  hub = shell.hub.clone ()
+  pressed (&hub) (Some ("tl-knot:turn:s2/1".to_string ()))
+  assert_eq! \-> (crate::egui_edge::read (&hub)).selected \-> Some ("turn:s2/1".to_string ())
+  ran (&eg) (&mut shell) (Vec::new ())
+  ran (&eg) (&mut shell) (Vec::new ())
+  a = crate::egui_edge::read (&hub)
+  assert! \-> a.tl.card.is_some ()
+  assert! \-> !(crate::state::marks_of (&a)).is_empty ()
+  pressed (&hub) (Some ("tl-lane:agent:s1".to_string ()))
+  assert_eq! \-> (crate::egui_edge::read (&hub)).selected \-> Some ("agent:s1".to_string ())
+  pressed (&hub) None
+  assert_eq! \-> (crate::egui_edge::read (&hub)).selected \-> Some ("agent:s1".to_string ())
+  pressed (&hub) (Some ("tl-lanes".to_string ()))
+  ran (&eg) (&mut shell) (Vec::new ())
+  closed = crate::egui_edge::read (&hub)
+  assert_eq! \-> (closed.selected.clone (), closed.tl.card) \-> (None, None)
+  assert! \-> (crate::state::marks_of (&closed)).is_empty ()

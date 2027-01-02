@@ -8,7 +8,7 @@
 
 import std::collections::BTreeMap
 
-import crate::model::{Change, Delta, Graph, Kind, Node, node_prop, state_of}
+import crate::model::{Change, Delta, Graph, Kind, Node, kind_name, node_prop, state_of}
 import crate::state::Atlas
 
 const MINUTE : i64 = 60000
@@ -22,13 +22,16 @@ const LONGEST : i64 = 2592000000
 -- Ticks are at least this far apart, in pixels.
 const TICK_GAP : f64 = 96.0
 
--- The window: how long it is, its right edge (None: now), and how far its
--- lanes are scrolled down, in pixels.
+-- The window: how long it is, its right edge (None: now), how far its
+-- lanes are scrolled down, in pixels, and where the open card is (x, y,
+-- width, height in the canvas box's pixels; the view places it each frame,
+-- the card's hotspots read it, see `card_marks`).
 @derive Debug Clone Copy PartialEq
 pub data Tl
   pub span i64
   pub end  (Option i64)
   pub top  f64
+  pub card (Option (f64, f64, f64, f64))
 
 -- The window a view starts with: the last four hours, following the clock.
 pub fresh : Tl
@@ -36,6 +39,7 @@ fresh = Tl {
   span = 4 * HOUR,
   end = None,
   top = 0.0,
+  card = None,
 }
 
 -- The window's right edge at `now`.
@@ -333,10 +337,157 @@ placed_row acc r =
   mut out = acc.1
   out.push ((acc.0, r.clone ()))
   (acc.0 + row_h r, out)
+
+-- Knots ---------------------------------------------------------------------
+
+-- A moment on a thread: one of its turns, or (zoomed in) a tool call.
+@derive Debug Clone PartialEq
+pub data Knot
+  pub id      String
+  pub session String
+  pub at      i64
+  pub tool    bool
+  pub label   String
+
+-- How much a lane shows at a zoom (pixels an hour takes): its thread alone,
+-- its turns, or their tool calls too.
+@derive Debug Clone Copy PartialEq Eq
+pub data Detail
+  = Bare
+  | Turns
+  | Tools
+
+pub detail : &Tl -> f64 -> Detail
+detail tl width =
+  px_h = width * (HOUR as f64) / (tl.span as f64).max 1.0
+  | px_h >= 600.0 = Detail::Tools
+  | px_h >= 20.0  = Detail::Turns
+  | _             = Detail::Bare
+
+-- Whether a lane at `d` shows knot `k`.
+pub shows : Detail -> &Knot -> bool
+shows d k =
+  | d == Detail::Tools = true
+  | d == Detail::Turns = !k.tool
+  | _                  = false
+
+-- What each node is `part_of`.
+parents : &Graph -> BTreeMap String String
+parents g = (((g.edges.values ()).filter (\e -> e.pred == "part_of")).map (\e -> (e.from.clone (), e.to.clone ()))).collect ()
+
+-- The session a node is of: itself, the session it names, or its parent's
+-- (a tool call is its turn's), at most `depth` steps up.
+pub session_of : &Graph -> &BTreeMap String String -> &str -> usize -> Option String
+session_of g up id depth =
+  n = g.nodes.get (id)
+  named = ((n.and_then (\m -> node_prop m "session")).filter (\s -> (g.nodes.get (s.as_str ())).is_some_and (\o -> session o)))
+  parent = ((up.get (id)).cloned ()).filter (\_p -> depth > 0)
+  | n.is_some_and (\m -> session m) = Some (id.to_string ())
+  | named.is_some ()                = named
+  | parent is Some p                = session_of g up (&p) (depth - 1)
+  | _                               = None
+
+-- Every session's knots, by session, in time order.
+pub knots : &Graph -> BTreeMap String (Vec Knot)
+knots g =
+  up = parents g
+  mut all = ((g.nodes.values ()).filter_map (\n -> knot_of g (&up) n)).collect () : Vec Knot
+  all.sort_by_key (\k -> (k.at, k.id.clone ()))
+  (all.into_iter ()).fold (BTreeMap::new ()) (\m k -> filed m k)
+
+filed : BTreeMap String (Vec Knot) -> Knot -> BTreeMap String (Vec Knot)
+filed m k =
+  mut out = m
+  (out.entry (k.session.clone ())).or_default ().push k
+  out
+
+knot_of : &Graph -> &BTreeMap String String -> &Node -> Option Knot
+knot_of g up n =
+  k = kind_name (&n.kind)
+  tool = k == "ToolCall"
+  | !(tool || k == "Turn") = None
+  | _ = (session_of g up (&n.id) 3).map (\s -> Knot { id = n.id.clone (), session = s, at = n.since, tool, label = knot_label n tool })
+
+-- What a knot's tip says: a turn's first words; a tool call's tool, what
+-- it was on, and its note ("Edit · src/proxy.vlt · +5 −4").
+pub knot_label : &Node -> bool -> String
+knot_label n tool =
+  parts = [node_prop n "tool", node_prop n "target", node_prop n "note"].to_vec ()
+  said = ((parts.into_iter ().flatten ()).filter (\p -> !p.is_empty ())).collect () : Vec String
+  | tool && !said.is_empty () = said.join " · "
+  | !tool && (crate::scene::first_words n) is Some w = w
+  | _ = n.label.clone ()
+
+-- Knots at least `gap` pixels apart: the first of a crowd stands for it.
+pub thinned : Vec (f64, Knot) -> f64 -> Vec (f64, Knot)
+thinned xs gap = (xs.into_iter ()).fold (Vec::new ()) (\acc p -> kept acc p gap)
+
+kept : Vec (f64, Knot) -> (f64, Knot) -> f64 -> Vec (f64, Knot)
+kept acc p gap =
+  mut out = acc
+  room = (out.last ()).is_none_or (\q -> p.0 - q.0 >= gap)
+  | room =
+    out.push p
+  out
+
+-- The knot nearest (x, y) within `reach` pixels, of those placed at (x, y).
+pub knot_at : &[(f64, f64, Knot)] -> f64 -> f64 -> f64 -> Option Knot
+knot_at placed x y reach =
+  near = (placed.iter ()).filter (\p -> (p.0 - x).hypot (p.1 - y) <= reach)
+  (near.min_by (\a b -> ((a.0 - x).hypot (a.1 - y)).total_cmp (&(b.0 - x).hypot (b.1 - y)))).map (\p -> p.2.clone ())
+
+-- The card -------------------------------------------------------------------
+
+-- The session the selection opens (the selection itself, or the session
+-- of the turn or tool call it is), and the time it opens at: the turn's or
+-- tool call's; None for the session itself (its thread's end).
+pub opened : &Graph -> Option String -> Option (String, Option i64)
+opened g sel =
+  up = parents g
+  sel.and_then (\id -> (session_of g (&up) (&id) 3).map (\s -> (s.clone (), at_of g (&id) (&s))))
+
+at_of : &Graph -> &str -> &str -> Option i64
+at_of g id s =
+  | id == s = None
+  | _       = (g.nodes.get (id)).map (\n -> n.since)
+
+-- The card's width, and the room kept about it.
+pub card_w : f64
+card_w = 440.0
+
+-- Where a card opens, in a box `w` × `h` (the lanes' own pixels): beside
+-- `x` (right of it, else left when there is no room) from the row at `y`
+-- down, inside the box.
+pub card_rect : f64 -> f64 -> f64 -> f64 -> (f64, f64, f64, f64)
+card_rect x y w h =
+  cw = ((card_w ()).min (w - 16.0)).max 160.0
+  ch = (((h * 0.7).clamp 240.0 560.0).min (h - 16.0)).max 120.0
+  cx =
+    | x + 12.0 + cw <= w - 8.0 = x + 12.0
+    | _                        = (x - 12.0 - cw).max 8.0
+  cy = (y.min (h - ch - 8.0)).max 8.0
+  (cx, cy, cw, ch)
+
+-- The open card's marks (src/state.vlt, `marks_of`, for the Timeline): the
+-- session's chat as the graph's open card, where the view last placed it.
+pub card_marks : &Atlas -> Vec crate::scene::Mark
+card_marks a =
+  g = crate::state::shown a
+  n = ((opened g (a.selected.clone ())).and_then (\o -> (g.nodes.get (o.0.as_str ())).cloned ()))
+  | a.tl.card is Some r && n is Some s = crate::scene::pane_card g (&a.layout) (&s) r (a.as_of.unwrap_or a.latest) (&a.chat)
+  | _ = Vec::new ()
+
 -- The state with the Timeline's window changed.
 pub with_tl : Atlas -> Tl -> Atlas
 with_tl a tl = Atlas {
   tl,
+  ...a
+}
+
+-- Nothing selected: the card closes.
+pub deselected : Atlas -> Atlas
+deselected a = Atlas {
+  selected = None,
   ...a
 }
 
@@ -350,6 +501,7 @@ test "a window is a length and a right edge; without one it is now"
     span = HOUR,
     end = Some (5 * HOUR),
     top = 0.0,
+    card = None,
   }
   assert_eq! \-> right (&past) now \-> 5 * HOUR
 
@@ -369,6 +521,7 @@ test "the wheel zooms about the pointer; a window on now stays on now; the lengt
     span = 4 * HOUR,
     end = Some (8 * HOUR),
     top = 0.0,
+    card = None,
   }
   -- The time under the pointer (6 h, half way) stays half way.
   z = zoomed past now 800.0 400.0 1.0
@@ -474,19 +627,79 @@ test "the lanes scroll within their height"
   assert_eq! \-> (scrolled tl 50.0 300.0).top \-> 0.0
   assert_eq! \-> (scrolled (scrolled tl (-50.0) 300.0) 20.0 300.0).top \-> 30.0
 
-test "200 sessions over a week, 30 turns each: their threads and the rows a frame shows are quick"
+test "200 sessions over a week, 30 turns each: their threads, knots and the rows a frame shows are quick"
   mut g = Graph::default ()
   (0..200).for_each (\i -> placed (&mut g) (&"agent:{i}") (["running", "stopped", "idle", "waiting"][i % 4]) (i as i64 * 50 * MINUTE) (["drakkar", "mimir", "muninn"][i % 3]) (&[]))
   (0..200).for_each (\i -> (0..30).for_each (\k -> turn (&mut g) (&"turn:{i}/{k}") (&"agent:{i}") (i as i64 * 50 * MINUTE + k as i64 * MINUTE)))
   began = std::time::Instant::now ()
   now = 7 * DAY
   ts = threads (&g) (&[]) now
+  ks = knots (&g)
   rs = rows (ts.clone ()) (now - 4 * HOUR) now
   seen = visible (&rs) 0.0 800.0
   took = began.elapsed ().as_millis ()
-  assert_eq! \-> ts.len () \-> 200
+  assert_eq! \-> (ts.len (), ks.len (), ks["agent:7"].len ()) \-> (200, 200, 30)
   assert! \-> seen.len () <= 31
   assert! \-> took < 250
+
+test "a session's knots are its turns and their tool calls, in time order; the zoom says which a lane shows"
+  mut g = fleet (&[("agent:a", "running", HOUR, "drakkar", &[])])
+  turn (&mut g) "turn:a/2" "agent:a" (3 * HOUR)
+  turn (&mut g) "turn:a/1" "agent:a" (2 * HOUR)
+  -- A tool call is its turn's, by part_of; a turn of no session is no knot.
+  call = crate::commands::with_prop (&crate::model::node "tool:a/1" (Kind::Other ("ToolCall".to_string ())) (2 * HOUR + MINUTE)) "tool" "Edit"
+  g.nodes.insert ("tool:a/1".to_string ()) (crate::commands::with_prop (&call) "target" "src/a.vlt")
+  g.edges.insert ("e:t".to_string ()) (crate::model::edge "e:t" "tool:a/1" "turn:a/1" "part_of" 0)
+  g.nodes.insert ("turn:lost".to_string ()) (crate::model::node "turn:lost" (Kind::Other ("Turn".to_string ())) HOUR)
+  ks = knots (&g)
+  mine = ((ks["agent:a"].iter ().map (\k -> (k.id.clone (), k.tool))).collect ()) : Vec (String, bool)
+  assert_eq! \-> mine \-> [("turn:a/1".to_string (), false), ("tool:a/1".to_string (), true), ("turn:a/2".to_string (), false)].to_vec ()
+  assert_eq! \-> ks.len () \-> 1
+  assert_eq! \-> ks["agent:a"][1].label \-> "Edit · src/a.vlt"
+  hour = Tl {
+    span = HOUR,
+    ...fresh ()
+  }
+  week = Tl {
+    span = 7 * DAY,
+    ...fresh ()
+  }
+  assert_eq! \-> [detail (&fresh ()) 1280.0, detail (&hour) 1280.0, detail (&week) 1280.0].to_vec () \-> [Detail::Turns, Detail::Tools, Detail::Bare].to_vec ()
+  tool = &ks["agent:a"][1]
+  assert! \-> shows Detail::Tools tool && !(shows Detail::Turns tool) && shows Detail::Turns (&ks["agent:a"][0]) && !(shows Detail::Bare (&ks["agent:a"][0]))
+
+@cfg test
+kn : &str -> f64 -> (f64, Knot)
+kn id x = (x, Knot {
+  id = id.to_string (),
+  session = "agent:a".to_string (),
+  at = 0,
+  tool = false,
+  label = id.to_string (),
+})
+
+test "crowded knots thin to one every 7 px; a press finds the nearest within reach"
+  ids = (((thinned ([kn "a" 10.0, kn "b" 13.0, kn "c" 18.0, kn "d" 40.0].to_vec ()) 7.0).iter ().map (\p -> p.1.id.clone ())).collect ()) : Vec String
+  assert_eq! \-> ids \-> ["a".to_string (), "c".to_string (), "d".to_string ()].to_vec ()
+  placed = ([kn "a" 10.0, kn "c" 18.0].iter ().map (\p -> (p.0, 20.0, p.1.clone ()))).collect () : Vec (f64, f64, Knot)
+  near = (knot_at (&placed) 16.0 22.0 7.0).map (\k -> k.id)
+  assert_eq! \-> near \-> Some ("c".to_string ())
+  assert_eq! \-> knot_at (&placed) 30.0 20.0 7.0 \-> None
+
+test "the selection opens its session's card: at a turn's time, or the session's own at its end; nothing else opens one"
+  mut g = fleet (&[("agent:a", "running", HOUR, "drakkar", &[])])
+  turn (&mut g) "turn:a/1" "agent:a" (2 * HOUR)
+  assert_eq! \-> opened (&g) (Some ("turn:a/1".to_string ())) \-> Some (("agent:a".to_string (), Some (2 * HOUR)))
+  assert_eq! \-> opened (&g) (Some ("agent:a".to_string ())) \-> Some (("agent:a".to_string (), None))
+  assert_eq! \-> [opened (&g) (Some ("host:drakkar".to_string ())), opened (&g) None].to_vec () \-> [None, None].to_vec ()
+  chosen = crate::state::select (crate::state::atlas 0 0 800.0 600.0) ("agent:a".to_string ())
+  assert_eq! \-> (deselected chosen).selected \-> None
+
+test "a card opens right of what it is open at, else left; under its lane, inside the box"
+  assert_eq! \-> card_rect 100.0 50.0 1300.0 800.0 \-> (112.0, 50.0, 440.0, 560.0)
+  assert_eq! \-> card_rect 1200.0 700.0 1300.0 800.0 \-> (748.0, 232.0, 440.0, 560.0)
+  -- A small box: the card is as large as it can be, at its top left.
+  assert_eq! \-> card_rect 50.0 50.0 300.0 200.0 \-> (8.0, 8.0, 284.0, 184.0)
 
 @cfg test
 row_said : &Row -> String

@@ -8,7 +8,7 @@
 -- are src/egui_composer.vlt's, laid over the painted ones.
 
 import crate::egui_edge::{Hub, changed, read}
-import crate::egui_ids::{el, named}
+import crate::egui_ids::{El, el, named}
 import crate::egui_paint::shapes
 import crate::state::{Atlas, hot_under, hotted, hover_under, with_hover}
 
@@ -16,11 +16,16 @@ import crate::state::{Atlas, hot_under, hotted, hover_under, with_hover}
 -- marks are in the box's own pixels): painted, its pointer and wheel into
 -- the state, its text boxes over it.
 pub pane : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> egui::Rect -> ()
-pane ui hub a canvas p =
+pane ui hub a canvas p = card_in ui hub a canvas p (&el "cols-pane" "div" "cols-pane chat") (&el "cols-chat" "canvas" "")
+
+-- The chat in `p` as `pane` draws it, under the elements `frame` and
+-- `surface` (the Columns view's pane; the Timeline's card).
+pub card_in : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> egui::Rect -> &El -> &El -> ()
+card_in ui hub a canvas p frame surface =
   x0 = f64::from canvas.min.x
   y0 = f64::from canvas.min.y
-  named ui p (&el "cols-pane" "div" "cols-pane chat")
-  named ui p (&el "cols-chat" "canvas" "")
+  named ui p frame
+  named ui p surface
   ms = crate::state::marks_of a
   (ui.painter ().with_clip_rect p).extend (shapes (ui.ctx ()) (&ms) (f64::from (canvas.width ())) (f64::from (canvas.height ())) ((x0, y0)) (crate::theme::bg ()))
   -- Under the text boxes: they are laid after it, so they are over it.
