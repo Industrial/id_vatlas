@@ -727,10 +727,7 @@ stand_in name scripts = rust
               }
               reader.get_mut().write_all(script.as_bytes()).map_err(|e| e.to_string())
           });
-          match said {
-              Ok(()) => succeed::<(), String, HNil>(()),
-              Err(e) => fail(e),
-          }
+          id_effect::from_result::<(), String, HNil>(said)
       })
   });
   crate::graph::tokio_runtime().handle().spawn_blocking(move || {

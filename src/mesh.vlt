@@ -200,9 +200,12 @@ mesh_rows_in d point span = rust
       .client(id_vpilot::mesh::service_of(&d.host))
       .query::<String, String, HNil>("Pilot.query", &payload)
       .map_err(move |e| format!("Pilot.query on {host}: {e}"))
-      .flat_map(|s: String| match serde_json::from_str::<id_effect_graph::Rows>(&s) {
-          Ok(rows) => succeed(rows.rows.iter().filter_map(stmt_of).collect::<Vec<Stmt>>()),
-          Err(e) => fail(format!("Pilot.query: an answer that is not Rows: {e}")),
+      .flat_map(|s: String| {
+          id_effect::from_result(
+              serde_json::from_str::<id_effect_graph::Rows>(&s)
+                  .map(|rows| rows.rows.iter().filter_map(stmt_of).collect::<Vec<Stmt>>())
+                  .map_err(|e| format!("Pilot.query: an answer that is not Rows: {e}")),
+          )
       })
       .catch(move |msg: String| {
           let (lo, hi) = span.unwrap_or(whole_span());
