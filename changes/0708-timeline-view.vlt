@@ -38,6 +38,14 @@
 --   work tree's name, OWNER--NAME--fix-N-A) run under a rail (`tl-cause:CAUSE`,
 --   "id_vgateway#12 · 2 attempts", what they are for); pressed, its card
 --   (`tl-cause-card`) says the cause, the purpose and each attempt.
+-- - Replay: the now edge's handle (`tl-now-handle`) dragged back rewinds every
+--   view there (History's rewind: `tl-then`, Live `tl-live`); a click on the
+--   axis drops mark A, then B (`tl-mark:a|b`); with both, `tl-diff` says what
+--   started, ended, was spent and merged between them. Ticks are named
+--   (`tl-tick:HH:MM`).
+-- - Chrome: the attention meter (`attn`, four bars: open waits' minutes times
+--   their cost) leads the needs pill in the bell's place; the status bar
+--   says the burn and today's spend (`status-spend`).
 -- - Under `dev` the window answers the test driver on a socket of the
 --   person's own (docs/decisions/0002-hmr.md, "The dev eye"); a release
 --   opens none (cli/window/egui says so).
@@ -45,4 +53,4 @@
 import id_vbdd::change::{Change, adds, implemented, modifies}
 
 pub change : Change
-change = modifies (adds (implemented "0708-timeline-view" "A third view, Timeline: time left to right to now, zoomed by the wheel and panned by a drag; the dev window answers the test driver" "Both views are spatial: nothing showed when things happened, though every change is kept with its time; and an agent could not check its work in the person's own window.") (&["timeline/switch/click", "timeline/switch/key", "timeline/switch/kept", "timeline/time/zoom", "timeline/time/pan", "timeline/threads/lanes", "timeline/threads/order", "timeline/threads/ended", "timeline/knots/open", "timeline/knots/tools", "timeline/knots/lane", "timeline/knots/tip", "timeline/you/row", "timeline/you/allow", "timeline/you/always", "timeline/you/deny", "timeline/collide/file", "timeline/collide/branch", "timeline/collide/none", "timeline/tide/spend", "timeline/tide/thick", "timeline/tide/none", "timeline/cause/equilibrium", "timeline/cause/none"])) (&["cli/window/egui"])
+change = modifies (adds (implemented "0708-timeline-view" "A third view, Timeline: time left to right to now, zoomed by the wheel and panned by a drag; the dev window answers the test driver" "Both views are spatial: nothing showed when things happened, though every change is kept with its time; and an agent could not check its work in the person's own window.") (&["timeline/switch/click", "timeline/switch/key", "timeline/switch/kept", "timeline/time/zoom", "timeline/time/pan", "timeline/threads/lanes", "timeline/threads/order", "timeline/threads/ended", "timeline/knots/open", "timeline/knots/tools", "timeline/knots/lane", "timeline/knots/tip", "timeline/you/row", "timeline/you/allow", "timeline/you/always", "timeline/you/deny", "timeline/collide/file", "timeline/collide/branch", "timeline/collide/none", "timeline/tide/spend", "timeline/tide/thick", "timeline/tide/none", "timeline/cause/equilibrium", "timeline/cause/none", "timeline/replay/back", "timeline/replay/diff", "timeline/chrome/meter", "timeline/chrome/spend"])) (&["cli/window/egui"])

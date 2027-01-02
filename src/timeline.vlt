@@ -11,7 +11,7 @@ import std::collections::{BTreeMap, BTreeSet}
 import crate::model::{Change, Delta, Graph, Kind, Node, kind_name, node_prop, state_of}
 import crate::state::Atlas
 
-const MINUTE : i64 = 60000
+pub const MINUTE : i64 = 60000
 pub const HOUR : i64 = 3600000
 const DAY : i64 = 86400000
 
@@ -34,6 +34,9 @@ pub data Tl
   pub card (Option (f64, f64, f64, f64))
   -- The cause whose card is open (a rail pressed), by its key (cause_key).
   pub cause (Option u64)
+  -- The marks dropped on the axis (a click there): with both, the diff
+  -- between them.
+  pub marks (Option i64, Option i64)
 
 -- The window a view starts with: the last four hours, following the clock.
 pub fresh : Tl
@@ -43,6 +46,7 @@ fresh = Tl {
   top = 0.0,
   card = None,
   cause = None,
+  marks = (None, None),
 }
 
 -- The window's right edge at `now`.
@@ -636,6 +640,54 @@ collision_of g firsts thing ss =
 pub collision_said : &Collision -> String
 collision_said c = "{c.label} · {c.sessions.len ()} sessions"
 
+-- Marks and the diff --------------------------------------------------------------
+
+-- A mark dropped at `t`: the first, then the second; a third starts again.
+pub marked : (Option i64, Option i64) -> i64 -> (Option i64, Option i64)
+marked ms t =
+  | ms.0.is_some () && ms.1.is_none () = (ms.0, Some t)
+  | _                                  = (Some t, None)
+
+-- What changed between two times: the sessions that started and ended
+-- then (their titles), what the fleet spent, the pull requests merged.
+@derive Debug Clone PartialEq
+pub data Diff
+  pub lo      i64
+  pub hi      i64
+  pub started (Vec String)
+  pub ended   (Vec String)
+  pub spent   f64
+  pub merged  usize
+
+-- The diff between two marks (in either order).
+pub diff_of : &[Thread] -> &[(i64, u64)] -> &[Delta] -> i64 -> i64 -> Diff
+diff_of ts spends log a b =
+  lo = a.min b
+  hi = a.max b
+  within = \t -> t >= lo && t <= hi
+  merges = ((log.iter ()).filter_map (\d -> merge_of d)).filter (\m -> within m.1)
+  Diff {
+    lo,
+    hi,
+    started = (((ts.iter ()).filter (\t -> within t.from)).map (\t -> t.label.clone ())).collect (),
+    ended = (((ts.iter ()).filter (\t -> !t.live && within t.to)).map (\t -> t.label.clone ())).collect (),
+    spent = dollars_in spends lo (hi + 1),
+    merged = ((merges.map (\m -> m.0)).collect () : BTreeSet String).len (),
+  }
+
+-- A pull request said merged, and when.
+merge_of : &Delta -> Option (String, i64)
+merge_of d =
+  | (&d.change) is Change::NodeUp n && kind_name (&n.kind) == "PullRequest" && state_of n == "merged" = Some ((n.id.clone (), d.at))
+  | _ = None
+
+-- What a diff says in a line: "started 2 · ended 1 · spent $0.42 · merged 0".
+pub diff_said : &Diff -> String
+diff_said d = "started {d.started.len ()} · ended {d.ended.len ()} · spent ${d.spent:.2} · merged {d.merged}"
+
+-- The log as it was at `t`: what came after it left out.
+pub log_at : &[Delta] -> i64 -> Vec Delta
+log_at log t = (((log.iter ()).filter (\d -> d.at <= t)).cloned ()).collect ()
 -- Spend -----------------------------------------------------------------------
 
 -- Every model call's cost (its Usage: when, millionths of a dollar), in
@@ -776,6 +828,24 @@ queue ws =
   open.sort_by (\a b -> (b.cost.total_cmp (&a.cost)).then (a.from.cmp (&b.from)))
   open
 
+-- The attention debt: over the open waits, how long each has waited (in
+-- minutes) times what its delay costs.
+pub debt : &[Wait] -> i64 -> f64
+debt ws now = ((((ws.iter ()).filter (\w -> w.to.is_none ())).map (\w -> (((now - w.from).max 0) as f64) / (MINUTE as f64) * w.cost)).sum ()) : f64
+
+-- How full the attention meter is, of 4: a minute's debt, five, twenty, more.
+pub debt_level : f64 -> usize
+debt_level d =
+  | d <= 0.0  = 0
+  | d <= 1.0  = 1
+  | d <= 5.0  = 2
+  | d <= 20.0 = 3
+  | _         = 4
+
+-- What the fleet spent since the day began (in a clock `zone` ms from UTC).
+pub today : &[(i64, u64)] -> i64 -> i64 -> f64
+today spends now zone = dollars_in spends (now - (now + zone).rem_euclid DAY) (now + 1)
+
 -- How long the person takes to answer: the median of the waits answered in
 -- [lo, hi], and how many there were.
 pub latency : &[Wait] -> i64 -> i64 -> Option (i64, usize)
@@ -836,6 +906,7 @@ test "a window is a length and a right edge; without one it is now"
     top = 0.0,
     card = None,
     cause = None,
+    marks = (None, None),
   }
   assert_eq! \-> right (&past) now \-> 5 * HOUR
 
@@ -857,6 +928,7 @@ test "the wheel zooms about the pointer; a window on now stays on now; the lengt
     top = 0.0,
     card = None,
     cause = None,
+    marks = (None, None),
   }
   -- The time under the pointer (6 h, half way) stays half way.
   z = zoomed past now 800.0 400.0 1.0
@@ -1177,3 +1249,27 @@ cause_thread id cause from = Thread {
   cause = cause.to_string (),
   purpose = "fix it".to_string (),
 }
+
+test "marks: the first, then the second, a third starts again; the diff between them says what started, ended, was spent and merged"
+  assert_eq! \-> marked (None, None) 5 \-> (Some 5, None)
+  assert_eq! \-> marked (Some 5, None) 9 \-> (Some 5, Some 9)
+  assert_eq! \-> marked (Some 5, Some 9) 2 \-> (Some 2, None)
+  a = cause_thread "a" "" 10
+  b = Thread { live = false, to = 40, ...cause_thread "b" "" 5 }
+  c = cause_thread "c" "" 60
+  spends = [(20, 250000), (50, 1000000)].to_vec ()
+  pr = crate::model::node "pr:1" (Kind::Other ("PullRequest".to_string ())) 0
+  merged = Delta { cursor = 1, at = 30, change = Change::NodeUp (with_props pr (&[("state", "merged")])) }
+  d = diff_of (&[a, b, c].to_vec ()) (&spends) (&[merged.clone ()].to_vec ()) 45 0
+  assert_eq! \-> (d.lo, d.hi, d.started.clone (), d.ended.clone (), d.merged) \-> (0, 45, ["a".to_string (), "b".to_string ()].to_vec (), ["b".to_string ()].to_vec (), 1)
+  assert_eq! \-> diff_said (&d) \-> "started 2 · ended 1 · spent $0.25 · merged 1"
+  assert_eq! \-> (log_at (&[merged].to_vec ()) 29).len () \-> 0
+
+test "the attention debt: each open wait's minutes times its cost; the meter fills at a minute, five, twenty and more; today is since local midnight"
+  w = \from to cost -> Wait { id = "p".to_string (), session = "s".to_string (), label = "l".to_string (), from, to, cost }
+  ws = [w 0 None 2.0, w (3 * MINUTE) None 1.0, w 0 (Some MINUTE) 9.0].to_vec ()
+  assert_eq! \-> debt (&ws) (6 * MINUTE) \-> 15.0
+  assert_eq! \-> [debt_level 0.0, debt_level 0.5, debt_level 3.0, debt_level 15.0, debt_level 60.0].to_vec () \-> [0, 1, 2, 3, 4].to_vec ()
+  spends = [(DAY - HOUR, 1000000), (DAY + HOUR, 500000)].to_vec ()
+  assert_eq! \-> today (&spends) (DAY + 2 * HOUR) 0 \-> 0.5
+  assert_eq! \-> today (&spends) (DAY + 2 * HOUR) (2 * HOUR) \-> 1.5

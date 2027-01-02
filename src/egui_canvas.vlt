@@ -144,16 +144,17 @@ took ui hub a p over inside x y =
 
 -- The canvas's box painted from the state, and its elements named: the
 -- graph's marks, the Columns view (src/egui_columns.vlt) or the Timeline
--- (src/egui_timeline.vlt).
-pub shown : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
-shown ui hub a rect =
+-- (src/egui_timeline.vlt); `asked`: History's last rewind asked for (the
+-- Timeline rewinds too).
+pub shown : &mut egui::Ui -> &Hub -> &std::sync::Arc (std::sync::Mutex u64) -> &Atlas -> egui::Rect -> ()
+shown ui hub asked a rect =
   named ui rect (&el "canvas-box" "div" "canvas")
   | a.mode == ViewMode::Graph =
     named ui rect (&el "canvas" "canvas" "")
     (ui.painter ().with_clip_rect rect).extend (shapes (ui.ctx ()) (&crate::state::marks_of a) (f64::from (rect.width ())) (f64::from (rect.height ())) ((f64::from rect.min.x, f64::from rect.min.y)) (crate::scene::canvas_bg ()))
     crate::egui_overlays::shown ui hub a rect
   | a.mode == ViewMode::Timeline =
-    crate::egui_timeline::shown ui hub a rect
+    crate::egui_timeline::shown ui hub asked a rect
   | _ =
     crate::egui_columns::shown ui hub a rect
   ()

@@ -86,6 +86,21 @@ switch_key = scenario "key" "V switches to the columns and back; there F and Esc
     has "#crumb-agent:s2",
   ].to_vec ()))
 
+switch_timeline_key : Scenario
+switch_timeline_key = scenario "timeline-key" "v steps Graph, Columns, Timeline and round to Graph; V steps back, Graph to Timeline" (joined (fitted ()) ([
+    presses (&["app.key", "key.view@=graph"]) "v",
+    has ".vb.v-columns.on",
+    presses (&["app.key", "key.view@=columns"]) "v",
+    has ".vb.v-timeline.on",
+    sees "#timeline",
+    presses (&["app.key", "key.view@=timeline"]) "v",
+    has ".vb.v-graph.on",
+    lacks_node "#timeline",
+    presses (&["app.key", "key.view@=graph"]) "V",
+    has ".vb.v-timeline.on",
+    sees "#timeline",
+  ].to_vec ()))
+
 switch_kept : Scenario
 switch_kept = scenario "kept" "the view chosen is kept for the next launch, beside the zoom" (joined (fitted ()) ([
     view_kept "none",
@@ -335,7 +350,7 @@ summary = scenario "summary" "far out a host is its summary: who waits, how many
 pub area : Feature
 area =
   rules = [
-    rule "switch" "The view switch, first in the top bar: the graph, or the columns; V is its key; the choice is kept" ([switch_click (), switch_key (), switch_kept ()].to_vec ()),
+    rule "switch" "The view switch, first in the top bar: the graph, the columns or the timeline; v and V step through them; the choice is kept" ([switch_click (), switch_key (), switch_timeline_key (), switch_kept ()].to_vec ()),
     rule "level" "Fleet, Host, Session: the bar's control flies to that level of detail and shows where the camera is" ([level_host (), level_host_selected (), level_session (), level_session_selected (), level_wheel ()].to_vec ()),
     rule "chain" "What live sessions use is a chain right of their host's sessions: repositories, branches (and pull requests), files, an arrow from each to the next; what no session uses is not listed" ([used_only (), chain_evening (), arrows (), prs (), lit (), far ()].to_vec ()),
     rule "files" "A long column of files is rows by folder" ([files_by_folder ()].to_vec ()),

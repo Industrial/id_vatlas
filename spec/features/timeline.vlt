@@ -260,7 +260,7 @@ cause_equilibrium = scenario "equilibrium" "two equilibrium attempts at one pull
     sees "#tl-lane:agent:e1",
     sees "#tl-lane:agent:e2",
     lacks_node "#tl-cause-card",
-    given_act (click (rail ())),
+    act (&["timeline.cause"]) (click (rail ())),
     settle 200,
     sees "#tl-cause-card",
     has ".cause.open",
@@ -275,6 +275,55 @@ cause_none = scenario "none" "sessions with no cause, or the only one of theirs,
     lacks_node ".cause",
   ].to_vec ()))
 
+-- Replay and the diff --------------------------------------------------------------
+
+replay_back : Scenario
+replay_back = scenario "back" "the now edge dragged back to 21:00 rewinds every view there; Live comes back" (joined (timeline ()) ([
+    sees "#tl-lane:agent:s2b",
+    sees "#tl-now-handle",
+    act (&["timeline.replay"]) (drag "#tl-now-handle" "#tl-tick:21:00"),
+    settle 400,
+    sees "#tl-then",
+    shows (text "#tl-then" "then 21:03"),
+    lacks_node "#tl-lane:agent:s2b",
+    given_act (click "#view-graph"),
+    settle 200,
+    lacks_node "#node:agent:s2b",
+    given_act (click "#view-timeline"),
+    act (&["timeline.live"]) (click "#tl-live"),
+    settle 300,
+    lacks_node "#tl-then",
+    sees "#tl-lane:agent:s2b",
+  ].to_vec ()))
+
+replay_diff : Scenario
+replay_diff = scenario "diff" "two marks on the axis: what started, ended, was spent and merged between them; × lifts them" (joined (timeline ()) ([
+    act (&["timeline.mark"]) (click "#tl-tick:21:00"),
+    sees "#tl-mark:a",
+    lacks_node "#tl-diff",
+    act (&["timeline.mark", "timeline.diff"]) (click "#tl-tick:21:30"),
+    sees "#tl-mark:b",
+    sees "#tl-diff",
+    shows (text "#tl-diff-said" "started 3 · ended 1 · spent $0.00 · merged 0"),
+    act (&["timeline.diff"]) (click "#tl-diff-close"),
+    lacks_node "#tl-diff",
+    lacks_node "#tl-mark:a",
+  ].to_vec ()))
+
+-- Chrome ----------------------------------------------------------------------------
+
+chrome_meter : Scenario
+chrome_meter = scenario "meter" "what needs the person leads with the attention meter: its bars filled by what the waits cost" (joined (fitted ()) ([
+    sees "#needs",
+    sees "#attn",
+    has ".attn.level-2",
+  ].to_vec ()))
+
+chrome_spend : Scenario
+chrome_spend = scenario "spend" "the status bar says what the fleet burns and spent today, once it has spent anything" (joined (colliding ()) ([
+    shows (text "#status-spend" "burn $0.90/h · today $0.90"),
+  ].to_vec ()))
+
 pub area : Feature
 area =
   rules = [
@@ -286,5 +335,7 @@ area =
     rule "collide" "Live sessions sharing a file or a branch cross where the last of them touched it: a conflict risk before any merge" ([collide_file (), collide_branch (), collide_none ()].to_vec ()),
     rule "tide" "What the fleet spends: a tide along the axis, the budget across it, threads as thick as their burn" ([tide_spend (), tide_thick (), tide_none ()].to_vec ()),
     rule "cause" "Threads of one cause (vpilot's provenance: an equilibrium pull request's attempts) run under one rail; its card says the cause, what it is for and each attempt" ([cause_equilibrium (), cause_none ()].to_vec ()),
+    rule "replay" "The now edge dragged back rewinds every view; two marks on the axis say what changed between them" ([replay_back (), replay_diff ()].to_vec ()),
+    rule "chrome" "Around the views: the attention meter beside what needs the person, the fleet's spend in the status bar" ([chrome_meter (), chrome_spend ()].to_vec ()),
   ].to_vec ()
   feature "timeline" "Timeline: the fleet through time" rules
