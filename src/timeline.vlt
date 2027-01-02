@@ -32,6 +32,8 @@ pub data Tl
   pub end  (Option i64)
   pub top  f64
   pub card (Option (f64, f64, f64, f64))
+  -- The cause whose card is open (a rail pressed), by its key (cause_key).
+  pub cause (Option u64)
 
 -- The window a view starts with: the last four hours, following the clock.
 pub fresh : Tl
@@ -40,6 +42,7 @@ fresh = Tl {
   end = None,
   top = 0.0,
   card = None,
+  cause = None,
 }
 
 -- The window's right edge at `now`.
@@ -197,6 +200,11 @@ pub data Thread
   pub to    i64
   pub live  bool
   pub end   Ending
+  -- Where it came from (provenance_of): its origin and cause ("" for
+  -- none), and what it is for.
+  pub origin  String
+  pub cause   String
+  pub purpose String
 
 -- Whether a session still lives.
 pub alive : &Node -> bool
@@ -217,28 +225,30 @@ ending_of n =
 session : &Node -> bool
 session n = n.kind == Kind::Agent && (node_prop n "subagent").is_none ()
 
--- Whose time a node's is: a session's own, or the session it names.
-owner : &Graph -> &Node -> Option String
-owner g n =
+-- Whose time a node's is: a session's own, the session it names, or the
+-- session it is part of (a turn, its tool calls: `up`, the part_of map).
+owner : &Graph -> &BTreeMap String String -> &Node -> Option String
+owner g up n =
   | session n = Some n.id.clone ()
   | (node_prop n "session") is Some s && (g.nodes.get (s.as_str ())).is_some_and (\o -> session o) = Some s
-  | _ = None
+  | _ = session_of g up (&n.id) 4
 
 -- The first and last time of each session: its nodes' and its turns'
 -- `since`, and when the log saw them change.
 pub extents : &Graph -> &[Delta] -> BTreeMap String (i64, i64)
 extents g log =
-  from_nodes = (g.nodes.values ()).fold (BTreeMap::new ()) (\m n -> widened m (owner g n) n.since)
-  from_log = (log.iter ()).fold from_nodes (\m d -> widened m (delta_owner g d) d.at)
-  (g.nodes.values ()).fold from_log (\m n -> widened m (owner g n) (started n))
+  up = parents g
+  from_nodes = (g.nodes.values ()).fold (BTreeMap::new ()) (\m n -> widened m (owner g (&up) n) n.since)
+  from_log = (log.iter ()).fold from_nodes (\m d -> widened m (delta_owner g (&up) d) d.at)
+  (g.nodes.values ()).fold from_log (\m n -> widened m (owner g (&up) n) (started n))
 
 -- When its source says a session started (vpilot's `started`), else 0.
 pub started : &Node -> i64
 started n = ((node_prop n "started").and_then (\s -> (s.parse ()).ok ())).unwrap_or 0
 
-delta_owner : &Graph -> &Delta -> Option String
-delta_owner g d =
-  | (&d.change) is Change::NodeUp n = owner g n
+delta_owner : &Graph -> &BTreeMap String String -> &Delta -> Option String
+delta_owner g up d =
+  | (&d.change) is Change::NodeUp n = owner g up n
   | _ = None
 
 widened : BTreeMap String (i64, i64) -> Option String -> i64 -> BTreeMap String (i64, i64)
@@ -262,6 +272,7 @@ thread_of g ext n now =
   to =
     | live = now.max span.1
     | _    = span.1
+  (origin, cause) = provenance_of n
   Thread {
     id = n.id.clone (),
     label = crate::scene::session_title n (&[]),
@@ -271,7 +282,47 @@ thread_of g ext n now =
     to,
     live,
     end = ending_of n,
+    origin,
+    cause,
+    purpose = (node_prop n "purpose").unwrap_or_default (),
   }
+
+-- Where a session came from, (origin, cause): as vpilot says it (its
+-- provenance), else as its work tree's name does (equilibrium's
+-- OWNER--NAME--fix-N-ATTEMPT: a fix of pull request N); else nothing.
+pub provenance_of : &Node -> (String, String)
+provenance_of n =
+  said = (node_prop n "cause").unwrap_or_default ()
+  | !said.is_empty () = ((node_prop n "origin").unwrap_or_default (), said)
+  | (node_prop n "dir").and_then (\d -> fixing (&d)) is Some c = ("equilibrium".to_string (), c)
+  | _ = ((node_prop n "origin").unwrap_or_default (), String::new ())
+
+-- The pull request an equilibrium work tree fixes, from its name.
+pub fixing : &str -> Option String
+fixing dir =
+  base = ((dir.trim_end_matches '/').rsplit '/').next ().unwrap_or ""
+  (owner, rest) = (base.split_once "--")?
+  at = (rest.rfind "fix-")?
+  (head, tail) = rest.split_at at
+  name = (head.trim_end_matches '-').to_string ()
+  digits = (((tail.trim_start_matches "fix-").chars ()).take_while (\c -> c.is_ascii_digit ())).collect () : String
+  | owner.is_empty () || name.is_empty () || digits.is_empty () = None
+  | _ = Some "https://github.com/{owner}/{name}/pull/{digits}"
+
+-- A cause as the open card keeps it (Tl is Copy): a hash of its words.
+pub cause_key : &str -> u64
+cause_key c =
+  mut h = std::collections::hash_map::DefaultHasher::new ()
+  std::hash::Hash::hash c (&mut h)
+  std::hash::Hasher::finish (&h)
+
+-- A cause as a rail says it: a pull request as NAME#N, else as it is.
+pub cause_said : &str -> String
+cause_said c =
+  parts = ((c.trim_end_matches '/').split '/').collect () : Vec &str
+  n = parts.len ()
+  | c.starts_with "https://github.com/" && n >= 7 && parts[n - 2] == "pull" = "{parts[n - 3]}#{parts[n - 1]}"
+  | _ = c.to_string ()
 
 -- Who needs the person first: waiting, then running, then idle, then the rest.
 pub rank : &str -> u8
@@ -287,6 +338,9 @@ rank state =
 pub data Row
   = You usize
   | Heading String usize
+  -- A rail over the threads of one cause that follow it (how many, and
+  -- what the first that says it is for).
+  | Cause String usize String
   | Lane Thread
 
 -- The rows over the window [lo, hi]: the threads that touch it, by host
@@ -306,10 +360,37 @@ with_host acc h =
     out.push (h.to_string ())
   out
 
+-- A host's heading, then its threads; threads of one cause (two or more)
+-- together under a rail where the first of them would be, earliest first.
 host_rows : &[Thread] -> &str -> Vec Row
 host_rows seen h =
   mine = (((seen.iter ()).filter (\t -> t.host == h)).cloned ()).collect () : Vec Thread
-  (([Row::Heading (h.to_string ()) (mine.len ())].into_iter ()).chain (mine.into_iter ().map Row::Lane)).collect ()
+  counts = (mine.iter ()).fold (BTreeMap::new ()) (\m t -> counted m (&t.cause))
+  body = (mine.iter ()).fold (Vec::new ()) (\acc t -> railed acc (&mine) (&counts) t)
+  (([Row::Heading (h.to_string ()) (mine.len ())].into_iter ()).chain body).collect ()
+
+counted : BTreeMap String usize -> &String -> BTreeMap String usize
+counted m c =
+  mut out = m
+  | !c.is_empty () =
+    was = (out.get (c)).copied ().unwrap_or 0
+    _ = out.insert (c.clone ()) (was + 1)
+  out
+
+railed : Vec Row -> &[Thread] -> &BTreeMap String usize -> &Thread -> Vec Row
+railed acc mine counts t =
+  mut out = acc
+  n = (counts.get (&t.cause)).copied ().unwrap_or 0
+  done = out.iter ().any (\r -> matches!(r, Row::Cause (c, _, _) if *c == t.cause))
+  | n < 2 =
+    out.push (Row::Lane (t.clone ()))
+  | !done =
+    mut group = (((mine.iter ()).filter (\u -> u.cause == t.cause)).cloned ()).collect () : Vec Thread
+    group.sort_by_key (\u -> (u.from, u.id.clone ()))
+    purpose = (((group.iter ()).map (\u -> u.purpose.clone ())).find (\p -> !p.is_empty ())).unwrap_or_default ()
+    out.push (Row::Cause (t.cause.clone ()) n purpose)
+    out.extend (group.into_iter ().map Row::Lane)
+  out
 
 -- A row's height: the person's, a heading's, a lane's.
 pub you_h : f64
@@ -318,6 +399,9 @@ you_h = 40.0
 pub heading_h : f64
 heading_h = 26.0
 
+pub cause_h : f64
+cause_h = 24.0
+
 pub lane_h : f64
 lane_h = 30.0
 
@@ -325,6 +409,7 @@ pub row_h : &Row -> f64
 row_h r =
   | r is Row::You _       = you_h ()
   | r is Row::Heading _ _ = heading_h ()
+  | r is Row::Cause _ _ _ = cause_h ()
   | _                     = lane_h ()
 
 -- How tall the rows are together.
@@ -731,9 +816,11 @@ with_tl a tl = Atlas {
 }
 
 -- Nothing selected: the card closes.
+-- Nothing chosen: no selection, no rail's card.
 pub deselected : Atlas -> Atlas
 deselected a = Atlas {
   selected = None,
+  tl = Tl { cause = None, ...a.tl },
   ...a
 }
 
@@ -748,6 +835,7 @@ test "a window is a length and a right edge; without one it is now"
     end = Some (5 * HOUR),
     top = 0.0,
     card = None,
+    cause = None,
   }
   assert_eq! \-> right (&past) now \-> 5 * HOUR
 
@@ -768,6 +856,7 @@ test "the wheel zooms about the pointer; a window on now stays on now; the lengt
     end = Some (8 * HOUR),
     top = 0.0,
     card = None,
+    cause = None,
   }
   -- The time under the pointer (6 h, half way) stays half way.
   z = zoomed past now 800.0 400.0 1.0
@@ -1000,6 +1089,7 @@ row_said r =
   | r is Row::Heading h n = "{h} {n}"
   | r is Row::Lane t      = t.id.clone ()
   | r is Row::You n       = "you {n}"
+  | r is Row::Cause c n _ = "cause {c} {n}"
 
 -- Session `s` editing file:a.vlt at `t`, through a turn and a tool call.
 @cfg test
@@ -1055,3 +1145,35 @@ with_props n ps =
   mut out = n
   out.props.extend (ps.iter ().map (\p -> (p.0.to_string (), p.1.to_string ())))
   out
+
+test "a session's cause is vpilot's, else its equilibrium work tree's pull request; a rail says it as NAME#N"
+  said = with_props (crate::model::node "agent:a" Kind::Agent 0) (&[("origin", "equilibrium"), ("cause", "https://github.com/o/r/pull/7")])
+  assert_eq! \-> provenance_of (&said) \-> ("equilibrium".to_string (), "https://github.com/o/r/pull/7".to_string ())
+  dir = with_props (crate::model::node "agent:b" Kind::Agent 0) (&[("dir", "/var/lib/equilibrium/work/Industrial--id_vverify--fix-3-2/")])
+  assert_eq! \-> provenance_of (&dir) \-> ("equilibrium".to_string (), "https://github.com/Industrial/id_vverify/pull/3".to_string ())
+  person = with_props (crate::model::node "agent:c" Kind::Agent 0) (&[("dir", "/home/tom/.dotfiles"), ("origin", "person")])
+  assert_eq! \-> provenance_of (&person) \-> ("person".to_string (), String::new ())
+  assert_eq! \-> [fixing "/w/o--r-fix-12", fixing "/w/o--r--fix-", fixing "/w/--r--fix-1", fixing "/w/plain"].to_vec () \-> [Some ("https://github.com/o/r/pull/12".to_string ()), None, None, None].to_vec ()
+  assert_eq! \-> cause_said "https://github.com/Industrial/id_vgateway/pull/12" \-> "id_vgateway#12"
+  assert_eq! \-> cause_said "refs/heads/main" \-> "refs/heads/main"
+
+test "threads of one cause run together under its rail, earliest first, where the first of them would be; a lone one has none"
+  rs = rows ([cause_thread "a" "pr1" 50, cause_thread "b" "" 10, cause_thread "c" "pr1" 20, cause_thread "d" "pr2" 30].to_vec ()) 0 200
+  said = ((rs.iter ()).map (\r -> row_said r)).collect () : Vec String
+  assert_eq! \-> said \-> (["host:d 4", "cause pr1 2", "c", "a", "b", "d"].map (\s -> s.to_string ())).to_vec ()
+
+@cfg test
+cause_thread : &str -> &str -> i64 -> Thread
+cause_thread id cause from = Thread {
+  id = id.to_string (),
+  label = id.to_string (),
+  host = "host:d".to_string (),
+  state = "idle".to_string (),
+  from,
+  to = 100,
+  live = true,
+  end = Ending::Open,
+  origin = String::new (),
+  cause = cause.to_string (),
+  purpose = "fix it".to_string (),
+}

@@ -453,7 +453,9 @@ crowded = numbered (crowded_changes ()) 1
 -- One more session on drakkar, s3, in s2's repository and on its branch:
 -- it edits src/proxy.vlt, which s2 edited (a file and a branch two live
 -- sessions share). What the sessions spent, as vpilot's Usage says it (90
--- cents in the last hour), and the fleet's budget, $2 an hour.
+-- cents in the last hour), and the fleet's budget, $2 an hour. Two
+-- equilibrium attempts at one pull request (id_vgateway#12), the first over:
+-- one rail.
 timeline_changes : Vec (i64, Change)
 timeline_changes =
   more = [ (at 0 2, n "budget:fleet" (kind_of "Budget") "fleet" (&[("dollars_per_hour", "2")]) (at 0 2))
@@ -465,6 +467,12 @@ timeline_changes =
          , (at 60 0, n "tool:s3/1" (kind_of "ToolCall") "Edit" (&[("tool", "Edit"), ("target", "src/proxy.vlt"), ("note", "+3 −7")]) (at 60 0))
          , (at 60 0, r "tool:s3/1" "part_of" "turn:s3/1" (at 60 0))
          , (at 60 0, r "tool:s3/1" "edited" "file:src/proxy.vlt" (at 60 0))
+         , (at 20 0, n "agent:e1" Agent "e1 · vgateway" (&[("state", "stopped"), ("ended", "prompt_input_exit"), ("title", "Make CI green on id_vgateway#12"), ("origin", "equilibrium"), ("cause", "https://github.com/Industrial/id_vgateway/pull/12"), ("purpose", "Make CI green on id_vgateway#12"), ("session", "v1-10")]) (at 20 0))
+         , (at 20 0, r "agent:e1" "runs_on" "host:drakkar" (at 20 0))
+         , (at 34 0, n "turn:e1/1" (kind_of "Turn") "turn 1" (&[("prompt", "Your task is in the file /w.brief.md.")]) (at 34 0))
+         , (at 34 0, r "turn:e1/1" "part_of" "agent:e1" (at 34 0))
+         , (at 40 0, n "agent:e2" Agent "e2 · vgateway" (&[("state", "running"), ("title", "Make CI green on id_vgateway#12 (again)"), ("origin", "equilibrium"), ("cause", "https://github.com/Industrial/id_vgateway/pull/12"), ("purpose", "Make CI green on id_vgateway#12"), ("session", "v1-11")]) (at 40 0))
+         , (at 40 0, r "agent:e2" "runs_on" "host:drakkar" (at 40 0))
          ].to_vec ()
   spend = [("s2/1", 12, 180000), ("s2/1", 20, 240000), ("s2/1", 24, 120000), ("stig/1", 40, 60000), ("stig/1", 50, 60000), ("s3/1", 60, 90000), ("s3/1", 62, 150000)].to_vec ()
   used = ((spend.iter ().enumerate ()).flat_map (\p -> usage (p.0) (p.1).0 (p.1).1 (p.1).2)).collect () : Vec (i64, Change)

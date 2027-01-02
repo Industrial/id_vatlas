@@ -133,6 +133,7 @@ handlers = [
   handler "timeline.you.deny" "src/egui_timeline.vlt:key_answered" "key d" (&[]) "d on the Timeline opens the first request's card at it, its reason field open",
   handler "timeline.you.open" "src/egui_timeline.vlt:key_answered" "key enter" (&[]) "Enter on the Timeline opens the first request's card at it",
   handler "timeline.you.ask" "src/egui_timeline.vlt:pressed" "click tl-ask:" (&[]) "a press on a request's chip at the now edge opens its card at it",
+  handler "timeline.cause" "src/egui_timeline.vlt:pressed" "click tl-cause:" (&[]) "a press on a rail (the threads of one cause: an equilibrium pull request's attempts) opens its card under it, the cause, what it is for and each attempt; pressed again, or anything else, it closes",
   handler "level.fleet" "src/egui_shell.vlt:clicked" "click level-fleet" (&[]) "Fleet: every host in view, nothing selected",
   handler "level.host" "src/egui_shell.vlt:clicked" "click level-host" (&["=first", "selected"]) "Host: the camera frames the selection's host (none selected: the first with sessions)",
   handler "level.session" "src/egui_shell.vlt:clicked" "click level-session" (&["=waiting", "selected"]) "Session: the selected session opened in place (none selected: the one that waits longest)",

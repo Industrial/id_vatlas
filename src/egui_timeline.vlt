@@ -19,7 +19,7 @@ import crate::model::state_of
 import crate::scene::Align
 import crate::state::Atlas
 import crate::theme::{accent, accentbg, bg, faint, fg, green, line, line2, mute, panel, red}
-import crate::timeline::{Collision, Detail, Ending, HOUR, Knot, Row, Thread, Tl, Wait, bucket_for, budget, burns, card_rect, collision_said, collisions, dollars_in, spent, thickness, tide, tide_said, deselected, detail, ending_name, followed, heading_h, knot_at, knots, lane_h, latency, left, opened, panned, queue, right, rows, rows_h, scrolled, shows, span_label, thinned, threads, ticks, visible, waits, with_tl, with_you, x_of, you_said, zoomed}
+import crate::timeline::{Collision, Detail, Ending, HOUR, cause_h, cause_key, cause_said, Knot, Row, Thread, Tl, Wait, bucket_for, budget, burns, card_rect, collision_said, collisions, dollars_in, spent, thickness, tide, tide_said, deselected, detail, ending_name, followed, heading_h, knot_at, knots, lane_h, latency, left, opened, panned, queue, right, rows, rows_h, scrolled, shows, span_label, thinned, threads, ticks, visible, waits, with_tl, with_you, x_of, you_said, zoomed}
 
 -- The heading's height, and the axis band's under it.
 pub head_h : f64
@@ -106,8 +106,75 @@ shown ui hub a rect =
   | a.tl.card != want = changed hub (move \s -> with_tl (s.clone ()) (Tl { card = want, ...s.tl }))
   | want is Some r && a.tl.card == want = card_drawn ui hub a rect r
   tip_drawn ui (&painter) (&placed) (ui.input (\i -> i.pointer.hover_pos ())) lanes off
+  -- A pressed rail's card: what caused its threads, what they are for, each attempt.
+  cause_card_drawn ui (&rs) (&seen) (&a.tl) x ly
   ()
 
+-- A rail's card under its rail (`tl-cause-card`): the cause, what it is
+-- for, and each attempt, its state and how long it ran.
+cause_card_drawn : &mut egui::Ui -> &[Row] -> &[(f64, Row)] -> &Tl -> f64 -> f64 -> ()
+cause_card_drawn ui rs seen tl left top =
+  at = tl.cause.and_then (\key -> (seen.iter ()).find (\p -> matches!(&p.1, Row::Cause (k, _, _) if cause_key (k) == key)))
+  | at is Some p =
+    | (&p.1) is Row::Cause c n purpose =
+      attempts = ((rs.iter ()).filter_map (\r -> attempt_of r c)).collect () : Vec Thread
+      card = cause_piece c (*n) purpose (&attempts)
+      (cw, ch) = crate::egui_box::size_of (ui.ctx ()) (&card)
+      _ = ui.painter ().add (egui::Shape::rect_filled ((area (left + 16.0) (top + p.0 + cause_h ()) cw ch).expand 6.0) 14.0 (egui::Color32::from_black_alpha 90))
+      _ = crate::egui_box::shown ui (&card) (area (left + 16.0) (top + p.0 + cause_h ()) cw ch)
+    | _ = ()
+  | _ = ()
+  ()
+
+-- How wide a rail's card's lines are.
+pub cause_card_w : f64
+cause_card_w = 400.0
+
+-- A line of the card, held to its left edge (a column centres its parts).
+flush : Part -> Part
+flush w = Part::Sub (Piece {
+  wide = Some (cause_card_w ()),
+  ...piece (el "" "span" "line") ([w, Part::Grow].to_vec ())
+})
+
+attempt_of : &Row -> &str -> Option Thread
+attempt_of r c =
+  | r is Row::Lane t && t.cause == c = Some (t.clone ())
+  | _ = None
+
+pub cause_piece : &str -> usize -> &str -> &[Thread] -> Piece
+cause_piece c n purpose attempts =
+  head = [flush (word (&"{cause_said c} · {n} attempts") 12.5 700 (fg ())), flush (word c 11.0 400 (faint ()))].to_vec ()
+  said =
+    | purpose.is_empty () = Vec::new ()
+    | _                   = [flush (word purpose 11.5 500 (mute ()))].to_vec ()
+  each = ((attempts.iter ()).map (\t -> flush (word (&"{t.label} · {t.state} · {span_label (t.to - t.from)}") 11.5 400 (fg ())))).collect () : Vec Part
+  Piece {
+    down = true,
+    wide = Some (cause_card_w () + 24.0),
+    pad = (12.0, 10.0, 12.0, 10.0),
+    gap = 6.0,
+    fill = panel (),
+    line = line2 (),
+    radius = 8.0,
+    ...piece (el "tl-cause-card" "div" "cause-card") ((((head.into_iter ()).chain said).chain each).collect ())
+  }
+
+-- A rail: what caused the threads under it and how many they are, the
+-- line down their left edge (`tl-cause:CAUSE`).
+cause_drawn : &egui::Painter -> &egui::Ui -> f64 -> f64 -> f64 -> &str -> usize -> &str -> bool -> ()
+cause_drawn painter ui left top w c n purpose open =
+  said = "{cause_said c} · {n} attempts"
+  kind =
+    | open = "cause open"
+    | _    = "cause"
+  named ui (area left top w (cause_h ())) (&saying (el (&"tl-cause:{c}") "div" kind) (&said))
+  _ = painter.add (egui::Shape::line_segment ([pos (left + 8.0) (top + cause_h () / 2.0), pos (left + 8.0) (top + cause_h () + (n as f64) * lane_h () - lane_h () / 2.0)]) (stroke 2.0 (accent ())))
+  _ = painter.add (egui::Shape::circle_filled (pos (left + 8.0) (top + cause_h () / 2.0)) 3.5 (colour (accent ())))
+  _ = painter.add (text_on (ui.ctx ()) (&said) (left + 18.0) (top + cause_h () / 2.0) 11.0 (accent ()) 600 Align::Start false)
+  | !purpose.is_empty () =
+    _ = painter.add (text_on (ui.ctx ()) purpose (left + 30.0 + crate::egui_paint::measured (ui.ctx ()) (&said) 11.0 600) (top + cause_h () / 2.0) 11.0 (faint ()) 400 Align::Start false)
+  ()
 -- A tick: its rule down the view, its words on the axis, unless they would
 -- run into the now edge's (`now_x`, in the box's pixels).
 tick_drawn : &egui::Painter -> &egui::Ui -> &crate::timeline::Tick -> f64 -> f64 -> f64 -> f64 -> ()
@@ -221,6 +288,8 @@ row_drawn painter ui g bs tl now tw left top w r =
     _ = painter.add (egui::Shape::rect_filled (area left top w (heading_h ())) 0.0 (colour (panel ())))
     _ = painter.add (text_on (ui.ctx ()) (&name) (left + 16.0) (top + heading_h () / 2.0) 11.5 (fg ()) 600 Align::Start false)
     _ = painter.add (text_on (ui.ctx ()) (&"{n}") (left + 24.0 + crate::egui_paint::measured (ui.ctx ()) (&name) 11.5 600) (top + heading_h () / 2.0) 11.0 (faint ()) 400 Align::Start false)
+  | r is Row::Cause c n p =
+    cause_drawn painter ui left top w c (*n) p (tl.cause == Some (cause_key c))
   | r is Row::Lane t =
     lane_drawn painter ui tl now tw left top w t (((bs.get (t.id.as_str ())).copied ()).unwrap_or 0.0)
   | _ = ()
@@ -311,11 +380,18 @@ hit_at seen placed asks top at =
   ask = at.and_then (\q -> ((asks.iter ()).find (\k -> q.0 >= k.0 && q.0 <= k.0 + k.2 && q.1 >= k.1 && q.1 <= k.1 + k.3)).map (\k -> k.4.clone ()))
   knot = at.and_then (\q -> knot_at placed q.0 q.1 7.0)
   lane = at.and_then (\q -> (seen.iter ()).find_map (\p -> lane_under p (q.1 - top)))
+  rail = at.and_then (\q -> (seen.iter ()).find_map (\p -> rail_under p (q.1 - top)))
   | ask is Some id  = Some "tl-ask:{id}"
   | knot is Some k  = Some "tl-knot:{k.id}"
   | lane is Some id = Some "tl-lane:{id}"
+  | rail is Some c  = Some "tl-cause:{c}"
   | at.is_some ()   = Some ("tl-lanes".to_string ())
   | _               = None
+
+rail_under : &(f64, Row) -> f64 -> Option String
+rail_under p y =
+  | (&p.1) is Row::Cause c _ _ && y >= p.0 && y < p.0 + cause_h () = Some c.clone ()
+  | _ = None
 
 lane_under : &(f64, Row) -> f64 -> Option String
 lane_under p y =
@@ -327,13 +403,22 @@ lane_under p y =
 -- empty room closes it.
 pub pressed : &Hub -> Option String -> ()
 pressed hub hit =
+  rail = (hit.as_ref ()).and_then (\id -> (id.strip_prefix "tl-cause:").map (\k -> k.to_string ()))
   knot = (hit.as_ref ()).and_then (\id -> (id.strip_prefix "tl-knot:").map (\k -> k.to_string ()))
   lane = (hit.as_ref ()).and_then (\id -> (id.strip_prefix "tl-lane:").map (\k -> k.to_string ()))
   ask = (hit.as_ref ()).and_then (\id -> (id.strip_prefix "tl-ask:").map (\k -> k.to_string ()))
   chosen = (knot.or lane).or ask
+  -- A rail opens its card, or closes it when it is open; any other press closes it.
+  | rail is Some c = changed hub (move \s -> with_tl (s.clone ()) (Tl { cause = toggled s.tl.cause (cause_key (&c)), ...s.tl }))
   | chosen is Some c = changed hub (move \s -> crate::state::select (s.clone ()) (c.clone ()))
   | hit.is_some ()   = changed hub (\s -> deselected (s.clone ()))
   ()
+
+-- A rail's card: open at `key`, or closed when it was.
+pub toggled : Option u64 -> u64 -> Option u64
+toggled was key =
+  | was == Some key = None
+  | _               = Some key
 
 -- The tide ----------------------------------------------------------------------
 
@@ -658,6 +743,9 @@ test "a press is on a knot within reach, else on the lane under it, else on the 
     to = 10,
     live = true,
     end = Ending::Open,
+    origin = String::new (),
+    cause = String::new (),
+    purpose = String::new (),
   }
   seen = [(0.0, Row::Heading ("host:d".to_string ()) 1), (26.0, Row::Lane t)].to_vec ()
   k = Knot {
