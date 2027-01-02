@@ -2501,8 +2501,40 @@ source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10
 dependencies = [
  "flume 0.12.0",
  "futures",
- "id_effect_macro",
- "id_effect_proc_macro",
+ "id_effect_macro 0.13.0",
+ "id_effect_proc_macro 0.13.0",
+ "jiff",
+ "rayon",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+]
+
+[[package]]
+name = "id_effect"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41c45ffdb1b1fe34ab12f599cc098a18c584054cac86e7de4916dd9c01ebd3a9"
+dependencies = [
+ "flume 0.12.0",
+ "futures",
+ "id_effect_macro 0.15.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "id_effect_proc_macro 0.15.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "jiff",
+ "rayon",
+ "sysinfo",
+ "tokio",
+]
+
+[[package]]
+name = "id_effect"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "flume 0.12.0",
+ "futures",
+ "id_effect_macro 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
+ "id_effect_proc_macro 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
  "jiff",
  "rayon",
  "serde_json",
@@ -2516,8 +2548,22 @@ version = "0.13.0"
 source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "axum",
- "id_effect",
- "id_effect_axum",
+ "id_effect 0.13.0",
+ "id_effect_axum 0.13.0",
+ "serde",
+ "serde_json",
+ "tower-layer",
+ "tower-service",
+]
+
+[[package]]
+name = "id_effect_authz"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "axum",
+ "id_effect 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
+ "id_effect_axum 0.15.0",
  "serde",
  "serde_json",
  "tower-layer",
@@ -2539,10 +2585,43 @@ dependencies = [
  "httpdate",
  "hyper",
  "hyper-util",
- "id_effect",
- "id_effect_config",
- "id_effect_platform",
- "id_effect_resilience",
+ "id_effect 0.13.0",
+ "id_effect_config 0.13.0",
+ "id_effect_platform 0.13.0",
+ "id_effect_resilience 0.13.0",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tokio",
+ "tokio-tungstenite",
+ "tower-http",
+ "tower-layer",
+ "tower-service",
+ "tracing",
+ "tungstenite",
+]
+
+[[package]]
+name = "id_effect_axum"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "cookie",
+ "futures-util",
+ "hmac",
+ "http-body",
+ "http-body-util",
+ "httpdate",
+ "hyper",
+ "hyper-util",
+ "id_effect 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
+ "id_effect_config 0.15.0",
+ "id_effect_platform 0.15.0",
+ "id_effect_resilience 0.15.0",
  "rand 0.9.5",
  "serde",
  "serde_json",
@@ -2559,11 +2638,12 @@ dependencies = [
 
 [[package]]
 name = "id_effect_cli"
-version = "0.13.0"
-source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13572e89d91e46567c1c76aa5b6727cf10f846f576ac39f0ef42153e61b654a4"
 dependencies = [
  "clap",
- "id_effect",
+ "id_effect 0.15.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "tokio",
 ]
 
@@ -2573,7 +2653,21 @@ version = "0.13.0"
 source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
  "figment",
- "id_effect",
+ "id_effect 0.13.0",
+ "pear",
+ "serde",
+ "subtle",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "id_effect_config"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "figment",
+ "id_effect 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
  "pear",
  "serde",
  "subtle",
@@ -2586,8 +2680,21 @@ name = "id_effect_events"
 version = "0.13.0"
 source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
- "id_effect",
- "id_effect_sql",
+ "id_effect 0.13.0",
+ "id_effect_sql 0.13.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "uuid",
+]
+
+[[package]]
+name = "id_effect_events"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "id_effect 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
+ "id_effect_sql 0.15.0",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
@@ -2599,11 +2706,26 @@ name = "id_effect_graph"
 version = "0.13.0"
 source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
- "id_effect",
- "id_effect_authz",
- "id_effect_events",
- "id_effect_rpc",
- "id_effect_sql",
+ "id_effect 0.13.0",
+ "id_effect_authz 0.13.0",
+ "id_effect_events 0.13.0",
+ "id_effect_rpc 0.13.0",
+ "id_effect_sql 0.13.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+]
+
+[[package]]
+name = "id_effect_graph"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "id_effect 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
+ "id_effect_authz 0.15.0",
+ "id_effect_events 0.15.0",
+ "id_effect_rpc 0.15.0",
+ "id_effect_sql 0.15.0",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
@@ -2615,6 +2737,17 @@ version = "0.13.0"
 source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 
 [[package]]
+name = "id_effect_macro"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d5b382d2d05e20adc5c069e93f2643fc7074c2d4ec008be1f5645a3831f8564"
+
+[[package]]
+name = "id_effect_macro"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+
+[[package]]
 name = "id_effect_node"
 version = "0.13.0"
 source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
@@ -2624,9 +2757,33 @@ dependencies = [
  "flume 0.11.1",
  "foca",
  "hmac",
- "id_effect",
- "id_effect_platform",
- "id_effect_process",
+ "id_effect 0.13.0",
+ "id_effect_platform 0.13.0",
+ "id_effect_process 0.13.0",
+ "postcard",
+ "quinn",
+ "rand 0.9.5",
+ "rustls",
+ "serde",
+ "sha2",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "id_effect_node"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "flume 0.11.1",
+ "foca",
+ "hmac",
+ "id_effect 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
+ "id_effect_platform 0.15.0",
+ "id_effect_process 0.15.0",
  "postcard",
  "quinn",
  "rand 0.9.5",
@@ -2645,7 +2802,31 @@ source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10
 dependencies = [
  "bytes",
  "http",
- "id_effect",
+ "id_effect 0.13.0",
+ "quinn",
+ "quinn-proto",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "thiserror 2.0.24",
+ "tokio",
+ "tower-layer",
+ "tower-service",
+ "tracing",
+]
+
+[[package]]
+name = "id_effect_platform"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "bytes",
+ "http",
+ "id_effect 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
  "quinn",
  "quinn-proto",
  "rcgen",
@@ -2673,11 +2854,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "id_effect_proc_macro"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b454a6589fdd5a64e5d22abb5e0302fb3e0c567d51b4c0b5574aeed2f827c361"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "id_effect_proc_macro"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "id_effect_process"
 version = "0.13.0"
 source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
- "id_effect",
+ "id_effect 0.13.0",
+]
+
+[[package]]
+name = "id_effect_process"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "id_effect 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
 ]
 
 [[package]]
@@ -2685,7 +2895,15 @@ name = "id_effect_resilience"
 version = "0.13.0"
 source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
- "id_effect",
+ "id_effect 0.13.0",
+]
+
+[[package]]
+name = "id_effect_resilience"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "id_effect 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
 ]
 
 [[package]]
@@ -2698,13 +2916,46 @@ dependencies = [
  "futures-util",
  "http",
  "http-body-util",
- "id_effect",
- "id_effect_axum",
- "id_effect_config",
- "id_effect_node",
- "id_effect_platform",
- "id_effect_process",
- "id_effect_rpc_macros",
+ "id_effect 0.13.0",
+ "id_effect_axum 0.13.0",
+ "id_effect_config 0.13.0",
+ "id_effect_node 0.13.0",
+ "id_effect_platform 0.13.0",
+ "id_effect_process 0.13.0",
+ "id_effect_rpc_macros 0.13.0",
+ "postcard",
+ "rand 0.9.5",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "thiserror 2.0.24",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "tungstenite",
+ "uuid",
+]
+
+[[package]]
+name = "id_effect_rpc"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "id_effect 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
+ "id_effect_axum 0.15.0",
+ "id_effect_config 0.15.0",
+ "id_effect_node 0.15.0",
+ "id_effect_platform 0.15.0",
+ "id_effect_process 0.15.0",
+ "id_effect_rpc_macros 0.15.0",
  "postcard",
  "rand 0.9.5",
  "rustls",
@@ -2732,12 +2983,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "id_effect_rpc_macros"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "id_effect_sql"
 version = "0.13.0"
 source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
- "id_effect",
- "id_effect_proc_macro",
+ "id_effect 0.13.0",
+ "id_effect_proc_macro 0.13.0",
+ "jiff",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "id_effect_sql"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "id_effect 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
+ "id_effect_proc_macro 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
  "jiff",
  "rust_decimal",
  "serde",
@@ -2750,7 +3025,16 @@ name = "id_effect_tokio"
 version = "0.13.0"
 source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"
 dependencies = [
- "id_effect",
+ "id_effect 0.13.0",
+ "tokio",
+]
+
+[[package]]
+name = "id_effect_tokio"
+version = "0.15.0"
+source = "git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317#7b38d9bab067fa1346f7444959d0b63e40ae7317"
+dependencies = [
+ "id_effect 0.15.0 (git+https://github.com/Industrial/id_effect?rev=7b38d9bab067fa1346f7444959d0b63e40ae7317)",
  "tokio",
 ]
 
@@ -2764,15 +3048,15 @@ dependencies = [
  "egui",
  "egui_kittest",
  "futures-util",
- "id_effect",
- "id_effect_authz",
- "id_effect_axum",
- "id_effect_graph",
- "id_effect_node",
- "id_effect_platform",
- "id_effect_process",
- "id_effect_rpc",
- "id_effect_tokio",
+ "id_effect 0.15.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "id_effect_authz 0.13.0",
+ "id_effect_axum 0.13.0",
+ "id_effect_graph 0.13.0",
+ "id_effect_node 0.13.0",
+ "id_effect_platform 0.13.0",
+ "id_effect_process 0.13.0",
+ "id_effect_rpc 0.13.0",
+ "id_effect_tokio 0.13.0",
  "id_vbdd",
  "id_vpilot",
  "jiff",
@@ -2790,10 +3074,10 @@ dependencies = [
 
 [[package]]
 name = "id_vbdd"
-version = "0.4.2"
-source = "git+https://github.com/Industrial/id_vbdd?tag=v0.4.2#fce43aa855a2db073931188d1481e9e10667f957"
+version = "0.4.3"
+source = "git+https://github.com/Industrial/id_vbdd?tag=v0.4.3#88331d72ebcf3745dea93e8f1c9b14114a5fd058"
 dependencies = [
- "id_effect",
+ "id_effect 0.15.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "id_effect_cli",
  "serde_json",
  "voltaic-diag",
@@ -2802,20 +3086,20 @@ dependencies = [
 
 [[package]]
 name = "id_vpilot"
-version = "0.14.0"
-source = "git+https://github.com/Industrial/id_vpilot?tag=v0.14.0#9fa1d241e4c97660ccedaef6c9d389f534b85611"
+version = "0.14.1"
+source = "git+https://github.com/Industrial/id_vpilot?tag=v0.14.1#a7ff413b28e0e5f9b2069c9ac131c045e332c442"
 dependencies = [
  "axum",
- "id_effect",
- "id_effect_authz",
- "id_effect_axum",
+ "id_effect 0.15.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "id_effect_authz 0.15.0",
+ "id_effect_axum 0.15.0",
  "id_effect_cli",
- "id_effect_graph",
- "id_effect_node",
- "id_effect_platform",
- "id_effect_process",
- "id_effect_rpc",
- "id_effect_tokio",
+ "id_effect_graph 0.15.0",
+ "id_effect_node 0.15.0",
+ "id_effect_platform 0.15.0",
+ "id_effect_process 0.15.0",
+ "id_effect_rpc 0.15.0",
+ "id_effect_tokio 0.15.0",
  "libc",
  "pty-process",
  "rcgen",
@@ -7228,3 +7512,8 @@ dependencies = [
  "syn 3.0.10",
  "winnow 1.0.5",
 ]
+
+[[patch.unused]]
+name = "id_effect_cli"
+version = "0.13.0"
+source = "git+https://github.com/Industrial/id_effect?rev=69ed6993aac902f680fa10801408478bf3c19f82#69ed6993aac902f680fa10801408478bf3c19f82"

@@ -26,7 +26,7 @@ build = "build.rs"
 
 [dependencies]
 # One id_effect version per build (types do not unify across versions): pinned exactly.
-id_effect = "=0.13.0"
+id_effect = "=0.15.0"
 
 # The canvas's curves (src/ink.vlt, src/egui_paint.vlt): flattened to egui's paths.
 kurbo = "0.12"
@@ -54,7 +54,7 @@ id_effect_platform = { git = "https://github.com/Industrial/id_effect", rev = "6
 # id_vpilot's own client (`mesh::remote_requested`, signed by ssh-keygen); the watch keeps one
 # node of Atlas's own (QUIC with mutual TLS, pinned peers, the cluster cookie) dialled to each
 # remote. id_vpilot is a git dependency for its mesh (its feature `graph` is not on crates.io).
-id_vpilot = { git = "https://github.com/Industrial/id_vpilot", tag = "v0.14.0" }
+id_vpilot = { git = "https://github.com/Industrial/id_vpilot", tag = "v0.14.1" }
 id_effect_node = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = [
   "quic",
 ] }
@@ -112,7 +112,7 @@ id_effect_authz = { git = "https://github.com/Industrial/id_effect", rev = "69ed
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
 # The BDD tree (spec/, changes/, tests/spec.rs, tests/vbdd.rs): id_vbdd's model, tree, Driver
 # capability and runner. Its id_effect is the patched one below. 0.2.0+: a factory's patience.
-id_vbdd = { git = "https://github.com/Industrial/id_vbdd", tag = "v0.4.2" }
+id_vbdd = { git = "https://github.com/Industrial/id_vbdd", tag = "v0.4.3" }
 # The Driver signals the throwaway vpilot daemon and waits on vatlas's answers (spec/driver.vlt).
 libc = "0.2"
 
