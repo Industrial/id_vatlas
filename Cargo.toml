@@ -149,6 +149,14 @@ hmr = []
 # name dx falls back to `dioxus/native`, which vatlas does not use.
 native = []
 
+# The dependencies optimised in debug builds (the tests, the scenarios, CI):
+# unoptimised, egui's text (epaint laying out, skrifa hinting each glyph at
+# each new size) took ~0.5 s a frame while the camera flew, so a scenario's
+# `advance` of 400 ms neared the driver's 30 s answer limit on CI's runners.
+# vatlas itself stays at opt-level 0: debuggable, and its coverage exact.
+[profile.dev.package."*"]
+opt-level = 2
+
 # The profile `dx serve` builds with (`devenv shell -- dev`, docs/decisions/0002-hmr.md).
 # Every hot patch recompiles the whole binary crate, so it carries line tables only
 # (backtraces keep their lines); dependencies, built once, carry none and are built
