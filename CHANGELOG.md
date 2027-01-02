@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.0
+
+### Breaking
+
+- feat!: egui is the only window (graph host lists, Columns add at the foot, PR links; Dioxus removed; HMR past 8 patches) (#98) (f4fea69)
+
 ## 0.16.0
 
 ### Features

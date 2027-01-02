@@ -1,6 +1,6 @@
 [package]
 name = "id_vatlas"
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 authors = ["Industrial"]
 description = "Atlas: a native desktop graph browser for everything your coding agents do; an egui window on OpenGL, written in Voltaic on id_effect"
