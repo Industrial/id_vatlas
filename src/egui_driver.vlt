@@ -369,6 +369,11 @@ pub data Driving
   pub named  (Vec (El, (f64, f64, f64, f64)))
   pub shapes (Vec egui::epaint::ClippedShape)
   pub tex    Textures
+  -- Whether it drives the person's own window (src/egui_deveye.vlt): the
+  -- lines' end leaves it open, a line wakes it, the clock is the real one.
+  pub live   bool
+  -- Where a live snapshot goes, while egui's screenshot is on its way.
+  pub shot   (Option String)
 
 instance egui::Plugin Driving
   debug_name : &Self -> &'static str
@@ -378,7 +383,7 @@ instance egui::Plugin Driving
   input_hook : &mut Self -> &egui::Context -> &mut egui::RawInput -> ()
   input_hook it ctx input = took_line it ctx input
   output_hook : &mut Self -> &egui::Context -> &mut egui::FullOutput -> ()
-  output_hook it _ctx out = kept_frame it out
+  output_hook it ctx out = kept_frame it ctx out
 
 pub driving_of : Ctx -> Queue (Option String) -> Sink -> (u32, u32) -> Driving
 driving_of ctx lines out size = Driving {
@@ -390,6 +395,8 @@ driving_of ctx lines out size = Driving {
   named = Vec::new (),
   shapes = Vec::new (),
   tex = Textures::default (),
+  live = false,
+  shot = None,
 }
 
 -- A frame's start: the next line taken, when the last one is answered and
@@ -397,6 +404,10 @@ driving_of ctx lines out size = Driving {
 -- coming while the window is driven (`pacing`).
 pub took_line : &mut Driving -> &egui::Context -> &mut egui::RawInput -> ()
 took_line d ctx input =
+  shot_taken d input
+  -- The person's window is whatever size they made it.
+  | d.live && input.screen_rect is Some r =
+    d.size := (r.width () as u32, r.height () as u32)
   next =
     | d.answer.is_some () || d.named.is_empty () = None
     | _ = ((d.lines.poll () : Effect (Option (Option String)) id_effect::QueueError HNil).block_on ()).into_result ().ok ().flatten ()
@@ -405,14 +416,39 @@ took_line d ctx input =
     taken = window_step d ctx (l.as_str ())
     input.events.extend (taken.0)
     d.answer := Some ((taken.1, taken.2))
-  | next is Some None =
+  | next is Some None && !d.live =
     ctx.send_viewport_cmd egui::ViewportCommand::Close
   ()
 
+-- egui's screenshot, back for the live snapshot that asked for it: written,
+-- and its answer due at this frame's end.
+shot_taken : &mut Driving -> &egui::RawInput -> ()
+shot_taken d input =
+  image = (input.events.iter ()).find_map (\e -> screenshot_of e)
+  | (d.shot.clone ()) is Some path && image is Some img =
+    d.answer := Some (((saved_shot (&img) (&path)), 0))
+    d.shot := None
+  ()
+
+-- The image of a screenshot event. `rust`: a struct variant's field.
+screenshot_of : &egui::Event -> Option (Arc egui::ColorImage)
+screenshot_of e = rust
+  if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }
+
+-- A screenshot written as a PNG: the answer saying where, and its size.
+saved_shot : &egui::ColorImage -> &str -> String
+saved_shot img path =
+  w = img.size[0] as u32
+  h = img.size[1] as u32
+  r = crate::picture::png_to (img.as_raw ()) w h path
+  | r is Err why = error_json (&why)
+  | _ = ok_json (obj ([("path", serde_json::Value::from path), ("size", serde_json::Value::from ([w, h].to_vec ()))].to_vec ()))
+
 -- A frame's end: what it named and painted kept; the answer written once
--- its frames have run.
-pub kept_frame : &mut Driving -> &mut egui::FullOutput -> ()
-kept_frame d out =
+-- its frames have run. A live driver asks for the frames its answer waits
+-- for, and one more after it, for the next line.
+pub kept_frame : &mut Driving -> &egui::Context -> &mut egui::FullOutput -> ()
+kept_frame d ctx out =
   | (&out.platform_output.accesskit_update) is Some tree =
     d.named := ((tree.nodes.iter ()).filter_map (\n -> read_back (&n.1))).collect ()
   d.shapes := out.shapes.clone ()
@@ -427,8 +463,11 @@ kept_frame d out =
       _ = w.write_all ("{text}\n".as_bytes ())
       _ = w.flush ()
     d.answer := None
+    d.shot := None
   | _ =
     d.answer := (d.answer.take ()).map (\w -> (w.0, w.1 - 1))
+  | d.live && (due || d.answer.is_some ()) =
+    ctx.request_repaint ()
   ()
 
 -- The driven window's frames: one asked for every 16 ms of the wall clock,
@@ -473,6 +512,14 @@ window_cmd d ctx cmd =
     p = (find (&sel))?
     xy = aimed_in d.size (&p)
     Ok ((moved_to xy (ctx.input (\i -> i.pointer.primary_down ())), ok_json (obj ([("id", serde_json::Value::from (p.id.clone ())), ("at", point xy)].to_vec ())), 2))
+  | d.live && (cmd is Cmd::Advance _ || cmd is Cmd::Cut _ || cmd is Cmd::Rewinding _) =
+    Err "the live window runs on the real clock and its real source: no advance, cut or rewinds".to_string ()
+  -- The live window's own frame: egui is asked for it, the answer waits
+  -- for the image (`shot_taken`), at most 600 frames.
+  | d.live && cmd is Cmd::Snapshot path =
+    ctx.send_viewport_cmd (egui::ViewportCommand::Screenshot (egui::UserData::default ()))
+    d.shot := Some path
+    Ok ((Vec::new (), error_json "the window sent no screenshot", 600))
   | cmd is Cmd::Advance ms =
     crate::clock::advanced (&d.ctx.clock) ms
     Ok ((Vec::new (), ok_json (obj ([("now", serde_json::Value::from (crate::clock::AtlasClock::now_ms (&d.ctx.clock)))].to_vec ())), 2))
@@ -536,7 +583,7 @@ test "a click, a key and typing are real input: the view switches, History toggl
   assert_eq! \-> (hit["ok"].as_bool (), hit["id"].as_str ()) \-> (Some true, Some "view-columns")
   cols = dumped (&mut rig) (&ctx)
   assert! \-> has_class (&cols) "view-columns" "on" && (node_in (&cols) "level").is_null () && (node_in (&cols) "columns")["id"] == "columns"
-  assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"key\":{{\"key\":\"v\"}}}}")["ok"].as_bool () \-> Some true
+  assert_eq! \-> (ask (&mut rig) (&ctx) "{{\"key\":{{\"key\":\"V\"}}}}")["ok"].as_bool () \-> Some true
   assert! \-> has_class (&dumped (&mut rig) (&ctx)) "view-graph" "on"
   _ = ask (&mut rig) (&ctx) "{{\"type\":{{\"text\":\"h\"}}}}"
   assert! \-> has_class (&dumped (&mut rig) (&ctx)) "history-toggle" "on"

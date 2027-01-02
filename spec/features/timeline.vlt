@@ -1,0 +1,105 @@
+-- Area: timeline. The third view (docs/decisions/0004-timeline.md): the
+-- fleet through time. Time runs left to right, the right edge is now; the
+-- wheel zooms the time about the pointer, a drag pans it, and a window left
+-- in the past has a way back to now.
+--
+-- On the evening demo (drakkar: s1 runs, s2 waits on a permission, two
+-- stopped, one idle), its camera settled on the fit.
+
+import id_vbdd::tree::{Feature, Scenario, Step, click, drag, equals, feature, given_act, given_fixture, key, rule, run_query, scenario, text, then, wheel}
+
+import crate::spec::steps::{act, clicks, has, lacks_node, presses, sees, settle, shows}
+
+joined : Vec Step -> Vec Step -> Vec Step
+joined base more =
+  mut s = base
+  s.extend more
+  s
+
+-- The evening demo, the graph fitted.
+fitted : Vec Step
+fitted = [given_fixture "evening", settle 300, sees "#node:agent:s2", has ".vb.v-graph.on"].to_vec ()
+
+-- The evening demo in the Timeline view.
+timeline : Vec Step
+timeline = joined (fitted ()) ([given_act (click "#view-timeline"), sees "#timeline"].to_vec ())
+
+-- The window reads `span`.
+span_reads : &str -> Step
+span_reads span = shows (text "#tl-span" span)
+
+const READ_VIEW : &str = "cat $ROOT/state-home/vatlas/view 2>/dev/null || echo none"
+
+-- The switch ---------------------------------------------------------------------
+
+switch_click : Scenario
+switch_click = scenario "click" "Timeline takes the canvas's place: a time axis, the now edge, none of the graph's controls; Graph brings the graph back as it was" (joined (fitted ()) ([
+    lacks_node "#timeline",
+    clicks (&["view.timeline"]) "#view-timeline",
+    has ".vb.v-timeline.on",
+    lacks_node ".vb.v-graph.on",
+    sees "#timeline",
+    sees "#tl-axis",
+    sees "#tl-now",
+    span_reads "4 h",
+    lacks_node "#canvas",
+    lacks_node "#node:agent:s2",
+    lacks_node "#zoom",
+    lacks_node "#level",
+    sees "#rail",
+    sees "#search",
+    clicks (&["view.graph"]) "#view-graph",
+    has ".vb.v-graph.on",
+    lacks_node "#timeline",
+    sees "#node:agent:s2",
+  ].to_vec ()))
+
+switch_key : Scenario
+switch_key = scenario "key" "v steps through the three views, Graph, Columns, Timeline and round; V steps back" (joined (fitted ()) ([
+    presses (&["app.key", "key.view@=graph"]) "v",
+    has ".vb.v-columns.on",
+    presses (&["app.key", "key.view@=columns"]) "v",
+    has ".vb.v-timeline.on",
+    sees "#timeline",
+    presses (&["app.key", "key.view@=timeline"]) "v",
+    has ".vb.v-graph.on",
+    given_act (key "V"),
+    has ".vb.v-timeline.on",
+    given_act (key "V"),
+    has ".vb.v-columns.on",
+  ].to_vec ()))
+
+switch_kept : Scenario
+switch_kept = scenario "kept" "the Timeline chosen is kept for the next launch" (joined (fitted ()) ([
+    clicks (&["view.timeline"]) "#view-timeline",
+    then (run_query (&["sh", "-c", READ_VIEW])) (equals "timeline"),
+  ].to_vec ()))
+
+-- Time ---------------------------------------------------------------------------
+
+zooms : Scenario
+zooms = scenario "zoom" "the wheel zooms the time about the pointer: in, a shorter window; out, a longer one" (joined (timeline ()) ([
+    span_reads "4 h",
+    act (&["timeline.wheel"]) (wheel "#timeline" (-3) false),
+    span_reads "2 h 3 min",
+    given_act (wheel "#timeline" 6 false),
+    span_reads "7 h 49 min",
+  ].to_vec ()))
+
+pans : Scenario
+pans = scenario "pan" "a drag pans the time: the window leaves now, and Now brings it back to follow the clock" (joined (timeline ()) ([
+    lacks_node "#tl-follow",
+    act (&["timeline.drag"]) (drag "#timeline" "#tl-now"),
+    sees "#tl-follow",
+    clicks (&["timeline.follow"]) "#tl-follow",
+    lacks_node "#tl-follow",
+    sees "#tl-now",
+  ].to_vec ()))
+
+pub area : Feature
+area =
+  rules = [
+    rule "switch" "The view switch's third view: Timeline; v steps through the three; the choice is kept" ([switch_click (), switch_key (), switch_kept ()].to_vec ()),
+    rule "time" "Time runs left to right to now: the wheel zooms it, a drag pans it, Now follows the clock again" ([zooms (), pans ()].to_vec ()),
+  ].to_vec ()
+  feature "timeline" "Timeline: the fleet through time" rules

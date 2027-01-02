@@ -43,12 +43,14 @@ shell_in ctx wiring =
   shell_of hub
 
 -- The window's shell; which OpenGL it got is said once, and under `dev`
--- it listens for dx's patches.
+-- it listens for dx's patches and opens its dev eye (src/egui_deveye.vlt).
 created : &eframe::CreationContext -> Wiring -> Result (Box (dyn eframe::App)) (Box (dyn std::error::Error + Send + Sync))
 created cc wiring =
   gl = gl_of cc
   eprintln! \-> "vatlas: OpenGL {gl}"
-  crate::egui_hmr::listened (&cc.egui_ctx) (crate::egui_hmr::dev_server ())
+  server = crate::egui_hmr::dev_server ()
+  crate::egui_hmr::listened (&cc.egui_ctx) (server.clone ())
+  _ = crate::egui_deveye::opened (&cc.egui_ctx) (&wiring) server (1400, 900)
   Ok (Box::new (shell_in (&cc.egui_ctx) wiring))
 
 -- The renderer and version OpenGL reports. `rust`: glow's queries are

@@ -1,0 +1,215 @@
+-- The Timeline view's core (docs/decisions/0004-timeline.md): the window of
+-- time it shows, where a time is across it, its ticks, and how the person
+-- moves it. Pure functions of the state and the clock; what is painted is
+-- src/egui_timeline.vlt's.
+--
+-- Time runs left to right. The window is a length and a right edge; with
+-- no edge it is now, and the window follows the clock.
+
+import crate::state::Atlas
+
+const MINUTE : i64 = 60000
+const HOUR : i64 = 3600000
+const DAY : i64 = 86400000
+
+-- The shortest and the longest window.
+const SHORTEST : i64 = 60000
+const LONGEST : i64 = 2592000000
+
+-- Ticks are at least this far apart, in pixels.
+const TICK_GAP : f64 = 96.0
+
+-- The window: how long it is, and its right edge (None: now).
+@derive Debug Clone Copy PartialEq Eq
+pub data Tl
+  pub span i64
+  pub end  (Option i64)
+
+-- The window a view starts with: the last four hours, following the clock.
+pub fresh : Tl
+fresh = Tl {
+  span = 4 * HOUR,
+  end = None,
+}
+
+-- The window's right edge at `now`.
+pub right : &Tl -> i64 -> i64
+right tl now = tl.end.unwrap_or now
+
+-- Its left edge.
+pub left : &Tl -> i64 -> i64
+left tl now = right tl now - tl.span
+
+-- Where `t` is across a window `width` pixels wide.
+pub x_of : &Tl -> i64 -> f64 -> i64 -> f64
+x_of tl now width t = ((t - left tl now) as f64) * width / (tl.span as f64)
+
+-- The time `x` pixels across.
+pub t_of : &Tl -> i64 -> f64 -> f64 -> i64
+t_of tl now width x = left tl now + ((x / width.max 1.0) * (tl.span as f64)).round () as i64
+
+-- A window of `span` ending at `end`: at or past now it follows the clock.
+settled : i64 -> i64 -> i64 -> Tl
+settled span end now =
+  | end >= now = Tl {
+    span,
+    end = None,
+  }
+  | _ = Tl {
+    span,
+    end = Some end,
+  }
+
+-- A drag `dx` pixels to the right: the window goes back in time as far as
+-- the drag is across it. Dragged to now or past it, it follows again.
+pub panned : Tl -> i64 -> f64 -> f64 -> Tl
+panned tl now width dx =
+  shift = (dx / width.max 1.0 * (tl.span as f64)).round () as i64
+  settled tl.span (right (&tl) now - shift) now
+
+-- `notches` of the wheel at `x` (as the graph reads them: more than 0 is in): each notch in is a
+-- window 1/1.25 as long. The time under the pointer stays under it; a
+-- window that follows the clock keeps following (its right edge stays now).
+pub zoomed : Tl -> i64 -> f64 -> f64 -> f64 -> Tl
+zoomed tl now width x notches =
+  span = (((tl.span as f64) * f64::powf 1.25 (0.0 - notches)).round () as i64).clamp SHORTEST LONGEST
+  at = t_of (&tl) now width x
+  frac = (x / width.max 1.0).clamp 0.0 1.0
+  | tl.end.is_none () = Tl {
+    span,
+    end = None,
+  }
+  | _ = settled span (at + ((1.0 - frac) * (span as f64)).round () as i64) now
+
+-- Back to now, following the clock.
+pub followed : Tl -> Tl
+followed tl = Tl {
+  end = None,
+  ...tl
+}
+
+-- The window's length as it is read: "4 h", "2 h 3 min", "45 min", "3 d 6 h".
+pub span_label : i64 -> String
+span_label ms =
+  mins = ((ms as f64) / (MINUTE as f64)).round () as i64
+  d = mins / 1440
+  h = (mins % 1440) / 60
+  m = mins % 60
+  | d > 0 && h > 0 = "{d} d {h} h"
+  | d > 0          = "{d} d"
+  | h > 0 && m > 0 = "{h} h {m} min"
+  | h > 0          = "{h} h"
+  | _              = "{m} min"
+
+-- The steps ticks may be apart.
+steps : Vec i64
+steps = [MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE, 15 * MINUTE, 30 * MINUTE, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY].to_vec ()
+
+-- The shortest step whose ticks are at least `TICK_GAP` apart.
+pub step_for : i64 -> f64 -> i64
+step_for span width = ((steps ()).into_iter ().find (\s -> (*s as f64) * width / (span.max 1) as f64 >= TICK_GAP)).unwrap_or (7 * DAY)
+
+-- A tick of the axis: where, what it reads, whether a day starts there.
+@derive Debug Clone PartialEq
+pub data Tick
+  pub x     f64
+  pub label String
+  pub day   bool
+
+-- The ticks across a window `width` wide, on the step's whole multiples in
+-- a clock `off` ms from UTC (the local one).
+pub ticks : &Tl -> i64 -> f64 -> i64 -> Vec Tick
+ticks tl now width off =
+  step = step_for tl.span width
+  lo = left tl now
+  hi = right tl now
+  first = ((lo + off).div_euclid step + 1) * step - off
+  n = ((hi - first).div_euclid step + 1).max 0
+  ((0..n).map (\i -> tick_at tl now width off step (first + i * step))).collect ()
+
+tick_at : &Tl -> i64 -> f64 -> i64 -> i64 -> i64 -> Tick
+tick_at tl now width off step t =
+  local = t + off
+  day = local.rem_euclid DAY == 0
+  Tick {
+    x = x_of tl now width t,
+    label = tick_label local step,
+    day,
+  }
+
+-- A tick's words: the clock, or the day where a day starts and for a step
+-- of a day or more.
+pub tick_label : i64 -> i64 -> String
+tick_label local step =
+  | step >= DAY || local.rem_euclid DAY == 0 = day_label local
+  | _                                        = crate::model::clock local
+
+-- A day as it is read: "Jan 2". `rust`: jiff's formatting.
+pub day_label : i64 -> String
+day_label local = rust
+  jiff::Timestamp::from_millisecond(local).map(|t| t.strftime("%b %-d").to_string()).unwrap_or_default()
+
+-- The state with the Timeline's window changed.
+pub with_tl : Atlas -> Tl -> Atlas
+with_tl a tl = Atlas {
+  tl,
+  ...a
+}
+
+test "a window is a length and a right edge; without one it is now"
+  tl = fresh ()
+  now = 10 * HOUR
+  assert_eq! \-> (left (&tl) now, right (&tl) now) \-> (6 * HOUR, 10 * HOUR)
+  assert_eq! \-> x_of (&tl) now 800.0 (8 * HOUR) \-> 400.0
+  assert_eq! \-> t_of (&tl) now 800.0 200.0 \-> 7 * HOUR
+  past = Tl {
+    span = HOUR,
+    end = Some (5 * HOUR),
+  }
+  assert_eq! \-> right (&past) now \-> 5 * HOUR
+
+test "a drag right goes back in time; dragged to now it follows again"
+  now = 10 * HOUR
+  back = panned (fresh ()) now 800.0 400.0
+  assert_eq! \-> back.end \-> Some (8 * HOUR)
+  assert_eq! \-> (panned back now 800.0 (-200.0)).end \-> Some (9 * HOUR)
+  assert_eq! \-> (panned back now 800.0 (-1000.0)).end \-> None
+  assert_eq! \-> (followed back).end \-> None
+
+test "the wheel zooms about the pointer; a window on now stays on now; the length has bounds"
+  now = 10 * HOUR
+  assert_eq! \-> span_label ((zoomed (fresh ()) now 800.0 400.0 3.0).span) \-> "2 h 3 min"
+  assert_eq! \-> (zoomed (fresh ()) now 800.0 400.0 3.0).end \-> None
+  past = Tl {
+    span = 4 * HOUR,
+    end = Some (8 * HOUR),
+  }
+  -- The time under the pointer (6 h, half way) stays half way.
+  z = zoomed past now 800.0 400.0 1.0
+  assert_eq! \-> z.span \-> 11520000
+  assert_eq! \-> t_of (&z) now 800.0 400.0 \-> 6 * HOUR
+  assert_eq! \-> (zoomed past now 800.0 400.0 100.0).span \-> SHORTEST
+  assert_eq! \-> (zoomed past now 800.0 400.0 (-100.0)).span \-> LONGEST
+  -- Zoomed out past now, it follows.
+  assert_eq! \-> (zoomed past now 800.0 0.0 (-10.0)).end \-> None
+
+test "a length reads in days, hours and minutes"
+  assert_eq! \-> [span_label (4 * HOUR), span_label (123 * MINUTE), span_label (45 * MINUTE), span_label (DAY + 6 * HOUR), span_label (2 * DAY)].to_vec () \-> ["4 h", "2 h 3 min", "45 min", "1 d 6 h", "2 d"].to_vec ()
+
+test "ticks are a readable step apart, on the local clock's whole steps; a day's start reads its date"
+  assert_eq! \-> step_for (4 * HOUR) 1200.0 \-> 30 * MINUTE
+  assert_eq! \-> step_for (4 * HOUR) 300.0 \-> 2 * HOUR
+  assert_eq! \-> step_for (365 * DAY) 100.0 \-> 7 * DAY
+  -- 2027-01-02 10:00 UTC; an hour east.
+  now = 1798884000000
+  tl = fresh ()
+  ts = ticks (&tl) now 1200.0 HOUR
+  assert_eq! \-> ts.len () \-> 8
+  assert_eq! \-> (ts.first ()).map (\t -> t.label.clone ()) \-> Some ("07:30".to_string ())
+  assert_eq! \-> (ts.last ()).map (\t -> t.label.clone ()) \-> Some ("11:00".to_string ())
+  assert! \-> ts.iter ().all (\t -> t.x > 0.0 && t.x <= 1200.0 && !t.day)
+  -- Across midnight the day is named.
+  night = ticks (&tl) (now + 13 * HOUR + 30 * MINUTE) 1200.0 HOUR
+  assert! \-> night.iter ().any (\t -> t.day && t.label == "Jan 3")
+  assert_eq! \-> day_label (now + HOUR) \-> "Jan 2"
+  assert_eq! \-> tick_label (now + HOUR) (2 * DAY) \-> "Jan 2"

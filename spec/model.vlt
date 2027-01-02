@@ -121,6 +121,10 @@ handlers = [
   handler "top.needs" "src/egui_shell.vlt:clicked" "click needs" (&["needs"]) "the N need you pill: to the oldest thing that needs the person",
   handler "view.graph" "src/egui_shell.vlt:clicked" "click view-graph" (&[]) "the view switch's Graph (beside the search): the graph, as it was left",
   handler "view.columns" "src/egui_shell.vlt:clicked" "click view-columns" (&[]) "the view switch's Columns: the columns take the canvas's place (kept for the next launch)",
+  handler "view.timeline" "src/egui_shell.vlt:clicked" "click view-timeline" (&[]) "the view switch's Timeline: the fleet through time takes the canvas's place (kept for the next launch)",
+  handler "timeline.wheel" "src/egui_timeline.vlt:wheeled" "=wheeled" (&[]) "a wheel notch over the Timeline zooms its time about the pointer",
+  handler "timeline.drag" "src/egui_timeline.vlt:dragged" "=dragged" (&[]) "a drag on the Timeline pans its time; left of now, it stops following the clock",
+  handler "timeline.follow" "src/egui_timeline.vlt:clicked" "click tl-follow" (&[]) "Now, shown while the Timeline is left in the past: its right edge follows the clock again",
   handler "level.fleet" "src/egui_shell.vlt:clicked" "click level-fleet" (&[]) "Fleet: every host in view, nothing selected",
   handler "level.host" "src/egui_shell.vlt:clicked" "click level-host" (&["=first", "selected"]) "Host: the camera frames the selection's host (none selected: the first with sessions)",
   handler "level.session" "src/egui_shell.vlt:clicked" "click level-session" (&["=waiting", "selected"]) "Session: the selected session opened in place (none selected: the one that waits longest)",
@@ -204,7 +208,7 @@ handlers = [
   handler "key.lenses" "src/wiring.vlt:shortcut" "shortcut [" (&["=closed", "lenses"]) "[ opens or closes the lens drawer",
   handler "key.history" "src/wiring.vlt:shortcut" "shortcut h | shortcut H" (&["=closed", "history"]) "H opens or closes the History drawer",
   handler "key.fit" "src/wiring.vlt:shortcut" "shortcut f | shortcut F" (&[]) "F fits the graph",
-  handler "key.view" "src/wiring.vlt:shortcut" "shortcut v | shortcut V" (&["=graph", "=columns"]) "V switches the view: the graph, the columns",
+  handler "key.view" "src/wiring.vlt:shortcut" "shortcut v | shortcut V" (&["=graph", "=columns", "=timeline"]) "v steps to the next view (Graph, Columns, Timeline), V to the one before",
   handler "key.lens" "src/wiring.vlt:lens_key" "=lens_key" (&lens_values ()) "1 to 6 pick the rail's lenses",
   -- The Columns view (src/columns.vlt): its rows, its pane.
   handler "cols.row" "src/egui_columns.vlt:row_pressed" "=row_pressed" (&["=host", "=session", "=repo", "=branch", "=file", "=new"]) "a row picked: a host (its first session with it), a session (the selection; its chat in the pane; the repositories it uses), a repository (its branches and pull requests, its files), a branch, a file (its changes in the pane), New session, the host's last row (a session started in its idle VM slot, or the status bar says there is none). The columns after the pick start over",
@@ -392,4 +396,5 @@ clis = [
   cli "cli.env.home" "src/mesh.vlt:default_key" "env HOME" (&[]) "vpilot's signing key, the default",
   cli "cli.env.dev-server" "src/egui_hmr.vlt:dev_server" "env DIOXUS_DEVSERVER_IP | env DIOXUS_DEVSERVER_PORT" (&[]) "dx's devserver, read only by `dev`'s build (the `hmr` feature): the egui window takes its hot patches (docs/decisions/0002-hmr.md); a release never connects",
   cli "cli.env.dev-build" "src/egui_hmr.vlt:listened" "env DIOXUS_BUILD_ID" (&[]) "the build dx gave the process it started, sent back with the window's connection to the devserver",
+  cli "cli.env.dev-eye" "src/egui_deveye.vlt:opened" "env XDG_RUNTIME_DIR" (&[]) "where `dev`'s window opens its dev eye, `vatlas/dev.sock` (0600): the test driver's lines answered by the person's own window; a release opens none",
 ].to_vec ()

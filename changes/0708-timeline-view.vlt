@@ -1,0 +1,26 @@
+-- A third view, Timeline: the fleet through time, beside Graph and Columns.
+--
+-- What was wrong: both views are spatial. Graph shows what touches what,
+-- Columns drills down a hierarchy; neither shows when anything happened,
+-- though the store keeps every change with its time (only History's drawer
+-- scrubs it). Nor could an agent check its work in the person's own window:
+-- the test driver drove a window of its own.
+--
+-- Now (src/timeline.vlt, src/egui_timeline.vlt, src/egui_deveye.vlt):
+-- - The view switch has a third segment, Timeline (`view-timeline`); `v`
+--   steps Graph → Columns → Timeline → Graph, `V` steps back. The choice is
+--   kept for the next launch as the others are (the view file says
+--   `timeline`).
+-- - The Timeline view takes the canvas's place: a time axis (`tl-axis`)
+--   with ticks a readable step apart, the now edge (`tl-now`) at the right,
+--   the window's length (`tl-span`, 4 h to start). The wheel zooms the time
+--   about the pointer; a drag pans it; a window left in the past has Now
+--   (`tl-follow`), which brings it back to follow the clock.
+-- - Under `dev` the window answers the test driver on a socket of the
+--   person's own (docs/decisions/0002-hmr.md, "The dev eye"); a release
+--   opens none (cli/window/egui says so).
+
+import id_vbdd::change::{Change, adds, implemented, modifies}
+
+pub change : Change
+change = modifies (adds (implemented "0708-timeline-view" "A third view, Timeline: time left to right to now, zoomed by the wheel and panned by a drag; the dev window answers the test driver" "Both views are spatial: nothing showed when things happened, though every change is kept with its time; and an agent could not check its work in the person's own window.") (&["timeline/switch/click", "timeline/switch/key", "timeline/switch/kept", "timeline/time/zoom", "timeline/time/pan"])) (&["cli/window/egui"])

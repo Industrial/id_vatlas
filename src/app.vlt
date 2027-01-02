@@ -141,6 +141,7 @@ test "the view is kept under the state directory, else ~/.local/state, and read 
   assert_eq! \-> view_file_in None None \-> None
   assert_eq! \-> view_read "columns\n" \-> Some crate::state::ViewMode::Columns
   assert_eq! \-> view_read " graph " \-> Some crate::state::ViewMode::Graph
+  assert_eq! \-> view_read "timeline" \-> Some crate::state::ViewMode::Timeline
   assert_eq! \-> view_read "tiles" \-> None
   pid = std::process::id ()
   base = (std::env::temp_dir ()).join "vatlas-view-test-{pid}"
@@ -161,6 +162,7 @@ test "the view is kept under the state directory, else ~/.local/state, and read 
   assert_eq! \-> (viewed (w.clone ()) None).initial.mode \-> crate::state::ViewMode::Graph
   assert_eq! \-> view_said (Some crate::state::ViewMode::Columns) \-> "\nvatlas: the columns view, as it was left"
   assert_eq! \-> view_said (Some crate::state::ViewMode::Graph) \-> ""
+  assert_eq! \-> view_said (Some crate::state::ViewMode::Timeline) \-> "\nvatlas: the timeline view, as it was left"
   assert_eq! \-> view_said None \-> ""
 
 -- The fleet file: `--fleet`, else `$XDG_CONFIG_HOME/vatlas/fleet` (or
@@ -430,6 +432,7 @@ rust
       match text.trim() {
           "graph" => Some(crate::state::ViewMode::Graph),
           "columns" => Some(crate::state::ViewMode::Columns),
+          "timeline" => Some(crate::state::ViewMode::Timeline),
           _ => None,
       }
   }
@@ -884,8 +887,9 @@ viewed w kept =
 -- What the window says of a kept view that is not the default: one more line.
 pub view_said : Option crate::state::ViewMode -> String
 view_said kept =
-  | kept == Some crate::state::ViewMode::Columns = "\nvatlas: the columns view, as it was left".to_string ()
-  | _                                            = String::new ()
+  | kept == Some crate::state::ViewMode::Columns  = "\nvatlas: the columns view, as it was left".to_string ()
+  | kept == Some crate::state::ViewMode::Timeline = "\nvatlas: the timeline view, as it was left".to_string ()
+  | _                                             = String::new ()
 
 @cfg test
 shot_options : Option String -> Options

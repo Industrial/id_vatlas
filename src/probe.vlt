@@ -154,10 +154,12 @@ cut_stream inner cuts = rust
 -- What the canvas draws, as nodes: its laid-out bodies, then its hotspots,
 -- placed in client pixels (the canvas's origin at `left`, `top`). In the
 -- Columns view the canvas is the pane's chat: its hotspots and its text,
--- and no body or link of the graph.
+-- and no body or link of the graph. The Timeline names its own elements
+-- (src/egui_timeline.vlt): nothing of the canvas.
 pub canvas_probes : &Atlas -> f64 -> f64 -> Vec Probe
 canvas_probes a left top =
-  | a.mode == crate::state::ViewMode::Columns = pane_drawn a left top
+  | a.mode == crate::state::ViewMode::Columns  = pane_drawn a left top
+  | a.mode == crate::state::ViewMode::Timeline = Vec::new ()
   | _ = canvas_drawn a left top
 
 pane_drawn : &Atlas -> f64 -> f64 -> Vec Probe

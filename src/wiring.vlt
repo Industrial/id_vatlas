@@ -334,12 +334,14 @@ meter_of shared = (shared.lock ().ok ()).and_then (\s -> s.meter.clone ())
 -- view that shows.
 pub hint_for : ViewMode -> &'static str
 hint_for mode =
-  | mode == ViewMode::Columns = "←/→ columns · ↑/↓ within · Enter picks · V graph"
-  | _                         = "Space+drag pans · scroll zooms · double-click opens in place · ⌫ goes back"
+  | mode == ViewMode::Columns  = "←/→ columns · ↑/↓ within · Enter picks · V graph"
+  | mode == ViewMode::Timeline = "scroll zooms time · drag pans · v graph · V columns"
+  | _                          = "Space+drag pans · scroll zooms · double-click opens in place · ⌫ goes back"
 
 test "the status bar's hint is the showing view's keys"
   assert! \-> (hint_for ViewMode::Graph).contains "scroll zooms"
   assert_eq! \-> hint_for ViewMode::Columns \-> "←/→ columns · ↑/↓ within · Enter picks · V graph"
+  assert! \-> (hint_for ViewMode::Timeline).starts_with "scroll zooms time"
 
 -- A label as part of an element id: lower case, words joined by `-`.
 pub id_slug : &str -> String

@@ -1,0 +1,218 @@
+-- The egui shell's Timeline view (`ViewMode::Timeline`,
+-- docs/decisions/0004-timeline.md): what the canvas's box holds in its
+-- place. Its heading (the title, the window's length, the keys), the time
+-- axis with its ticks, the grid under it, and the now edge at the right;
+-- Now, while the window is left in the past.
+--
+-- Where a time is and how the window moves are src/timeline.vlt's; the
+-- wheel and a drag go through the hub.
+
+import crate::egui_box::{Part, Piece, piece, word}
+import crate::egui_edge::{Hub, changed}
+import crate::egui_ids::{el, named, saying}
+import crate::egui_look::colour
+import crate::egui_paint::{area, pos, stroke, text_on}
+import crate::icons::Icon
+import crate::scene::Align
+import crate::state::Atlas
+import crate::theme::{accent, accentbg, bg, faint, fg, line, line2, mute, panel}
+import crate::timeline::{Tl, followed, panned, span_label, ticks, with_tl, x_of, zoomed}
+
+-- The heading's height, and the axis band's under it.
+pub head_h : f64
+head_h = 46.0
+
+pub axis_h : f64
+axis_h = 28.0
+
+-- Room right of the now edge, for its label.
+pub margin : f64
+margin = 64.0
+
+-- The clock the view reads: the window's, and never before the latest
+-- time the source has told of (a given state's clock may be behind it).
+pub now_of : &Hub -> &Atlas -> i64
+now_of hub a = (hub.wiring.clock.0.now_ms () as i64).max a.latest
+
+-- The width time runs across in a box `w` wide.
+pub run_w : f64 -> f64
+run_w w = (w - margin ()).max 1.0
+
+-- The Timeline in `rect`, from the state; the wheel and a drag go through the hub.
+pub shown : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
+shown ui hub a rect =
+  now = now_of hub a
+  x = f64::from rect.min.x
+  y = f64::from rect.min.y
+  w = f64::from (rect.width ())
+  h = f64::from (rect.height ())
+  tw = run_w w
+  off = crate::wiring::zone_offset_ms now
+  named ui rect (&el "timeline" "div" "timeline")
+  painter = ui.painter ().with_clip_rect rect
+  _ = painter.add (egui::Shape::rect_filled rect 0.0 (colour (bg ())))
+  -- Time: the axis band and the lanes under it take the wheel and a drag.
+  band = area x (y + head_h ()) w (h - head_h ())
+  took ui hub band now tw
+  ts = ticks (&a.tl) now tw off
+  axis = area x (y + head_h ()) w (axis_h ())
+  _ = painter.add (egui::Shape::rect_filled axis 0.0 (colour (panel ())))
+  named ui axis (&el "tl-axis" "div" "axis")
+  lanes = area x (y + head_h () + axis_h ()) w (h - head_h () - axis_h ())
+  named ui lanes (&el "tl-lanes" "div" "lanes")
+  ts.iter ().for_each (\t -> tick_drawn (&painter) ui t x (y + head_h ()) (f64::from rect.max.y))
+  _ = painter.add (egui::Shape::line_segment ([pos x (y + head_h () + axis_h () - 0.5), pos (x + w) (y + head_h () + axis_h () - 0.5)]) (stroke 1.0 (line ())))
+  now_drawn (&painter) ui (&a.tl) now tw off x (y + head_h ()) (f64::from rect.max.y)
+  -- Nothing in the window yet: said, faintly.
+  _ = painter.add (text_on (ui.ctx ()) "No sessions in this window" (x + tw / 2.0) (y + head_h () + axis_h () + 40.0) 12.0 (faint ()) 400 Align::Centre false)
+  head = crate::egui_box::shown ui (&head_piece (&a.tl) w) (area x y w (head_h ()))
+  _ = painter.add (egui::Shape::line_segment ([pos x (y + head_h () - 0.5), pos (x + w) (y + head_h () - 0.5)]) (stroke 1.0 (line ())))
+  follow =
+    | a.tl.end.is_some () = crate::egui_box::shown ui (&follow_piece ()) (area (x + tw - 96.0) (y + head_h () + axis_h () + 12.0) 84.0 28.0)
+    | _ = None
+  clicked hub (head.or follow)
+  ()
+
+-- A tick: its rule down the view, its words on the axis.
+tick_drawn : &egui::Painter -> &egui::Ui -> &crate::timeline::Tick -> f64 -> f64 -> f64 -> ()
+tick_drawn painter ui t left top bottom =
+  tx = (left + t.x).round () + 0.5
+  rule_c =
+    | t.day = line2 ()
+    | _     = line ()
+  _ = painter.add (egui::Shape::line_segment ([pos tx (top + axis_h () - 6.0), pos tx bottom]) (stroke 1.0 rule_c))
+  words_c =
+    | t.day = fg ()
+    | _     = mute ()
+  _ = painter.add (text_on (ui.ctx ()) (&t.label) (tx + 5.0) (top + axis_h () / 2.0) 11.0 words_c 400 Align::Start false)
+  ()
+
+-- The now edge, when it is in the window: a line down the view in the
+-- accent, "now HH:MM" on the axis.
+now_drawn : &egui::Painter -> &egui::Ui -> &Tl -> i64 -> f64 -> i64 -> f64 -> f64 -> f64 -> ()
+now_drawn painter ui tl now tw off left top bottom =
+  nx = x_of tl now tw now
+  | nx >= 0.0 && nx <= tw + 0.5 =
+    lx = (left + nx).round () - 0.5
+    _ = painter.add (egui::Shape::line_segment ([pos lx top, pos lx bottom]) (stroke 2.0 (accent ())))
+    said = "now {(crate::model::clock (now + off))}"
+    named ui (area (lx - 4.0) top 8.0 (bottom - top)) (&saying (el "tl-now" "div" "now") (&said))
+    _ = painter.add (text_on (ui.ctx ()) (&said) (lx + 6.0) (top + axis_h () / 2.0) 11.0 (accent ()) 600 Align::Start false)
+  ()
+
+-- The heading: "Timeline", the window's length, and at its right the keys.
+pub head_piece : &Tl -> f64 -> Piece
+head_piece tl wide = Piece {
+  wide = Some wide,
+  high = Some (head_h ()),
+  pad = (16.0, 0.0, 16.0, 0.0),
+  gap = 12.0,
+  fill = panel (),
+  ...piece (el "tl-head" "div" "tl-head") ([
+    Part::Sub (piece (el "timeline-title" "h2" "timeline-title") ([word "Timeline" 15.0 700 (fg ())].to_vec ())),
+    Part::Sub (Piece {
+      pad = (8.0, 0.0, 8.0, 0.0),
+      high = Some 22.0,
+      radius = 11.0,
+      fill = accentbg (),
+      ...piece (el "tl-span" "span" "span") ([word (&span_label tl.span) 11.5 600 (accent ())].to_vec ())
+    }),
+    Part::Grow,
+    Part::Sub (piece (el "tl-hint" "span" "hint") ([word "scroll zooms · drag pans" 11.5 400 (faint ())].to_vec ())),
+  ].to_vec ())
+}
+
+-- Now: back to the clock.
+pub follow_piece : Piece
+follow_piece = Piece {
+  wide = Some 84.0,
+  high = Some 28.0,
+  pad = (12.0, 0.0, 10.0, 0.0),
+  gap = 6.0,
+  radius = 6.0,
+  fill = accentbg (),
+  line = accent (),
+  clicks = true,
+  ...piece (el "tl-follow" "button" "btn follow") ([word "Now" 12.0 600 (accent ()), Part::Grow, Part::Glyph Icon::Forward 14.0 (accent ())].to_vec ())
+}
+
+-- The pointer on the band: a drag pans the time, the wheel zooms it.
+took : &egui::Ui -> &Hub -> egui::Rect -> i64 -> f64 -> ()
+took ui hub band now tw =
+  resp = ui.interact band (egui::Id::new "vatlas-timeline") (egui::Sense::drag ())
+  | resp.dragged () =
+    dragged hub now tw (f64::from (resp.drag_delta ().x))
+  | resp.contains_pointer () && (ui.input (\i -> i.pointer.hover_pos ())) is Some p =
+    turns = ui.input (\i -> (i.events.iter ().filter_map (\e -> crate::egui_canvas::turn_of e)).collect ()) : Vec (f64, bool)
+    turns.iter ().for_each (\t -> wheeled hub now tw (f64::from p.x - f64::from band.min.x) t.0)
+  ()
+
+-- A drag `dx` across the window: the time pans (src/timeline.vlt, `panned`).
+pub dragged : &Hub -> i64 -> f64 -> f64 -> ()
+dragged hub now tw dx =
+  | dx != 0.0 = changed hub (move \s -> with_tl (s.clone ()) (panned s.tl now tw dx))
+  ()
+
+-- Wheel notches at `x`: the time zooms about it (src/timeline.vlt, `zoomed`).
+pub wheeled : &Hub -> i64 -> f64 -> f64 -> f64 -> ()
+wheeled hub now tw x notches = changed hub (move \s -> with_tl (s.clone ()) (zoomed s.tl now tw x notches))
+
+-- A click on the view's own elements.
+pub clicked : &Hub -> Option String -> ()
+clicked hub hit =
+  | hit is Some id && id == "tl-follow" = changed hub (\s -> with_tl (s.clone ()) (followed s.tl))
+  ()
+
+@cfg test
+evening : (crate::egui_shell::Shell, egui::Context)
+evening =
+  eg = egui::Context::default ()
+  shell = crate::egui_app::shell_in (&eg) (crate::picture::demo_wiring crate::lens::Lens::Everything None 1344.0 818.0)
+  changed (&shell.hub) (\s -> crate::state::with_mode s crate::state::ViewMode::Timeline)
+  (shell, eg)
+
+@cfg test
+ran : &egui::Context -> &mut crate::egui_shell::Shell -> Vec egui::Event -> ()
+ran eg shell events =
+  mut out = eg.run_ui (egui::RawInput {
+    screen_rect = Some (egui::Rect::from_min_size egui::Pos2::ZERO (egui::vec2 1400.0 900.0)),
+    events,
+    ...egui::RawInput::default ()
+  }) (\u -> crate::egui_shell::frame (&mut *shell) u)
+  out.textures_delta.clear ()
+  ()
+
+test "the Timeline's heading reads its window's length; Now is a button of its own"
+  p = head_piece (&crate::timeline::fresh ()) 900.0
+  assert_eq! \-> crate::egui_box::words_of (&p) \-> "Timeline 4 h scroll zooms · drag pans"
+  assert! \-> follow_piece ().clicks
+  assert_eq! \-> run_w 1000.0 \-> 936.0
+  assert_eq! \-> run_w 10.0 \-> 1.0
+
+test "in the window: a drag pans the time and leaves now, the wheel zooms it, Now follows the clock again"
+  pair = evening ()
+  eg = pair.1.clone ()
+  mut shell = pair.0
+  ran (&eg) (&mut shell) (Vec::new ())
+  ran (&eg) (&mut shell) (Vec::new ())
+  hub = shell.hub.clone ()
+  a = crate::egui_edge::read (&hub)
+  now = now_of (&hub) (&a)
+  dragged (&hub) now 1000.0 250.0
+  dragged (&hub) now 1000.0 0.0
+  moved = (crate::egui_edge::read (&hub)).tl
+  assert_eq! \-> moved.end \-> Some (now - 3600000)
+  wheeled (&hub) now 1000.0 500.0 1.0
+  assert_eq! \-> (crate::egui_edge::read (&hub)).tl.span \-> 11520000
+  clicked (&hub) (Some ("nothing".to_string ()))
+  assert! \-> (crate::egui_edge::read (&hub)).tl.end.is_some ()
+  clicked (&hub) (Some ("tl-follow".to_string ()))
+  assert_eq! \-> (crate::egui_edge::read (&hub)).tl.end \-> None
+  -- A real wheel over the lanes zooms, a real drag pans.
+  at = egui::pos2 700.0 500.0
+  ran (&eg) (&mut shell) ([egui::Event::PointerMoved (at), egui::Event::MouseWheel { unit = egui::MouseWheelUnit::Line, delta = egui::vec2 0.0 1.0, modifiers = egui::Modifiers::NONE, phase = egui::TouchPhase::Move }].to_vec ())
+  assert! \-> (crate::egui_edge::read (&hub)).tl.span < 11520000
+  ran (&eg) (&mut shell) ([egui::Event::PointerButton { pos = at, button = egui::PointerButton::Primary, pressed = true, modifiers = egui::Modifiers::NONE }].to_vec ())
+  ran (&eg) (&mut shell) ([egui::Event::PointerMoved (egui::pos2 760.0 500.0)].to_vec ())
+  ran (&eg) (&mut shell) ([egui::Event::PointerMoved (egui::pos2 900.0 500.0), egui::Event::PointerButton { pos = egui::pos2 900.0 500.0, button = egui::PointerButton::Primary, pressed = false, modifiers = egui::Modifiers::NONE }].to_vec ())
+  assert! \-> (crate::egui_edge::read (&hub)).tl.end.is_some ()

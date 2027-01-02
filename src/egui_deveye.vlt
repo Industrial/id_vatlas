@@ -1,0 +1,246 @@
+-- Dev eye: the running `dev` window as a test rig (docs/decisions/0002-hmr.md).
+-- Under `dev` only (a build with the `hmr` feature that dx started; never a
+-- release) the window answers the test driver's JSON lines (spec/ids.md) on
+-- a socket of the person's own, `$XDG_RUNTIME_DIR/vatlas/dev.sock` (0600):
+-- dump, click, key, type, move, and `snapshot`, which is the window's own
+-- frame as the GPU drew it (egui's screenshot), nothing else of the screen.
+-- The driver is the real window's (src/egui_driver.vlt, `Driving`), live:
+-- a connection that ends leaves the window open, frames are asked for when
+-- a line comes (no pacing), and the clock is the real one (no advance, cut
+-- or rewinds).
+--
+-- Connections are an id_effect stream on the graph client's tokio runtime
+-- (`egui_edge::launched`), taken one at a time: nothing here loops, sleeps
+-- or starts a thread.
+
+import std::sync::{Arc, Mutex}
+
+import id_effect::{Effect, HNil, Never, Queue, Stream}
+
+import crate::egui_driver::{Driving, Sink, driving_of}
+import crate::egui_edge::launched
+import crate::wiring::Wiring
+
+-- The socket under the runtime directory, when there is one.
+pub socket_in : Option String -> Option std::path::PathBuf
+socket_in runtime = (runtime.filter (\r -> !r.is_empty ())).map (\r -> (std::path::Path::new (&r)).join "vatlas/dev.sock")
+
+-- The eye on the window's context, when dx started this dev build (`server`,
+-- src/egui_hmr.vlt `dev_server`: None in a release) and there is a runtime
+-- directory. Whether it opened.
+pub opened : &egui::Context -> &Wiring -> Option String -> (u32, u32) -> bool
+opened ctx wiring server size =
+  at = socket_in ((std::env::var "XDG_RUNTIME_DIR").ok ())
+  | server.is_some () && at is Some path = watched ctx wiring path size
+  | _ = false
+
+-- The live driver on `ctx`, fed by the socket at `path`.
+watched : &egui::Context -> &Wiring -> std::path::PathBuf -> (u32, u32) -> bool
+watched ctx wiring path size =
+  lines = Queue::unbounded ()
+  sink = Arc::new $ Mutex::new (Box::new (std::io::sink ()) : Box (dyn std::io::Write + Send))
+  probe = crate::probe::Ctx {
+    wiring = wiring.clone (),
+    clock = crate::clock::test_clock (),
+  }
+  ctx.add_plugin (live_driving (driving_of probe (lines.clone ()) (sink.clone ()) size))
+  | (bound (&path)) is Ok listener =
+    eprintln! \-> "vatlas dev eye: {(path.display ())}"
+    launched (serving listener lines sink (ctx.clone ()))
+    true
+  | (bound (&path)) is Err why =
+    eprintln! \-> "vatlas dev eye: no socket at {(path.display ())}: {why}"
+    false
+
+-- A driver that drives the live window.
+pub live_driving : Driving -> Driving
+live_driving d = Driving {
+  live = true,
+  ...d
+}
+
+rust
+  /// The socket bound at `path`, the person's only: its directory 0700, the
+  /// socket 0600; a socket left by a window that ended is replaced.
+  pub fn bound(path: &std::path::Path) -> Result<std::os::unix::net::UnixListener, String> {
+      use std::os::unix::fs::PermissionsExt as _;
+      let dir = path.parent().ok_or_else(|| "no directory".to_string())?;
+      std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+      std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+      let _ = std::fs::remove_file(path);
+      let listener = std::os::unix::net::UnixListener::bind(path).map_err(|e| e.to_string())?;
+      std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+      Ok(listener)
+  }
+
+  /// Every connection to `listener`, one at a time: its answers go to it
+  /// (`sink`), its lines to the driver (`lines`), each waking the window.
+  pub fn serving(listener: std::os::unix::net::UnixListener, lines: Queue<Option<String>>, sink: Sink, ctx: egui::Context) -> Effect<(), Never, HNil> {
+      let listener = Arc::new(listener);
+      let conns: Stream<std::os::unix::net::UnixStream, Never, HNil> = Stream::unfold_effect((), move |()| {
+          let listener = listener.clone();
+          id_effect::from_async(move || async move {
+              let got = crate::graph::tokio_runtime()
+                  .handle()
+                  .spawn_blocking(move || listener.accept().ok().map(|c| c.0))
+                  .await
+                  .ok()
+                  .flatten();
+              Ok(got.map(|c| (c, ())))
+          })
+      });
+      conns.run_for_each_effect(move |conn| served(conn, lines.clone(), sink.clone(), ctx.clone()))
+  }
+
+  /// One connection: answers written to it, its lines offered until it ends.
+  pub fn served(conn: std::os::unix::net::UnixStream, lines: Queue<Option<String>>, sink: Sink, ctx: egui::Context) -> Effect<(), Never, HNil> {
+      let writer = conn.try_clone();
+      if let (Ok(w), Ok(mut held)) = (writer, sink.lock()) {
+          *held = Box::new(w);
+      }
+      woke_lines(crate::probe::lines_of(std::io::BufReader::new(conn)), lines, ctx)
+  }
+
+  /// The lines of `from`, each offered to `queue` and the window woken for
+  /// it; the end offers nothing (the live window stays).
+  pub fn woke_lines(from: crate::probe::Lines, queue: Queue<Option<String>>, ctx: egui::Context) -> Effect<(), Never, HNil> {
+      let read = move || -> Effect<Option<(String, ())>, Never, HNil> {
+          let from = from.clone();
+          id_effect::from_async(move || async move {
+              let line = crate::graph::tokio_runtime()
+                  .handle()
+                  .spawn_blocking(move || {
+                      use std::io::BufRead as _;
+                      let mut s = String::new();
+                      match from.lock().map_err(|_| ()).and_then(|mut r| r.read_line(&mut s).map_err(|_| ())) {
+                          Ok(0) | Err(()) => None,
+                          Ok(_) => Some(s.trim_end_matches(['\n', '\r']).to_string()),
+                      }
+                  })
+                  .await
+                  .ok()
+                  .flatten();
+              Ok(line.map(|l| (l, ())))
+          })
+      };
+      let lines: Stream<String, Never, HNil> = Stream::unfold_effect((), move |()| read());
+      lines.run_for_each_effect(move |l| {
+          let ctx = ctx.clone();
+          queue.offer::<Never, HNil>(Some(l)).map(move |_| ctx.request_repaint())
+      })
+  }
+
+-- A frame of the shell with `events`: the viewport commands it gave.
+@cfg test
+frame_of : &egui::Context -> &mut crate::egui_shell::Shell -> Vec egui::Event -> Vec egui::ViewportCommand
+frame_of eg shell events =
+  mut out = eg.run_ui (egui::RawInput {
+    screen_rect = Some (egui::Rect::from_min_size egui::Pos2::ZERO (egui::vec2 1400.0 900.0)),
+    events,
+    ...egui::RawInput::default ()
+  }) (\u -> crate::egui_shell::frame (&mut *shell) u)
+  out.textures_delta.clear ()
+  ((out.viewport_output.get (&egui::ViewportId::ROOT)).map (\v -> v.commands.clone ())).unwrap_or_default ()
+
+@cfg test
+quiet : crate::probe::Ctx
+quiet =
+  clock = crate::clock::test_clock ()
+  crate::probe::Ctx {
+    wiring = crate::probe::driven (crate::picture::scene_wiring "evening" crate::lens::Lens::Everything None 900.0 600.0) (&clock) 1400 900,
+    clock,
+  }
+
+@cfg test
+offer : &Queue (Option String) -> Option String -> ()
+offer q l =
+  _ = (q.try_offer l : Effect bool Never HNil).try_block_on ()
+  ()
+
+test "the socket is under the runtime directory; none without one"
+  assert_eq! \-> socket_in (Some ("/run/user/7".to_string ())) \-> Some (std::path::PathBuf::from "/run/user/7/vatlas/dev.sock")
+  assert_eq! \-> socket_in (Some (String::new ())) \-> None
+  assert_eq! \-> socket_in None \-> None
+
+test "a release, or a window dx did not start, opens no eye"
+  eg = egui::Context::default ()
+  assert! \-> !(opened (&eg) (&quiet ().wiring) None (1400, 900))
+
+test "the live driver: the lines' end leaves the window open; advance, cut and rewinds are refused on the real clock"
+  ctx = quiet ()
+  pid = std::process::id ()
+  dir = (std::env::temp_dir ()).join (&"vatlas-deveye-live-{pid}")
+  _ = std::fs::create_dir_all (&dir)
+  path = dir.join "answers"
+  out = Arc::new $ Mutex::new (Box::new ((std::fs::File::create (&path)).expect "a file") : Box (dyn std::io::Write + Send))
+  lines = Queue::unbounded ()
+  ["{{\"dump\":{{}}}}", "{{\"advance\":{{\"ms\":32}}}}", "{{\"cut\":{{}}}}", "{{\"rewinds\":{{}}}}"].iter ().for_each (\l -> offer (&lines) (Some (l.to_string ())))
+  offer (&lines) None
+  eg = egui::Context::default ()
+  mut shell = crate::egui_app::shell_in (&eg) (ctx.wiring.clone ())
+  eg.add_plugin (live_driving (driving_of (ctx.clone ()) lines out (1400, 900)))
+  commands = ((0..30).flat_map (\_i -> frame_of (&eg) (&mut shell) (Vec::new ()))).collect () : Vec egui::ViewportCommand
+  got = (std::fs::read_to_string (&path)).unwrap_or_default ()
+  _ = std::fs::remove_dir_all (&dir)
+  said = got.lines ().collect () : Vec (&str)
+  assert_eq! \-> said.len () \-> 4
+  assert! \-> said[0].contains "\"nodes\""
+  assert! \-> said[1].contains "the live window runs on the real clock"
+  assert! \-> said[3].contains "the live window runs on the real clock"
+  -- The end of the lines did not ask the window to close.
+  assert! \-> !(commands.contains (&egui::ViewportCommand::Close))
+
+test "a live snapshot is the window's own frame: egui is asked for a screenshot, and the image it sends back is written"
+  ctx = quiet ()
+  pid = std::process::id ()
+  dir = (std::env::temp_dir ()).join (&"vatlas-deveye-shot-{pid}")
+  _ = std::fs::create_dir_all (&dir)
+  path = dir.join "answers"
+  shot = (dir.join "frame.png").to_string_lossy ().to_string ()
+  out = Arc::new $ Mutex::new (Box::new ((std::fs::File::create (&path)).expect "a file") : Box (dyn std::io::Write + Send))
+  lines = Queue::unbounded ()
+  offer (&lines) (Some (&"{{\"snapshot\":{{\"path\":\"{shot}\"}}}}").to_string ())
+  eg = egui::Context::default ()
+  mut shell = crate::egui_app::shell_in (&eg) (ctx.wiring.clone ())
+  eg.add_plugin (live_driving (driving_of (ctx.clone ()) lines out (1400, 900)))
+  first = frame_of (&eg) (&mut shell) (Vec::new ())
+  second = frame_of (&eg) (&mut shell) (Vec::new ())
+  asked = (first.iter ().chain (second.iter ())).any (\c -> matches!(c, egui::ViewportCommand::Screenshot(_)))
+  -- Nothing is written before the image comes back.
+  before = (std::fs::read_to_string (&path)).unwrap_or_default ()
+  image = Arc::new (egui::ColorImage::new ([4, 3]) (vec![egui::Color32::RED; 12]))
+  _ = frame_of (&eg) (&mut shell) ([egui::Event::Screenshot { viewport_id = egui::ViewportId::ROOT, user_data = egui::UserData::default (), image }].to_vec ())
+  _ = frame_of (&eg) (&mut shell) (Vec::new ())
+  got = (std::fs::read_to_string (&path)).unwrap_or_default ()
+  png = (std::fs::read (&shot)).unwrap_or_default ()
+  _ = std::fs::remove_dir_all (&dir)
+  assert! \-> asked
+  assert! \-> before.is_empty ()
+  assert! \-> got.contains "\"size\":[4,3]"
+  assert! \-> png.starts_with (&[0x89, 0x50, 0x4e, 0x47])
+
+test "over the socket: a line is offered to the driver and wakes the window; its answer goes back on the same connection; the end offers nothing"
+  pid = std::process::id ()
+  dir = (std::env::temp_dir ()).join (&"vatlas-deveye-sock-{pid}")
+  at = dir.join "vatlas/dev.sock"
+  listener = (bound (&at)).expect "a socket"
+  mode = ((std::fs::metadata (&at)).map (\m -> std::os::unix::fs::PermissionsExt::mode (&m.permissions ()) & 0o777)).unwrap_or 0
+  lines = Queue::unbounded ()
+  sink = Arc::new $ Mutex::new (Box::new (std::io::sink ()) : Box (dyn std::io::Write + Send))
+  eg = egui::Context::default ()
+  mut idle = eg.run_ui (egui::RawInput::default ()) (\_u -> ())
+  idle.textures_delta.clear ()
+  launched (serving listener (lines.clone ()) (sink.clone ()) (eg.clone ()))
+  mut client = (std::os::unix::net::UnixStream::connect (&at)).expect "connected"
+  _ = std::io::Write::write_all (&mut client) ("{{\"dump\":{{}}}}\n".as_bytes ())
+  got = ((lines.take () : Effect (Option String) id_effect::QueueError HNil).block_on ()).into_result ().ok ().flatten ()
+  | sink.lock () is Ok held =
+    mut w = held
+    _ = w.write_all ("answered\n".as_bytes ())
+  mut back = String::new ()
+  _ = std::io::BufRead::read_line (&mut (std::io::BufReader::new (client.try_clone ().expect "a clone"))) (&mut back)
+  _ = std::fs::remove_dir_all (&dir)
+  assert_eq! \-> mode \-> 0o600
+  assert_eq! \-> got \-> Some ("{{\"dump\":{{}}}}".to_string ())
+  assert_eq! \-> back \-> "answered\n"
+  assert! \-> eg.has_requested_repaint ()

@@ -81,6 +81,8 @@ devenv shell -- cargo run -- --test-driver --demo evening  # drive it (spec/ids.
 devenv shell -- bdd         # the BDD scenarios (id_vbdd): report, coverage; fails on FAIL or XPASS
 devenv shell -- bdd run --filter permissions [--mode window]   # some of them; `bdd tree`, `bdd change new SLUG`
 devenv shell -- ci          # every job of .github/workflows/ci.yml, in order: run it before a push
+devenv shell -- dev         # the hot-patched window; its dev eye answers e2e/eye.sh:
+e2e/eye.sh '{"dump":{}}' '{"snapshot":{"path":"/tmp/w.png"}}'   # the running window itself
 ```
 
 Line coverage is gated (`bin/coverage`, the CI job `coverage`): the gate is the
