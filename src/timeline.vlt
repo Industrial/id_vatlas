@@ -6,7 +6,7 @@
 -- Time runs left to right. The window is a length and a right edge; with
 -- no edge it is now, and the window follows the clock.
 
-import std::collections::BTreeMap
+import std::collections::{BTreeMap, BTreeSet}
 
 import crate::model::{Change, Delta, Graph, Kind, Node, kind_name, node_prop, state_of}
 import crate::state::Atlas
@@ -482,6 +482,74 @@ card_marks a =
   | a.tl.card is Some r && n is Some s = crate::scene::pane_card g (&a.layout) (&s) r (a.as_of.unwrap_or a.latest) (&a.chat)
   | _ = Vec::new ()
 
+-- Collisions ------------------------------------------------------------------
+
+-- Two or more live sessions using the same file or branch (as the graph
+-- lays out what sessions use, src/layout.vlt `live_uses`): a risk of
+-- conflict before any merge, from when the last of them touched it.
+@derive Debug Clone PartialEq
+pub data Collision
+  pub thing    String
+  pub label    String
+  pub at       i64
+  pub sessions (Vec String)
+
+-- Every collision, in time order, of what live sessions use (`u`: the
+-- layout keeps it, `Layout.uses`).
+pub collisions : &Graph -> &crate::layout::Uses -> Vec Collision
+collisions g u =
+  users = ((u.files.iter ()).chain (u.branches.iter ())).fold (BTreeMap::new ()) (\m p -> users_of g m p.0 p.1)
+  shared = ((users.into_iter ()).filter (\p -> p.1.len () > 1)).collect () : BTreeMap String (BTreeSet String)
+  | shared.is_empty () = Vec::new ()
+  | _ =
+    up = parents g
+    firsts = (g.edges.values ()).fold (BTreeMap::new ()) (\m e -> touched g (&up) (&shared) m e)
+    mut out = ((shared.iter ()).map (\p -> collision_of g (&firsts) p.0 p.1)).collect () : Vec Collision
+    out.sort_by_key (\c -> (c.at, c.thing.clone ()))
+    out
+
+-- Who uses each thing, of the sessions (a subagent's use is not a thread's).
+users_of : &Graph -> BTreeMap String (BTreeSet String) -> &String -> &BTreeSet String -> BTreeMap String (BTreeSet String)
+users_of g m s things =
+  | (g.nodes.get (s.as_str ())).is_some_and (\n -> session n) = (things.iter ()).fold m (\acc t -> with_user acc t s)
+  | _ = m
+
+with_user : BTreeMap String (BTreeSet String) -> &String -> &String -> BTreeMap String (BTreeSet String)
+with_user m t s =
+  mut out = m
+  _ = ((out.entry (t.clone ())).or_default ()).insert (s.clone ())
+  out
+
+-- An edge between a shared thing and a session (or its content): when that
+-- session first touched it.
+touched : &Graph -> &BTreeMap String String -> &BTreeMap String (BTreeSet String) -> BTreeMap (String, String) i64 -> &crate::model::Edge -> BTreeMap (String, String) i64
+touched g up shared m e =
+  ends = [(e.to.clone (), e.from.clone ()), (e.from.clone (), e.to.clone ())].to_vec ()
+  (ends.into_iter ()).fold m (\acc p -> first_touch g up shared acc (&p.0) (&p.1) e.since)
+
+first_touch : &Graph -> &BTreeMap String String -> &BTreeMap String (BTreeSet String) -> BTreeMap (String, String) i64 -> &str -> &str -> i64 -> BTreeMap (String, String) i64
+first_touch g up shared m thing other t =
+  mut out = m
+  who = ((shared.get (thing)).and_then (\ss -> (session_of g up other 3).filter (\s -> ss.contains (s))))
+  | who is Some s =
+    key = (thing.to_string (), s)
+    was = (out.get (&key)).copied ().unwrap_or t
+    _ = out.insert key (was.min t)
+  out
+
+collision_of : &Graph -> &BTreeMap (String, String) i64 -> &String -> &BTreeSet String -> Collision
+collision_of g firsts thing ss =
+  at = ((ss.iter ()).map (\s -> (firsts.get (&(thing.clone (), s.clone ()))).copied ().unwrap_or 0)).max ()
+  Collision {
+    thing = thing.clone (),
+    label = ((g.nodes.get (thing.as_str ())).map (\n -> n.label.clone ())).unwrap_or (thing.clone ()),
+    at = at.unwrap_or 0,
+    sessions = ss.iter ().cloned ().collect (),
+  }
+
+-- What a collision says: "src/proxy.vlt · 2 sessions".
+pub collision_said : &Collision -> String
+collision_said c = "{c.label} · {c.sessions.len ()} sessions"
 -- The person ------------------------------------------------------------------
 
 -- A wait on the person: a request from when it asked to when it was
@@ -885,3 +953,29 @@ row_said r =
   | r is Row::Heading h n = "{h} {n}"
   | r is Row::Lane t      = t.id.clone ()
   | r is Row::You n       = "you {n}"
+
+-- Session `s` editing file:a.vlt at `t`, through a turn and a tool call.
+@cfg test
+edit : &mut Graph -> &str -> i64 -> ()
+edit g s t =
+  tn = "turn:{s}"
+  tool = "tool:{s}"
+  turn g (&tn) (&"agent:{s}") t
+  g.edges.insert ("e:{s}/t") (crate::model::edge (&"e:{s}/t") (&tn) (&"agent:{s}") "part_of" t)
+  g.nodes.insert (tool.clone ()) (crate::model::node (&tool) (Kind::Other ("ToolCall".to_string ())) t)
+  g.edges.insert ("e:{s}/p") (crate::model::edge (&"e:{s}/p") (&tool) (&tn) "part_of" t)
+  g.edges.insert ("e:{s}/e") (crate::model::edge (&"e:{s}/e") (&tool) "file:a.vlt" "edited" t)
+  ()
+
+test "two live sessions editing a file collide at the later edit; a stopped one does not count, nor one alone"
+  mut g = fleet (&[("agent:a", "running", HOUR, "drakkar", &[]), ("agent:b", "idle", HOUR, "drakkar", &[]), ("agent:c", "stopped", HOUR, "drakkar", &[])])
+  g.nodes.insert ("file:a.vlt".to_string ()) (crate::model::node "file:a.vlt" (Kind::Other ("File".to_string ())) HOUR)
+  edit (&mut g) "a" (2 * HOUR)
+  assert_eq! \-> collisions (&g) (&crate::layout::live_uses (&g)) \-> Vec::new ()
+  edit (&mut g) "b" (3 * HOUR)
+  edit (&mut g) "c" (4 * HOUR)
+  cs = collisions (&g) (&crate::layout::live_uses (&g))
+  seen = ((cs.iter ()).map (\c -> (c.thing.clone (), c.at, c.sessions.clone ()))).collect () : Vec (String, i64, Vec String)
+  assert_eq! \-> seen \-> [("file:a.vlt".to_string (), 3 * HOUR, ["agent:a".to_string (), "agent:b".to_string ()].to_vec ())].to_vec ()
+  said = "{cs[0].label} · 2 sessions"
+  assert_eq! \-> collision_said (&cs[0]) \-> said

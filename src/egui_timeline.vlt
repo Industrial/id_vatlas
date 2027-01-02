@@ -19,7 +19,7 @@ import crate::model::state_of
 import crate::scene::Align
 import crate::state::Atlas
 import crate::theme::{accent, accentbg, bg, faint, fg, green, line, line2, mute, panel, red}
-import crate::timeline::{Detail, Ending, Knot, Row, Thread, Tl, Wait, card_rect, deselected, detail, ending_name, followed, heading_h, knot_at, knots, lane_h, latency, left, opened, panned, queue, right, rows, rows_h, scrolled, shows, span_label, thinned, threads, ticks, visible, waits, with_tl, with_you, x_of, you_said, zoomed}
+import crate::timeline::{Collision, Detail, Ending, Knot, Row, Thread, Tl, Wait, card_rect, collision_said, collisions, deselected, detail, ending_name, followed, heading_h, knot_at, knots, lane_h, latency, left, opened, panned, queue, right, rows, rows_h, scrolled, shows, span_label, thinned, threads, ticks, visible, waits, with_tl, with_you, x_of, you_said, zoomed}
 
 -- The heading's height, and the axis band's under it.
 pub head_h : f64
@@ -83,6 +83,8 @@ shown ui hub a rect =
   -- The knots the zoom shows, over the lanes; a press picks one (or a lane).
   placed = placed_knots (&seen) (&knots g) (detail (&a.tl) tw) (&a.tl) now tw x ly
   placed.iter ().for_each (\p -> knot_drawn (&in_lanes) ui p (a.selected.as_deref () == Some (p.2.id.as_str ())))
+  -- Live sessions sharing a file or branch: where the last one touched it.
+  (collisions g (&a.layout.uses)).iter ().for_each (\c -> collision_drawn (&in_lanes) ui (&seen) c (&a.tl) now tw x ly)
   pressed hub (hit_at (&seen) (&placed) (&asks) ly (press.filter (\q -> lanes.contains (pos q.0 q.1))))
   now_drawn (&painter) ui (&a.tl) now tw off x (y + head_h ()) (f64::from rect.max.y)
   -- Nothing in the window: said, faintly.
@@ -322,6 +324,30 @@ pressed hub hit =
   | hit.is_some ()   = changed hub (\s -> deselected (s.clone ()))
   ()
 
+-- Collisions ------------------------------------------------------------------
+
+-- A collision in the window: a red cross on each of its sessions' lanes in
+-- sight at its time, joined by a line (`tl-collide:ID`, what it is and how
+-- many share it).
+collision_drawn : &egui::Painter -> &egui::Ui -> &[(f64, Row)] -> &Collision -> &Tl -> i64 -> f64 -> f64 -> f64 -> ()
+collision_drawn painter ui seen c tl now tw x0 top =
+  cx = x0 + x_of tl now tw c.at
+  ys = ((((seen.iter ()).filter (\p -> (c.sessions.iter ()).any (\s -> lane_is p s))).map (\p -> top + p.0 + bar_y ())).collect ()) : Vec f64
+  inside = cx >= x0 && cx <= x0 + tw
+  | inside && !ys.is_empty () =
+    lo = ys.iter ().copied ().fold f64::INFINITY f64::min
+    hi = ys.iter ().copied ().fold f64::NEG_INFINITY f64::max
+    _ = painter.add (egui::Shape::line_segment ([pos cx lo, pos cx hi]) (stroke 1.0 (red ())))
+    ys.iter ().for_each (\y -> cross_drawn painter cx (*y))
+    named ui (area (cx - 7.0) (lo - 7.0) 14.0 14.0) (&saying (el (&"tl-collide:{c.thing}") "span" "collide") (&collision_said c))
+  ()
+
+cross_drawn : &egui::Painter -> f64 -> f64 -> ()
+cross_drawn painter x y =
+  _ = painter.add (egui::Shape::circle_filled (pos x y) 7.0 (colour (bg ())))
+  _ = painter.add (egui::Shape::line_segment ([pos (x - 4.5) (y - 4.5), pos (x + 4.5) (y + 4.5)]) (stroke 2.0 (red ())))
+  _ = painter.add (egui::Shape::line_segment ([pos (x - 4.5) (y + 4.5), pos (x + 4.5) (y - 4.5)]) (stroke 2.0 (red ())))
+  ()
 -- The person -----------------------------------------------------------------
 
 -- A request's chip at the now edge: x, y, width, height (the window's

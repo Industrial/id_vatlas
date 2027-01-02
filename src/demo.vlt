@@ -449,6 +449,28 @@ crowded_part repo kind id label t =
 pub crowded : Vec Delta
 crowded = numbered (crowded_changes ()) 1
 
+-- `--demo collide`: the evening with one more session on drakkar, s3, in
+-- s2's repository and on its branch: it edits src/proxy.vlt, which s2
+-- edited (the Timeline's collisions: a file and a branch two live sessions
+-- share).
+collide_changes : Vec (i64, Change)
+collide_changes =
+  more = [ (at 58 0, n "agent:s3" Agent "s3 · vgateway" (&[("state", "running"), ("title", "vgateway: tidy the proxy"), ("turns", "1"), ("model", "sonnet"), ("branch", "agent/s2-gw-expiry"), ("repo", "id_vgateway"), ("session", "v1-9")]) (at 58 0))
+         , (at 58 0, r "agent:s3" "runs_on" "host:drakkar" (at 58 0))
+         , (at 58 1, r "agent:s3" "on_branch" "branch:agent/s2-gw-expiry" (at 58 1))
+         , (at 58 2, n "turn:s3/1" (kind_of "Turn") "turn 1" (&[("prompt", "Tidy src/proxy.vlt: one match per case.")]) (at 58 2))
+         , (at 58 2, r "turn:s3/1" "part_of" "agent:s3" (at 58 2))
+         , (at 60 0, n "tool:s3/1" (kind_of "ToolCall") "Edit" (&[("tool", "Edit"), ("target", "src/proxy.vlt"), ("note", "+3 −7")]) (at 60 0))
+         , (at 60 0, r "tool:s3/1" "part_of" "turn:s3/1" (at 60 0))
+         , (at 60 0, r "tool:s3/1" "edited" "file:src/proxy.vlt" (at 60 0))
+         ].to_vec ()
+  mut all = ((history_changes ()).into_iter ().chain more).collect () : Vec (i64, Change)
+  all.sort_by_key (\p -> p.0)
+  all
+
+pub collide : Vec Delta
+collide = numbered (collide_changes ()) 1
+
 -- `--demo figures`: the evening, its hosts saying their figures
 -- (src/sys.vlt) as vpilot does, every two seconds. drakkar and muninn say
 -- them up to "now" (muninn's memory is high, its disk full); mimir's last
@@ -530,6 +552,7 @@ scene_history name =
   | name == "target" = target ()
   | name == "fleet"  = crate::fleet::demo_fleet_log ()
   | name == "crowded" = crowded ()
+  | name == "collide" = collide ()
   | name == "figures" = figures ()
   | name == "chat"   = chat ()
   | _                = history ()
