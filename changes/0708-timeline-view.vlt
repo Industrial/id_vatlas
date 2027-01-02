@@ -23,4 +23,4 @@
 import id_vbdd::change::{Change, adds, implemented, modifies}
 
 pub change : Change
-change = modifies (adds (implemented "0708-timeline-view" "A third view, Timeline: time left to right to now, zoomed by the wheel and panned by a drag; the dev window answers the test driver" "Both views are spatial: nothing showed when things happened, though every change is kept with its time; and an agent could not check its work in the person's own window.") (&["timeline/switch/click", "timeline/switch/key", "timeline/switch/kept", "timeline/time/zoom", "timeline/time/pan"])) (&["cli/window/egui"])
+change = modifies (adds (implemented "0708-timeline-view" "A third view, Timeline: time left to right to now, zoomed by the wheel and panned by a drag; the dev window answers the test driver" "Both views are spatial: nothing showed when things happened, though every change is kept with its time; and an agent could not check its work in the person's own window.") (&["timeline/switch/click", "timeline/switch/key", "timeline/switch/kept", "timeline/time/zoom", "timeline/time/pan", "timeline/threads/lanes", "timeline/threads/order", "timeline/threads/ended"])) (&["cli/window/egui"])

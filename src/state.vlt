@@ -473,11 +473,12 @@ with_mode a mode = Atlas {
 -- The next view (`forward`: Graph, Columns, Timeline and round), or the one before.
 pub stepped_mode : ViewMode -> bool -> ViewMode
 stepped_mode m forward =
-  | m == ViewMode::Graph    && forward = ViewMode::Columns
-  | m == ViewMode::Columns  && forward = ViewMode::Timeline
-  | m == ViewMode::Graph               = ViewMode::Timeline
-  | m == ViewMode::Timeline && !forward = ViewMode::Columns
-  | _                                   = ViewMode::Graph
+  order = [ViewMode::Graph, ViewMode::Columns, ViewMode::Timeline]
+  at = ((order.iter ()).position (\v -> *v == m)).unwrap_or 0
+  step =
+    | forward = 1
+    | _       = 2
+  order[(at + step) % 3]
 
 -- The reason field closed (sent, or Esc).
 pub reason_closed : Atlas -> Atlas

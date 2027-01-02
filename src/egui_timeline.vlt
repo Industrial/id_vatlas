@@ -15,8 +15,8 @@ import crate::egui_paint::{area, pos, stroke, text_on}
 import crate::icons::Icon
 import crate::scene::Align
 import crate::state::Atlas
-import crate::theme::{accent, accentbg, bg, faint, fg, line, line2, mute, panel}
-import crate::timeline::{Tl, followed, panned, span_label, ticks, with_tl, x_of, zoomed}
+import crate::theme::{accent, accentbg, bg, faint, fg, green, line, line2, mute, panel, red}
+import crate::timeline::{Ending, Row, Thread, Tl, ending_name, followed, heading_h, lane_h, left, panned, right, rows, rows_h, scrolled, span_label, threads, ticks, visible, with_tl, x_of, zoomed}
 
 -- The heading's height, and the axis band's under it.
 pub head_h : f64
@@ -51,20 +51,29 @@ shown ui hub a rect =
   named ui rect (&el "timeline" "div" "timeline")
   painter = ui.painter ().with_clip_rect rect
   _ = painter.add (egui::Shape::rect_filled rect 0.0 (colour (bg ())))
+  -- The sessions in the window, as rows; the lanes' box scrolls them.
+  g = crate::state::shown a
+  rs = rows (threads g (&a.log) now) (left (&a.tl) now) (right (&a.tl) now)
+  lanes_h = h - head_h () - axis_h ()
+  most = rows_h (&rs) - lanes_h
   -- Time: the axis band and the lanes under it take the wheel and a drag.
   band = area x (y + head_h ()) w (h - head_h ())
-  took ui hub band now tw
+  took ui hub band now tw most
   ts = ticks (&a.tl) now tw off
   axis = area x (y + head_h ()) w (axis_h ())
   _ = painter.add (egui::Shape::rect_filled axis 0.0 (colour (panel ())))
   named ui axis (&el "tl-axis" "div" "axis")
-  lanes = area x (y + head_h () + axis_h ()) w (h - head_h () - axis_h ())
-  named ui lanes (&el "tl-lanes" "div" "lanes")
-  ts.iter ().for_each (\t -> tick_drawn (&painter) ui t x (y + head_h ()) (f64::from rect.max.y))
+  lanes = area x (y + head_h () + axis_h ()) w lanes_h
+  named ui lanes (&saying (el "tl-lanes" "div" "lanes") (&order_of (&rs)))
+  now_x = x_of (&a.tl) now tw now
+  ts.iter ().for_each (\t -> tick_drawn (&painter) ui t x (y + head_h ()) (f64::from rect.max.y) now_x)
   _ = painter.add (egui::Shape::line_segment ([pos x (y + head_h () + axis_h () - 0.5), pos (x + w) (y + head_h () + axis_h () - 0.5)]) (stroke 1.0 (line ())))
+  in_lanes = ui.painter ().with_clip_rect lanes
+  (visible (&rs) (a.tl.top.min (most.max 0.0)) lanes_h).iter ().for_each (\p -> row_drawn (&in_lanes) ui g (&a.tl) now tw x (y + head_h () + axis_h () + p.0) w (&p.1))
   now_drawn (&painter) ui (&a.tl) now tw off x (y + head_h ()) (f64::from rect.max.y)
-  -- Nothing in the window yet: said, faintly.
-  _ = painter.add (text_on (ui.ctx ()) "No sessions in this window" (x + tw / 2.0) (y + head_h () + axis_h () + 40.0) 12.0 (faint ()) 400 Align::Centre false)
+  -- Nothing in the window: said, faintly.
+  | rs.is_empty () =
+    _ = painter.add (text_on (ui.ctx ()) "No sessions in this window" (x + tw / 2.0) (y + head_h () + axis_h () + 40.0) 12.0 (faint ()) 400 Align::Centre false)
   head = crate::egui_box::shown ui (&head_piece (&a.tl) w) (area x y w (head_h ()))
   _ = painter.add (egui::Shape::line_segment ([pos x (y + head_h () - 0.5), pos (x + w) (y + head_h () - 0.5)]) (stroke 1.0 (line ())))
   follow =
@@ -73,9 +82,10 @@ shown ui hub a rect =
   clicked hub (head.or follow)
   ()
 
--- A tick: its rule down the view, its words on the axis.
-tick_drawn : &egui::Painter -> &egui::Ui -> &crate::timeline::Tick -> f64 -> f64 -> f64 -> ()
-tick_drawn painter ui t left top bottom =
+-- A tick: its rule down the view, its words on the axis, unless they would
+-- run into the now edge's (`now_x`, in the box's pixels).
+tick_drawn : &egui::Painter -> &egui::Ui -> &crate::timeline::Tick -> f64 -> f64 -> f64 -> f64 -> ()
+tick_drawn painter ui t left top bottom now_x =
   tx = (left + t.x).round () + 0.5
   rule_c =
     | t.day = line2 ()
@@ -84,8 +94,13 @@ tick_drawn painter ui t left top bottom =
   words_c =
     | t.day = fg ()
     | _     = mute ()
-  _ = painter.add (text_on (ui.ctx ()) (&t.label) (tx + 5.0) (top + axis_h () / 2.0) 11.0 words_c 400 Align::Start false)
+  | !(label_clashes t.x now_x) =
+    _ = painter.add (text_on (ui.ctx ()) (&t.label) (tx + 5.0) (top + axis_h () / 2.0) 11.0 words_c 400 Align::Start false)
   ()
+
+-- Whether a tick's words (about 44 px from it) run into the now edge's.
+pub label_clashes : f64 -> f64 -> bool
+label_clashes x now_x = x < now_x && now_x - x < 48.0
 
 -- The now edge, when it is in the window: a line down the view in the
 -- accent, "now HH:MM" on the axis.
@@ -136,21 +151,88 @@ follow_piece = Piece {
   ...piece (el "tl-follow" "button" "btn follow") ([word "Now" 12.0 600 (accent ()), Part::Grow, Part::Glyph Icon::Forward 14.0 (accent ())].to_vec ())
 }
 
--- The pointer on the band: a drag pans the time, the wheel zooms it.
-took : &egui::Ui -> &Hub -> egui::Rect -> i64 -> f64 -> ()
-took ui hub band now tw =
+-- The pointer on the band: a drag pans the time and scrolls the lanes (at
+-- most `most` down), the wheel zooms the time.
+took : &egui::Ui -> &Hub -> egui::Rect -> i64 -> f64 -> f64 -> ()
+took ui hub band now tw most =
   resp = ui.interact band (egui::Id::new "vatlas-timeline") (egui::Sense::drag ())
   | resp.dragged () =
-    dragged hub now tw (f64::from (resp.drag_delta ().x))
+    dragged hub now tw (f64::from (resp.drag_delta ().x)) (f64::from (resp.drag_delta ().y)) most
   | resp.contains_pointer () && (ui.input (\i -> i.pointer.hover_pos ())) is Some p =
     turns = ui.input (\i -> (i.events.iter ().filter_map (\e -> crate::egui_canvas::turn_of e)).collect ()) : Vec (f64, bool)
     turns.iter ().for_each (\t -> wheeled hub now tw (f64::from p.x - f64::from band.min.x) t.0)
   ()
 
--- A drag `dx` across the window: the time pans (src/timeline.vlt, `panned`).
-pub dragged : &Hub -> i64 -> f64 -> f64 -> ()
-dragged hub now tw dx =
-  | dx != 0.0 = changed hub (move \s -> with_tl (s.clone ()) (panned s.tl now tw dx))
+-- A drag (`dx`, `dy`) on the window: the time pans (src/timeline.vlt,
+-- `panned`), the lanes scroll (`scrolled`).
+pub dragged : &Hub -> i64 -> f64 -> f64 -> f64 -> f64 -> ()
+dragged hub now tw dx dy most =
+  | dx != 0.0 || dy != 0.0 = changed hub (move \s -> with_tl (s.clone ()) (scrolled (panned s.tl now tw dx) dy most))
+  ()
+
+-- The lanes' words in their order, one a line: what the driver reads of them.
+pub order_of : &[Row] -> String
+order_of rs = (((rs.iter ()).filter_map (\r -> lane_label r)).collect () : Vec String).join "\n"
+
+lane_label : &Row -> Option String
+lane_label r =
+  | r is Row::Lane t = Some t.label.clone ()
+  | _                = None
+
+-- A host's name, from the graph (its id without `host:` if it is gone).
+host_name : &crate::model::Graph -> &str -> String
+host_name g id = ((g.nodes.get (id)).map (\n -> n.label.clone ())).unwrap_or ((id.trim_start_matches "host:").to_string ())
+
+-- A row whose top is at `top`: a host's heading, or a session's lane.
+row_drawn : &egui::Painter -> &egui::Ui -> &crate::model::Graph -> &Tl -> i64 -> f64 -> f64 -> f64 -> f64 -> &Row -> ()
+row_drawn painter ui g tl now tw left top w r =
+  | r is Row::Heading h n =
+    name = host_name g h
+    said = "{name} · {n}"
+    named ui (area left top w (heading_h ())) (&saying (el (&"tl-host:{name}") "div" "host") (&said))
+    _ = painter.add (egui::Shape::rect_filled (area left top w (heading_h ())) 0.0 (colour (panel ())))
+    _ = painter.add (text_on (ui.ctx ()) (&name) (left + 16.0) (top + heading_h () / 2.0) 11.5 (fg ()) 600 Align::Start false)
+    _ = painter.add (text_on (ui.ctx ()) (&"{n}") (left + 24.0 + crate::egui_paint::measured (ui.ctx ()) (&name) 11.5 600) (top + heading_h () / 2.0) 11.0 (faint ()) 400 Align::Start false)
+  | r is Row::Lane t =
+    lane_drawn painter ui tl now tw left top w t
+  ()
+
+-- A session's lane: its thread from its first fact to its last (or now), in
+-- its state's colour, its name over it, and how it ended at its end.
+lane_drawn : &egui::Painter -> &egui::Ui -> &Tl -> i64 -> f64 -> f64 -> f64 -> f64 -> &Thread -> ()
+lane_drawn painter ui tl now tw left top w t =
+  x0 = left + (x_of tl now tw t.from).max (-4.0)
+  x1 = (left + (x_of tl now tw t.to).min (tw + 2.0)).max (x0 + 3.0)
+  ly = top + 20.0
+  tone = crate::egui_columns::tone_colour (&t.state)
+  named ui (area left top w (lane_h ())) (&saying (el (&"tl-lane:{t.id}") "div" (&"lane {t.state}")) (&t.label))
+  _ = painter.add (egui::Shape::rect_filled (area x0 (ly - 2.0) (x1 - x0) 4.0) 2.0 (colour tone))
+  words =
+    | t.live = fg ()
+    | _      = mute ()
+  shape = text_on (ui.ctx ()) (&t.label) 0.0 0.0 11.0 words 500 Align::Start false
+  bounds = shape.visual_bounding_rect ()
+  wide = f64::from (bounds.width ())
+  _ = painter.add (text_on (ui.ctx ()) (&t.label) (label_x x0 left tw wide) (top + 9.0) 11.0 words 500 Align::Start false)
+  | !t.live =
+    bead_drawn painter ui x1 ly t
+  ()
+
+-- Where a lane's label starts: at its thread's start, held inside the view
+-- (`left` to `left + tw`) so a thread at the now edge still reads.
+pub label_x : f64 -> f64 -> f64 -> f64 -> f64
+label_x x0 left tw wide = ((x0 + 2.0).min (left + tw - wide - 6.0)).max (left + 6.0)
+-- How a session ended, at its thread's end: a green dot, a red cross, a red ring.
+bead_drawn : &egui::Painter -> &egui::Ui -> f64 -> f64 -> &Thread -> ()
+bead_drawn painter ui x y t =
+  named ui (area (x - 6.0) (y - 6.0) 12.0 12.0) (&el (&"tl-bead:{t.id}") "span" (&"bead {(ending_name t.end)}"))
+  | t.end == Ending::Killed =
+    _ = painter.add (egui::Shape::line_segment ([pos (x - 4.0) (y - 4.0), pos (x + 4.0) (y + 4.0)]) (stroke 2.0 (red ())))
+    _ = painter.add (egui::Shape::line_segment ([pos (x - 4.0) (y + 4.0), pos (x + 4.0) (y - 4.0)]) (stroke 2.0 (red ())))
+  | t.end == Ending::Failed =
+    _ = painter.add (egui::Shape::circle_stroke (pos x y) 4.0 (stroke 2.0 (red ())))
+  | _ =
+    _ = painter.add (egui::Shape::circle_filled (pos x y) 4.0 (colour (green ())))
   ()
 
 -- Wheel notches at `x`: the time zooms about it (src/timeline.vlt, `zoomed`).
@@ -188,6 +270,9 @@ test "the Timeline's heading reads its window's length; Now is a button of its o
   assert! \-> follow_piece ().clicks
   assert_eq! \-> run_w 1000.0 \-> 936.0
   assert_eq! \-> run_w 10.0 \-> 1.0
+  assert_eq! \-> [label_clashes 900.0 936.0, label_clashes 880.0 936.0, label_clashes 940.0 936.0].to_vec () \-> [true, false, false].to_vec ()
+  -- A label keeps its thread's start, inside the view either side.
+  assert_eq! \-> [label_x 300.0 64.0 1000.0 80.0, label_x 1060.0 64.0 1000.0 80.0, label_x 10.0 64.0 1000.0 80.0].to_vec () \-> [302.0, 978.0, 70.0].to_vec ()
 
 test "in the window: a drag pans the time and leaves now, the wheel zooms it, Now follows the clock again"
   pair = evening ()
@@ -198,8 +283,8 @@ test "in the window: a drag pans the time and leaves now, the wheel zooms it, No
   hub = shell.hub.clone ()
   a = crate::egui_edge::read (&hub)
   now = now_of (&hub) (&a)
-  dragged (&hub) now 1000.0 250.0
-  dragged (&hub) now 1000.0 0.0
+  dragged (&hub) now 1000.0 250.0 0.0 0.0
+  dragged (&hub) now 1000.0 0.0 0.0 0.0
   moved = (crate::egui_edge::read (&hub)).tl
   assert_eq! \-> moved.end \-> Some (now - 3600000)
   wheeled (&hub) now 1000.0 500.0 1.0

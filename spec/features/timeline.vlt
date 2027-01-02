@@ -96,10 +96,36 @@ pans = scenario "pan" "a drag pans the time: the window leaves now, and Now brin
     sees "#tl-now",
   ].to_vec ()))
 
+-- Threads ----------------------------------------------------------------------
+
+lanes : Scenario
+lanes = scenario "lanes" "each session is a lane under its host, in its state's colour, named as its card is; a subagent is its session's, not a lane" (joined (timeline ()) ([
+    sees "#tl-host:drakkar",
+    shows (text "#tl-host:drakkar" "drakkar · 4"),
+    sees "#tl-lane:agent:s2",
+    shows (text "#tl-lane:agent:s2" "vgateway: refuse expired logins"),
+    has ".lane.waiting",
+    has ".lane.running",
+    lacks_node "#tl-lane:agent:review",
+  ].to_vec ()))
+
+order : Scenario
+order = scenario "order" "who needs the person is on top: the waiting session first, then who runs, then the idle, then what ended, the latest first" (joined (timeline ()) ([
+    shows (text "#tl-lanes" "vgateway: refuse expired logins\nvpilot: transcript facts\n.dotfiles · you, on the host\nvgateway: refuse with 401 instead\nSTIG check: agent-vm hardening"),
+  ].to_vec ()))
+
+ended : Scenario
+ended = scenario "ended" "a session that is over ends in a bead that says how: a clean end is a green dot; one that lives has none" (joined (timeline ()) ([
+    sees "#tl-bead:agent:s2b",
+    has ".bead.clean",
+    lacks_node "#tl-bead:agent:s1",
+  ].to_vec ()))
+
 pub area : Feature
 area =
   rules = [
     rule "switch" "The view switch's third view: Timeline; v steps through the three; the choice is kept" ([switch_click (), switch_key (), switch_kept ()].to_vec ()),
     rule "time" "Time runs left to right to now: the wheel zooms it, a drag pans it, Now follows the clock again" ([zooms (), pans ()].to_vec ()),
+    rule "threads" "A session is a lane through time, grouped by host, who needs the person first; how it ended is at its end" ([lanes (), order (), ended ()].to_vec ()),
   ].to_vec ()
   feature "timeline" "Timeline: the fleet through time" rules

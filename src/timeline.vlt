@@ -6,6 +6,9 @@
 -- Time runs left to right. The window is a length and a right edge; with
 -- no edge it is now, and the window follows the clock.
 
+import std::collections::BTreeMap
+
+import crate::model::{Change, Delta, Graph, Kind, Node, node_prop, state_of}
 import crate::state::Atlas
 
 const MINUTE : i64 = 60000
@@ -19,17 +22,20 @@ const LONGEST : i64 = 2592000000
 -- Ticks are at least this far apart, in pixels.
 const TICK_GAP : f64 = 96.0
 
--- The window: how long it is, and its right edge (None: now).
-@derive Debug Clone Copy PartialEq Eq
+-- The window: how long it is, its right edge (None: now), and how far its
+-- lanes are scrolled down, in pixels.
+@derive Debug Clone Copy PartialEq
 pub data Tl
   pub span i64
   pub end  (Option i64)
+  pub top  f64
 
 -- The window a view starts with: the last four hours, following the clock.
 pub fresh : Tl
 fresh = Tl {
   span = 4 * HOUR,
   end = None,
+  top = 0.0,
 }
 
 -- The window's right edge at `now`.
@@ -48,24 +54,32 @@ x_of tl now width t = ((t - left tl now) as f64) * width / (tl.span as f64)
 pub t_of : &Tl -> i64 -> f64 -> f64 -> i64
 t_of tl now width x = left tl now + ((x / width.max 1.0) * (tl.span as f64)).round () as i64
 
--- A window of `span` ending at `end`: at or past now it follows the clock.
-settled : i64 -> i64 -> i64 -> Tl
-settled span end now =
-  | end >= now = Tl {
-    span,
-    end = None,
-  }
-  | _ = Tl {
-    span,
-    end = Some end,
-  }
+-- `tl` as a window of `span` ending at `end`: at or past now it follows the clock.
+settled : Tl -> i64 -> i64 -> i64 -> Tl
+settled tl span end now = at_now (Tl {
+  span,
+  end = Some end,
+  ...tl
+}) now
+
+at_now : Tl -> i64 -> Tl
+at_now t now =
+  | t.end.is_some_and (\e -> e >= now) = followed t
+  | _ = t
 
 -- A drag `dx` pixels to the right: the window goes back in time as far as
 -- the drag is across it. Dragged to now or past it, it follows again.
 pub panned : Tl -> i64 -> f64 -> f64 -> Tl
 panned tl now width dx =
   shift = (dx / width.max 1.0 * (tl.span as f64)).round () as i64
-  settled tl.span (right (&tl) now - shift) now
+  settled tl tl.span (right (&tl) now - shift) now
+
+-- The lanes scrolled `dy` pixels up (a drag up), within [0, `most`].
+pub scrolled : Tl -> f64 -> f64 -> Tl
+scrolled tl dy most = Tl {
+  top = (tl.top - dy).clamp 0.0 (most.max 0.0),
+  ...tl
+}
 
 -- `notches` of the wheel at `x` (as the graph reads them: more than 0 is in): each notch in is a
 -- window 1/1.25 as long. The time under the pointer stays under it; a
@@ -77,9 +91,9 @@ zoomed tl now width x notches =
   frac = (x / width.max 1.0).clamp 0.0 1.0
   | tl.end.is_none () = Tl {
     span,
-    end = None,
+    ...tl
   }
-  | _ = settled span (at + ((1.0 - frac) * (span as f64)).round () as i64) now
+  | _ = settled tl span (at + ((1.0 - frac) * (span as f64)).round () as i64) now
 
 -- Back to now, following the clock.
 pub followed : Tl -> Tl
@@ -149,6 +163,176 @@ pub day_label : i64 -> String
 day_label local = rust
   jiff::Timestamp::from_millisecond(local).map(|t| t.strftime("%b %-d").to_string()).unwrap_or_default()
 
+-- Threads -------------------------------------------------------------------
+
+-- How a session that is over ended: cleanly, killed (a signal), or failed.
+@derive Debug Clone Copy PartialEq Eq
+pub data Ending
+  = Open
+  | Clean
+  | Killed
+  | Failed
+
+-- The class of its bead (`tl-bead:ID`).
+pub ending_name : Ending -> &'static str
+ending_name e =
+  | e == Ending::Clean  = "clean"
+  | e == Ending::Killed = "killed"
+  | e == Ending::Failed = "failed"
+  | _                   = "open"
+
+-- A session as a thread through time: from its first fact (its own or one
+-- of its turns') to its last, or to now while it lives.
+@derive Debug Clone PartialEq
+pub data Thread
+  pub id    String
+  pub label String
+  pub host  String
+  pub state String
+  pub from  i64
+  pub to    i64
+  pub live  bool
+  pub end   Ending
+
+-- Whether a session still lives.
+pub alive : &Node -> bool
+alive n = state_of n != "stopped" && state_of n != "ended" && (node_prop n "ended").is_none ()
+
+-- How a session ended, from what it says (`ended`: "signal 9 (SIGKILL)",
+-- "prompt_input_exit"; `outcome`, `error`).
+pub ending_of : &Node -> Ending
+ending_of n =
+  ended = ((node_prop n "ended").unwrap_or_default ()).to_lowercase ()
+  outcome = ((node_prop n "outcome").unwrap_or_default ()).to_lowercase ()
+  | alive n = Ending::Open
+  | ended.contains "signal" || ended.contains "kill" = Ending::Killed
+  | outcome.contains "fail" || (node_prop n "error").is_some () = Ending::Failed
+  | _ = Ending::Clean
+
+-- A session is an agent that is not a subagent (those are its own).
+session : &Node -> bool
+session n = n.kind == Kind::Agent && (node_prop n "subagent").is_none ()
+
+-- Whose time a node's is: a session's own, or the session it names.
+owner : &Graph -> &Node -> Option String
+owner g n =
+  | session n = Some n.id.clone ()
+  | (node_prop n "session") is Some s && (g.nodes.get (s.as_str ())).is_some_and (\o -> session o) = Some s
+  | _ = None
+
+-- The first and last time of each session: its nodes' and its turns'
+-- `since`, and when the log saw them change.
+pub extents : &Graph -> &[Delta] -> BTreeMap String (i64, i64)
+extents g log =
+  from_nodes = (g.nodes.values ()).fold (BTreeMap::new ()) (\m n -> widened m (owner g n) n.since)
+  from_log = (log.iter ()).fold from_nodes (\m d -> widened m (delta_owner g d) d.at)
+  (g.nodes.values ()).fold from_log (\m n -> widened m (owner g n) (started n))
+
+-- When its source says a session started (vpilot's `started`), else 0.
+pub started : &Node -> i64
+started n = ((node_prop n "started").and_then (\s -> (s.parse ()).ok ())).unwrap_or 0
+
+delta_owner : &Graph -> &Delta -> Option String
+delta_owner g d =
+  | (&d.change) is Change::NodeUp n = owner g n
+  | _ = None
+
+widened : BTreeMap String (i64, i64) -> Option String -> i64 -> BTreeMap String (i64, i64)
+widened m who t =
+  mut out = m
+  | who is Some id && t > 0 =
+    was = (out.get (&id)).copied ().unwrap_or ((t, t))
+    out.insert id ((was.0.min t, was.1.max t))
+  out
+
+-- Every session as a thread, at `now`.
+pub threads : &Graph -> &[Delta] -> i64 -> Vec Thread
+threads g log now =
+  ext = extents g log
+  ((g.nodes.values ().filter (\n -> session n)).map (\n -> thread_of g (&ext) n now)).collect ()
+
+thread_of : &Graph -> &BTreeMap String (i64, i64) -> &Node -> i64 -> Thread
+thread_of g ext n now =
+  span = (ext.get (&n.id)).copied ().unwrap_or ((n.since, n.since))
+  live = alive n
+  to =
+    | live = now.max span.1
+    | _    = span.1
+  Thread {
+    id = n.id.clone (),
+    label = crate::scene::session_title n (&[]),
+    host = (crate::history::host_of g (&n.id) 4).unwrap_or ("elsewhere".to_string ()),
+    state = state_of n,
+    from = span.0,
+    to,
+    live,
+    end = ending_of n,
+  }
+
+-- Who needs the person first: waiting, then running, then idle, then the rest.
+pub rank : &str -> u8
+rank state =
+  | state == "waiting" = 0
+  | state == "running" = 1
+  | state == "idle"    = 2
+  | _                  = 3
+
+-- A row of the lanes: a host's heading (its name, its threads in the
+-- window), or a thread.
+@derive Debug Clone PartialEq
+pub data Row
+  = Heading String usize
+  | Lane Thread
+
+-- The rows over the window [lo, hi]: the threads that touch it, by host
+-- (the host of whoever needs the person most first), each host's threads
+-- by who needs the person, then the latest first.
+pub rows : Vec Thread -> i64 -> i64 -> Vec Row
+rows ts lo hi =
+  mut seen = ((ts.into_iter ()).filter (\t -> t.to >= lo && t.from <= hi)).collect () : Vec Thread
+  seen.sort_by_key (\t -> (rank (&t.state), std::cmp::Reverse t.to, t.id.clone ()))
+  hosts = seen.iter ().fold (Vec::new ()) (\acc t -> with_host acc (&t.host))
+  ((hosts.iter ()).flat_map (\h -> host_rows (&seen) h)).collect ()
+
+with_host : Vec String -> &str -> Vec String
+with_host acc h =
+  mut out = acc
+  | !out.iter ().any (\x -> x == h) =
+    out.push (h.to_string ())
+  out
+
+host_rows : &[Thread] -> &str -> Vec Row
+host_rows seen h =
+  mine = (((seen.iter ()).filter (\t -> t.host == h)).cloned ()).collect () : Vec Thread
+  (([Row::Heading (h.to_string ()) (mine.len ())].into_iter ()).chain (mine.into_iter ().map Row::Lane)).collect ()
+
+-- A row's height: a heading's, a lane's.
+pub heading_h : f64
+heading_h = 26.0
+
+pub lane_h : f64
+lane_h = 30.0
+
+pub row_h : &Row -> f64
+row_h r =
+  | r is Row::Heading _ _ = heading_h ()
+  | _                     = lane_h ()
+
+-- How tall the rows are together.
+pub rows_h : &[Row] -> f64
+rows_h rs = (rs.iter ().map (\r -> row_h r)).sum ()
+
+-- The rows within `high` pixels from `top` down, each with its top there.
+pub visible : &[Row] -> f64 -> f64 -> Vec (f64, Row)
+visible rs top high =
+  placed = (rs.iter ()).fold ((0.0, Vec::new ())) (\acc r -> placed_row acc r)
+  (((placed.1).into_iter ().filter (\p -> p.0 + row_h (&p.1) > top && p.0 < top + high)).map (\p -> (p.0 - top, p.1))).collect ()
+
+placed_row : (f64, Vec (f64, Row)) -> &Row -> (f64, Vec (f64, Row))
+placed_row acc r =
+  mut out = acc.1
+  out.push ((acc.0, r.clone ()))
+  (acc.0 + row_h r, out)
 -- The state with the Timeline's window changed.
 pub with_tl : Atlas -> Tl -> Atlas
 with_tl a tl = Atlas {
@@ -165,6 +349,7 @@ test "a window is a length and a right edge; without one it is now"
   past = Tl {
     span = HOUR,
     end = Some (5 * HOUR),
+    top = 0.0,
   }
   assert_eq! \-> right (&past) now \-> 5 * HOUR
 
@@ -183,6 +368,7 @@ test "the wheel zooms about the pointer; a window on now stays on now; the lengt
   past = Tl {
     span = 4 * HOUR,
     end = Some (8 * HOUR),
+    top = 0.0,
   }
   -- The time under the pointer (6 h, half way) stays half way.
   z = zoomed past now 800.0 400.0 1.0
@@ -213,3 +399,97 @@ test "ticks are a readable step apart, on the local clock's whole steps; a day's
   assert! \-> night.iter ().any (\t -> t.day && t.label == "Jan 3")
   assert_eq! \-> day_label (now + HOUR) \-> "Jan 2"
   assert_eq! \-> tick_label (now + HOUR) (2 * DAY) \-> "Jan 2"
+
+-- A session for the tests: `(id, state, since, host, props)`.
+@cfg test
+type Placed = (&'static str, &'static str, i64, &'static str, &'static [(&'static str, &'static str)])
+
+-- A graph of sessions for the tests.
+@cfg test
+fleet : &[Placed] -> Graph
+fleet ss =
+  mut g = Graph::default ()
+  ss.iter ().for_each (\s -> placed (&mut g) s.0 s.1 s.2 s.3 s.4)
+  g
+
+@cfg test
+placed : &mut Graph -> &str -> &str -> i64 -> &str -> &[(&str, &str)] -> ()
+placed g id state since host props =
+  h = "host:{host}"
+  g.nodes.insert (h.clone ()) (crate::model::node (&h) Kind::Host 0)
+  base = crate::commands::with_prop (&crate::model::node id Kind::Agent since) "state" state
+  n = props.iter ().fold base (\acc p -> crate::commands::with_prop (&acc) p.0 p.1)
+  g.nodes.insert (id.to_string ()) n
+  g.edges.insert ("e:{id}") (crate::model::edge (&"e:{id}") id (&h) "runs_on" since)
+  ()
+
+@cfg test
+turn : &mut Graph -> &str -> &str -> i64 -> ()
+turn g id owner since =
+  g.nodes.insert (id.to_string ()) (crate::commands::with_prop (&crate::model::node id (Kind::Other ("Turn".to_string ())) since) "session" owner)
+  ()
+
+test "a session is a thread from its first fact to its last, its turns' too; a live one runs to now"
+  mut g = fleet (&[("agent:a", "running", 10 * HOUR, "drakkar", &[]), ("agent:b", "stopped", 2 * HOUR, "drakkar", &[("ended", "prompt_input_exit")]), ("agent:sub", "stopped", 3 * HOUR, "drakkar", &[("subagent", "done")])])
+  turn (&mut g) "turn:b/1" "agent:b" (3 * HOUR)
+  turn (&mut g) "turn:b/2" "agent:b" (5 * HOUR)
+  turn (&mut g) "turn:a/0" "agent:a" (9 * HOUR)
+  log = [Delta { cursor = 1, at = 6 * HOUR, change = Change::NodeUp (crate::model::node "agent:b" Kind::Agent (2 * HOUR)) }].to_vec ()
+  ts = threads (&g) (&log) (12 * HOUR)
+  -- The subagent is its session's, not a thread.
+  assert_eq! \-> ts.len () \-> 2
+  a = (ts.iter ().find (\t -> t.id == "agent:a")).cloned ().expect "a"
+  b = (ts.iter ().find (\t -> t.id == "agent:b")).cloned ().expect "b"
+  assert_eq! \-> (a.from, a.to, a.live, a.end, a.host.clone ()) \-> (9 * HOUR, 12 * HOUR, true, Ending::Open, "host:drakkar".to_string ())
+  assert_eq! \-> (b.from, b.to, b.live, b.end) \-> (2 * HOUR, 6 * HOUR, false, Ending::Clean)
+
+test "a session its source says started earlier than its first fact starts then; its lane is named as its card is"
+  g = fleet (&[("agent:v", "running", 10 * HOUR, "drakkar", &[("started", "7200000"), ("title", "Fix the lanes")]), ("agent:w", "running", 10 * HOUR, "drakkar", &[("started", "soon")])])
+  ts = threads (&g) (&[]) (12 * HOUR)
+  seen = ((ts.iter ().map (\t -> (t.id.clone (), t.from, t.label.clone ()))).collect ()) : Vec (String, i64, String)
+  assert_eq! \-> seen \-> [("agent:v".to_string (), 2 * HOUR, "Fix the lanes".to_string ()), ("agent:w".to_string (), 10 * HOUR, crate::scene::session_title (&g.nodes["agent:w"]) (&[]))].to_vec ()
+test "how a session ended: a signal is killed, an error failed, the rest clean"
+  g = fleet (&[("agent:k", "stopped", HOUR, "drakkar", &[("ended", "signal 9 (SIGKILL)")]), ("agent:f", "ended", HOUR, "drakkar", &[("error", "rate limited")]), ("agent:c", "stopped", HOUR, "drakkar", &[])])
+  ends = ((["agent:k", "agent:f", "agent:c"].iter ()).map (\id -> ending_of (&g.nodes[*id]))).collect () : Vec Ending
+  assert_eq! \-> ends \-> [Ending::Killed, Ending::Failed, Ending::Clean].to_vec ()
+  names = ((ends.iter ()).map (\e -> ending_name (*e))).collect () : Vec (&str)
+  assert_eq! \-> names \-> ["killed", "failed", "clean"].to_vec ()
+  assert_eq! \-> ending_name Ending::Open \-> "open"
+
+test "rows: what touches the window, by host, who needs the person first, then the latest"
+  g = fleet (&[("agent:idle", "idle", 8 * HOUR, "mimir", &[]), ("agent:old", "stopped", HOUR, "drakkar", &[]), ("agent:done", "stopped", 7 * HOUR, "drakkar", &[]), ("agent:run", "running", 9 * HOUR, "drakkar", &[]), ("agent:wait", "waiting", 9 * HOUR, "mimir", &[])])
+  rs = rows (threads (&g) (&[]) (10 * HOUR)) (6 * HOUR) (10 * HOUR)
+  said = ((rs.iter ()).map (\r -> row_said r)).collect () : Vec String
+  -- The old session ended before the window: no row.
+  assert_eq! \-> said \-> (["host:mimir 2", "agent:wait", "agent:idle", "host:drakkar 2", "agent:run", "agent:done"].map (\s -> s.to_string ())).to_vec ()
+  assert_eq! \-> rows_h (&rs) \-> 2.0 * heading_h () + 4.0 * lane_h ()
+  -- Scrolled 40 px, in 70: the first lane (partly), the second.
+  seen = visible (&rs) 40.0 70.0
+  tops = ((seen.iter ()).map (\p -> (p.0, row_said (&p.1)))).collect () : Vec (f64, String)
+  assert_eq! \-> tops \-> [(-14.0, "agent:wait".to_string ()), (16.0, "agent:idle".to_string ()), (46.0, "host:drakkar 2".to_string ())].to_vec ()
+
+test "the lanes scroll within their height"
+  tl = fresh ()
+  assert_eq! \-> (scrolled tl (-50.0) 30.0).top \-> 30.0
+  assert_eq! \-> (scrolled tl 50.0 300.0).top \-> 0.0
+  assert_eq! \-> (scrolled (scrolled tl (-50.0) 300.0) 20.0 300.0).top \-> 30.0
+
+test "200 sessions over a week, 30 turns each: their threads and the rows a frame shows are quick"
+  mut g = Graph::default ()
+  (0..200).for_each (\i -> placed (&mut g) (&"agent:{i}") (["running", "stopped", "idle", "waiting"][i % 4]) (i as i64 * 50 * MINUTE) (["drakkar", "mimir", "muninn"][i % 3]) (&[]))
+  (0..200).for_each (\i -> (0..30).for_each (\k -> turn (&mut g) (&"turn:{i}/{k}") (&"agent:{i}") (i as i64 * 50 * MINUTE + k as i64 * MINUTE)))
+  began = std::time::Instant::now ()
+  now = 7 * DAY
+  ts = threads (&g) (&[]) now
+  rs = rows (ts.clone ()) (now - 4 * HOUR) now
+  seen = visible (&rs) 0.0 800.0
+  took = began.elapsed ().as_millis ()
+  assert_eq! \-> ts.len () \-> 200
+  assert! \-> seen.len () <= 31
+  assert! \-> took < 250
+
+@cfg test
+row_said : &Row -> String
+row_said r =
+  | r is Row::Heading h n = "{h} {n}"
+  | r is Row::Lane t      = t.id.clone ()
