@@ -52,7 +52,10 @@ shown ui hub asked a rect =
   w = f64::from (rect.width ())
   h = f64::from (rect.height ())
   tw = run_w w
-  off = crate::wiring::zone_offset_ms now
+  -- The clock's zone: the machine's when live, none when driven (as the shell's).
+  off =
+    | hub.wiring.live && !hub.wiring.driven = crate::wiring::zone_offset_ms now
+    | _                                    = 0
   named ui rect (&el "timeline" "div" "timeline")
   painter = ui.painter ().with_clip_rect rect
   _ = painter.add (egui::Shape::rect_filled rect 0.0 (colour (bg ())))

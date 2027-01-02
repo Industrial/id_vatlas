@@ -161,7 +161,7 @@ tip = scenario "tip" "the pointer over a knot shows its time and first words in 
     lacks_node "#tl-tip",
     act (&["timeline.tip"]) (inject (&move_to "#tl-knot:turn:s2/1")),
     sees "#tl-tip",
-    shows (text "#tl-tip" "21:10 · Make vgateway refuse an expired Claude login with a clear 502, …"),
+    shows (text "#tl-tip" "20:10 · Make vgateway refuse an expired Claude login with a clear 502, …"),
   ].to_vec ()))
 
 -- The person -------------------------------------------------------------------
@@ -278,13 +278,13 @@ cause_none = scenario "none" "sessions with no cause, or the only one of theirs,
 -- Replay and the diff --------------------------------------------------------------
 
 replay_back : Scenario
-replay_back = scenario "back" "the now edge dragged back to 21:00 rewinds every view there; Live comes back" (joined (timeline ()) ([
+replay_back = scenario "back" "the now edge dragged back to 20:00 rewinds every view there; Live comes back" (joined (timeline ()) ([
     sees "#tl-lane:agent:s2b",
     sees "#tl-now-handle",
-    act (&["timeline.replay"]) (drag "#tl-now-handle" "#tl-tick:21:00"),
+    act (&["timeline.replay"]) (drag "#tl-now-handle" "#tl-tick:20:00"),
     settle 400,
     sees "#tl-then",
-    shows (text "#tl-then" "then 21:03"),
+    shows (text "#tl-then" "then 20:03"),
     lacks_node "#tl-lane:agent:s2b",
     given_act (click "#view-graph"),
     settle 200,
@@ -298,10 +298,10 @@ replay_back = scenario "back" "the now edge dragged back to 21:00 rewinds every 
 
 replay_diff : Scenario
 replay_diff = scenario "diff" "two marks on the axis: what started, ended, was spent and merged between them; × lifts them" (joined (timeline ()) ([
-    act (&["timeline.mark"]) (click "#tl-tick:21:00"),
+    act (&["timeline.mark"]) (click "#tl-tick:20:00"),
     sees "#tl-mark:a",
     lacks_node "#tl-diff",
-    act (&["timeline.mark", "timeline.diff"]) (click "#tl-tick:21:30"),
+    act (&["timeline.mark", "timeline.diff"]) (click "#tl-tick:20:30"),
     sees "#tl-mark:b",
     sees "#tl-diff",
     shows (text "#tl-diff-said" "started 3 · ended 1 · spent $0.00 · merged 0"),
