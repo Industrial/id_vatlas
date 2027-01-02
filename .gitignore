@@ -5,3 +5,7 @@ result-*
 .devenv.flake.nix
 .direnv/
 .pre-commit-config.yaml
+# The dev loop's scratch (bin/dev): its rustc shim build and stamp, agent scratch.
+dev/rustc/target/
+dev/stamp
+.tmp/

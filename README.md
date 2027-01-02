@@ -60,9 +60,23 @@ rewind it, and lets you answer what is waiting for you.
   github over 1 h, 6 h, today or 7 d: when sessions ran, and what happened
   (a session, a branch, a PR, checks, a request for you). Click to see the
   graph as it was then; nothing moves, *Back to live* returns.
+- **Views** (the switch left of the search; `v` the next, `V` the one before):
+  *Graph* (the canvas), *Columns* (Hosts › Sessions › Repositories ›
+  Branches › Files) and *Timeline*: time across, a lane per session under
+  its host, how each ended, and your own row, each wait tied to the thread it
+  held up. Threads of one cause (an equilibrium pull request's attempts,
+  from vpilot's `--origin` / `--cause` / `--purpose`) run under one rail; a
+  red cross marks two live sessions on one file or branch; the tide along
+  the axis is what the fleet spent, against its budget. Drag the now edge
+  back and every view rewinds; click the axis twice for what started,
+  ended, was spent and merged between the marks
+  ([docs/decisions/0004-timeline.md](docs/decisions/0004-timeline.md)).
+  *N needs you* leads with the attention meter, four bars that fill with
+  how long your waits have waited times what each delay costs.
 - **Status bar**: live or *as of*, the hosts and which are offline or
-  reconnecting (both drawn the target's offline way), the hints; an error
-  replaces the hints in red for 6 s, then goes to History's log.
+  reconnecting (both drawn the target's offline way), what the fleet burns
+  and spent today, the hints; an error replaces the hints in red for 6 s,
+  then goes to History's log.
 
 No webview and no JavaScript: the window is [egui](https://github.com/emilk/egui)
 on OpenGL (glow), and the canvas is our own display list painted into it
