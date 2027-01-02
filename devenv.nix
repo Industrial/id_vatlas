@@ -75,6 +75,13 @@
       mkdir -p "$shim/bin"
       ln -sfn "$shim/release/vatlas-hmr-rustc" "$shim/bin/rustc"
       export PATH="$shim/bin:$PATH"
+      # Each patch is a shared object dlopen'd into the window, and its
+      # thread-locals take glibc's static TLS surplus (512 bytes by default):
+      # after a handful of patches dlopen failed with "cannot allocate memory
+      # in static TLS block" (about 8 fit). glibc takes the surplus out of
+      # every thread's stack, dx's too: 4 MiB overflowed its 2 MiB threads;
+      # 64 KiB holds hundreds of patches.
+      export GLIBC_TUNABLES=glibc.rtld.optional_static_tls=65536''${GLIBC_TUNABLES:+:$GLIBC_TUNABLES}
       exec dx serve --hotpatch --linux --renderer native --bin vatlas --features hmr \
         --interactive "''${DEV_INTERACTIVE:-true}" --args="$*"
     '';
