@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.0
+
+### Features
+
+- feat(timeline): a third view, time × cause × attention (#108) (999f4d0)
+
 ## 0.17.2
 
 ### Fixes and other changes
