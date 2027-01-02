@@ -19,7 +19,7 @@ import crate::model::state_of
 import crate::scene::Align
 import crate::state::Atlas
 import crate::theme::{accent, accentbg, bg, faint, fg, green, line, line2, mute, panel, red}
-import crate::timeline::{Collision, Detail, Ending, Knot, Row, Thread, Tl, Wait, card_rect, collision_said, collisions, deselected, detail, ending_name, followed, heading_h, knot_at, knots, lane_h, latency, left, opened, panned, queue, right, rows, rows_h, scrolled, shows, span_label, thinned, threads, ticks, visible, waits, with_tl, with_you, x_of, you_said, zoomed}
+import crate::timeline::{Collision, Detail, Ending, HOUR, Knot, Row, Thread, Tl, Wait, bucket_for, budget, burns, card_rect, collision_said, collisions, dollars_in, spent, thickness, tide, tide_said, deselected, detail, ending_name, followed, heading_h, knot_at, knots, lane_h, latency, left, opened, panned, queue, right, rows, rows_h, scrolled, shows, span_label, thinned, threads, ticks, visible, waits, with_tl, with_you, x_of, you_said, zoomed}
 
 -- The heading's height, and the axis band's under it.
 pub head_h : f64
@@ -68,6 +68,10 @@ shown ui hub a rect =
   axis = area x (y + head_h ()) w (axis_h ())
   _ = painter.add (egui::Shape::rect_filled axis 0.0 (colour (panel ())))
   named ui axis (&el "tl-axis" "div" "axis")
+  -- The tide: what the fleet spent, as bars along the axis's foot, and the budget over them.
+  spends = spent g
+  limit = budget g
+  tide_drawn (&painter) ui (&tide (&spends) (left (&a.tl) now) (right (&a.tl) now) (bucket_for a.tl.span)) limit (&a.tl) now tw x (y + head_h () + axis_h ())
   lanes = area x (y + head_h () + axis_h ()) w lanes_h
   named ui lanes (&saying (el "tl-lanes" "div" "lanes") (&order_of (&rs)))
   now_x = x_of (&a.tl) now tw now
@@ -76,7 +80,8 @@ shown ui hub a rect =
   in_lanes = ui.painter ().with_clip_rect lanes
   ly = y + head_h () + axis_h ()
   seen = visible (&rs) (a.tl.top.min (most.max 0.0)) lanes_h
-  seen.iter ().for_each (\p -> row_drawn (&in_lanes) ui g (&a.tl) now tw x (ly + p.0) w (&p.1))
+  bs = burns g now
+  seen.iter ().for_each (\p -> row_drawn (&in_lanes) ui g (&bs) (&a.tl) now tw x (ly + p.0) w (&p.1))
   -- The person's row: their waits, tied to their threads; what still waits
   -- lines up at the now edge.
   asks = you_drawn (&in_lanes) ui (&seen) (&ws) (&q) (&a.tl) now tw x ly w
@@ -90,7 +95,7 @@ shown ui hub a rect =
   -- Nothing in the window: said, faintly.
   | rs.is_empty () =
     _ = painter.add (text_on (ui.ctx ()) "No sessions in this window" (x + tw / 2.0) (y + head_h () + axis_h () + 40.0) 12.0 (faint ()) 400 Align::Centre false)
-  head = crate::egui_box::shown ui (&head_piece (&a.tl) w) (area x y w (head_h ()))
+  head = crate::egui_box::shown ui (&head_piece (&a.tl) (&tide_said (dollars_in (&spends) (now - HOUR) now) (dollars_in (&spends) (left (&a.tl) now) (right (&a.tl) now)) limit) w) (area x y w (head_h ()))
   _ = painter.add (egui::Shape::line_segment ([pos x (y + head_h () - 0.5), pos (x + w) (y + head_h () - 0.5)]) (stroke 1.0 (line ())))
   follow =
     | a.tl.end.is_some () = crate::egui_box::shown ui (&follow_piece ()) (area (x + tw - 96.0) (y + head_h () + axis_h () + 12.0) 84.0 28.0)
@@ -137,8 +142,8 @@ now_drawn painter ui tl now tw off left top bottom =
   ()
 
 -- The heading: "Timeline", the window's length, and at its right the keys.
-pub head_piece : &Tl -> f64 -> Piece
-head_piece tl wide = Piece {
+pub head_piece : &Tl -> &str -> f64 -> Piece
+head_piece tl said wide = Piece {
   wide = Some wide,
   high = Some (head_h ()),
   pad = (16.0, 0.0, 16.0, 0.0),
@@ -154,6 +159,7 @@ head_piece tl wide = Piece {
       ...piece (el "tl-span" "span" "span") ([word (&span_label tl.span) 11.5 600 (accent ())].to_vec ())
     }),
     Part::Grow,
+    Part::Sub (piece (el "tl-tide" "span" "tide") ([word said 11.5 500 (mute ())].to_vec ())),
     Part::Sub (piece (el "tl-hint" "span" "hint") ([word "scroll zooms · drag pans" 11.5 400 (faint ())].to_vec ())),
   ].to_vec ())
 }
@@ -206,8 +212,8 @@ host_name : &crate::model::Graph -> &str -> String
 host_name g id = ((g.nodes.get (id)).map (\n -> n.label.clone ())).unwrap_or ((id.trim_start_matches "host:").to_string ())
 
 -- A row whose top is at `top`: a host's heading, or a session's lane.
-row_drawn : &egui::Painter -> &egui::Ui -> &crate::model::Graph -> &Tl -> i64 -> f64 -> f64 -> f64 -> f64 -> &Row -> ()
-row_drawn painter ui g tl now tw left top w r =
+row_drawn : &egui::Painter -> &egui::Ui -> &crate::model::Graph -> &BTreeMap String f64 -> &Tl -> i64 -> f64 -> f64 -> f64 -> f64 -> &Row -> ()
+row_drawn painter ui g bs tl now tw left top w r =
   | r is Row::Heading h n =
     name = host_name g h
     said = "{name} · {n}"
@@ -216,20 +222,25 @@ row_drawn painter ui g tl now tw left top w r =
     _ = painter.add (text_on (ui.ctx ()) (&name) (left + 16.0) (top + heading_h () / 2.0) 11.5 (fg ()) 600 Align::Start false)
     _ = painter.add (text_on (ui.ctx ()) (&"{n}") (left + 24.0 + crate::egui_paint::measured (ui.ctx ()) (&name) 11.5 600) (top + heading_h () / 2.0) 11.0 (faint ()) 400 Align::Start false)
   | r is Row::Lane t =
-    lane_drawn painter ui tl now tw left top w t
+    lane_drawn painter ui tl now tw left top w t (((bs.get (t.id.as_str ())).copied ()).unwrap_or 0.0)
   | _ = ()
   ()
 
 -- A session's lane: its thread from its first fact to its last (or now), in
 -- its state's colour, its name over it, and how it ended at its end.
-lane_drawn : &egui::Painter -> &egui::Ui -> &Tl -> i64 -> f64 -> f64 -> f64 -> f64 -> &Thread -> ()
-lane_drawn painter ui tl now tw left top w t =
+lane_drawn : &egui::Painter -> &egui::Ui -> &Tl -> i64 -> f64 -> f64 -> f64 -> f64 -> &Thread -> f64 -> ()
+lane_drawn painter ui tl now tw left top w t burn =
   x0 = left + (x_of tl now tw t.from).max (-4.0)
   x1 = (left + (x_of tl now tw t.to).min (tw + 2.0)).max (x0 + 3.0)
   ly = top + 20.0
   tone = crate::egui_columns::tone_colour (&t.state)
-  named ui (area left top w (lane_h ())) (&saying (el (&"tl-lane:{t.id}") "div" (&"lane {t.state}")) (&t.label))
-  _ = painter.add (egui::Shape::rect_filled (area x0 (ly - 2.0) (x1 - x0) 4.0) 2.0 (colour tone))
+  -- As thick as what its session burns an hour.
+  thick = thickness burn
+  hot =
+    | burn > 0.0 = " burning"
+    | _          = ""
+  named ui (area left top w (lane_h ())) (&saying (el (&"tl-lane:{t.id}") "div" (&"lane {t.state}{hot}")) (&t.label))
+  _ = painter.add (egui::Shape::rect_filled (area x0 (ly - thick / 2.0) (x1 - x0) thick) ((thick / 2.0) as f32) (colour tone))
   words =
     | t.live = fg ()
     | _      = mute ()
@@ -323,6 +334,43 @@ pressed hub hit =
   | chosen is Some c = changed hub (move \s -> crate::state::select (s.clone ()) (c.clone ()))
   | hit.is_some ()   = changed hub (\s -> deselected (s.clone ()))
   ()
+
+-- The tide ----------------------------------------------------------------------
+
+-- What the fleet spent, bucket by bucket, as bars up from the axis's foot
+-- (`foot`), 8 px at a quarter over the most of the tide and the budget (below the axis's times); the budget a line
+-- across them (`tl-budget`), a bar over it in the waiting colour.
+tide_drawn : &egui::Painter -> &egui::Ui -> &[(i64, f64)] -> Option f64 -> &Tl -> i64 -> f64 -> f64 -> f64 -> ()
+tide_drawn painter ui t limit tl now tw x0 foot =
+  top = tide_top t limit * 1.25
+  step = ((t.get 1).map (\b -> b.0 - t[0].0)).unwrap_or tl.span
+  t.iter ().for_each (\b -> tide_bar painter b step top limit tl now tw x0 foot)
+  | limit is Some l =
+    ly = foot - 8.0 * l / top
+    _ = painter.add (egui::Shape::dashed_line (&[pos x0 ly, pos (x0 + tw) ly]) (stroke 1.0 (crate::egui_columns::tone_colour "waiting")) 4.0 3.0)
+    named ui (area x0 (ly - 2.0) tw 4.0) (&saying (el "tl-budget" "div" "budget") (&"budget ${l:.2}/h"))
+  ()
+
+tide_bar : &egui::Painter -> &(i64, f64) -> i64 -> f64 -> Option f64 -> &Tl -> i64 -> f64 -> f64 -> f64 -> ()
+tide_bar painter b step top limit tl now tw x0 foot =
+  xa = x0 + x_of tl now tw b.0
+  xb = x0 + x_of tl now tw (b.0 + step)
+  hb = 8.0 * b.1 / top
+  over = limit.is_some_and (\l -> b.1 > l)
+  tone =
+    | over = colour (crate::egui_columns::tone_colour "waiting")
+    | _    = colour (accent ())
+  | b.1 > 0.0 =
+    _ = painter.add (egui::Shape::rect_filled (area xa (foot - hb) ((xb - xa - 1.0).max 1.0) hb) 0.0 (tone.gamma_multiply 0.6))
+  ()
+
+-- What a bar of the tide's full height is: the most it reached, or the
+-- budget when that is higher; a dollar an hour when there is neither.
+pub tide_top : &[(i64, f64)] -> Option f64 -> f64
+tide_top t limit =
+  most = ((t.iter ()).map (\b -> b.1)).fold (limit.unwrap_or 0.0) f64::max
+  | most > 0.0 = most
+  | _          = 1.0
 
 -- Collisions ------------------------------------------------------------------
 
@@ -559,8 +607,12 @@ ran eg shell events =
   ()
 
 test "the Timeline's heading reads its window's length; Now is a button of its own"
-  p = head_piece (&crate::timeline::fresh ()) 900.0
-  assert_eq! \-> crate::egui_box::words_of (&p) \-> "Timeline 4 h scroll zooms · drag pans"
+  p = head_piece (&crate::timeline::fresh ()) "burn $0.00/h · $0.00 in the window" 900.0
+  assert_eq! \-> crate::egui_box::words_of (&p) \-> "Timeline 4 h burn $0.00/h · $0.00 in the window scroll zooms · drag pans"
+  -- The tide's bars: up to 8 px, scaled to the most of the tide and the budget.
+  assert_eq! \-> tide_top (&[(0, 1.0), (1, 0.5)].to_vec ()) None \-> 1.0
+  assert_eq! \-> tide_top (&[(0, 1.0)].to_vec ()) (Some 2.0) \-> 2.0
+  assert_eq! \-> tide_top (&Vec::new ()) None \-> 1.0
   assert! \-> follow_piece ().clicks
   assert_eq! \-> run_w 1000.0 \-> 936.0
   assert_eq! \-> run_w 10.0 \-> 1.0

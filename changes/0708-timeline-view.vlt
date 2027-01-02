@@ -28,8 +28,12 @@
 --   now edge (`tl-ask:ID`), the costliest delay first (threads blocked ×
 --   what the session burns). a, A, d and Enter answer the first.
 -- - Live sessions sharing a file or a branch cross (`tl-collide:ID`, a red
---   cross on each lane) where the last of them touched it. `--demo collide`
+--   cross on each lane) where the last of them touched it. `--demo timeline`
 --   shows it: the evening, and s3 editing s2's file on s2's branch.
+-- - The tide: what the fleet spent (Usage cost_micros) as bars along the
+--   axis, a Budget's dollars an hour as a dashed line (`tl-budget`), the
+--   heading's `tl-tide` (burn over the last hour, the window's spend, the
+--   budget); a thread is as thick as its session's burn (`.burning`).
 -- - Under `dev` the window answers the test driver on a socket of the
 --   person's own (docs/decisions/0002-hmr.md, "The dev eye"); a release
 --   opens none (cli/window/egui says so).
@@ -37,4 +41,4 @@
 import id_vbdd::change::{Change, adds, implemented, modifies}
 
 pub change : Change
-change = modifies (adds (implemented "0708-timeline-view" "A third view, Timeline: time left to right to now, zoomed by the wheel and panned by a drag; the dev window answers the test driver" "Both views are spatial: nothing showed when things happened, though every change is kept with its time; and an agent could not check its work in the person's own window.") (&["timeline/switch/click", "timeline/switch/key", "timeline/switch/kept", "timeline/time/zoom", "timeline/time/pan", "timeline/threads/lanes", "timeline/threads/order", "timeline/threads/ended", "timeline/knots/open", "timeline/knots/tools", "timeline/knots/lane", "timeline/knots/tip", "timeline/you/row", "timeline/you/allow", "timeline/you/always", "timeline/you/deny", "timeline/collide/file", "timeline/collide/branch", "timeline/collide/none"])) (&["cli/window/egui"])
+change = modifies (adds (implemented "0708-timeline-view" "A third view, Timeline: time left to right to now, zoomed by the wheel and panned by a drag; the dev window answers the test driver" "Both views are spatial: nothing showed when things happened, though every change is kept with its time; and an agent could not check its work in the person's own window.") (&["timeline/switch/click", "timeline/switch/key", "timeline/switch/kept", "timeline/time/zoom", "timeline/time/pan", "timeline/threads/lanes", "timeline/threads/order", "timeline/threads/ended", "timeline/knots/open", "timeline/knots/tools", "timeline/knots/lane", "timeline/knots/tip", "timeline/you/row", "timeline/you/allow", "timeline/you/always", "timeline/you/deny", "timeline/collide/file", "timeline/collide/branch", "timeline/collide/none", "timeline/tide/spend", "timeline/tide/thick", "timeline/tide/none"])) (&["cli/window/egui"])

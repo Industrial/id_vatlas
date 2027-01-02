@@ -12,7 +12,7 @@ import crate::model::{Change, Delta, Graph, Kind, Node, kind_name, node_prop, st
 import crate::state::Atlas
 
 const MINUTE : i64 = 60000
-const HOUR : i64 = 3600000
+pub const HOUR : i64 = 3600000
 const DAY : i64 = 86400000
 
 -- The shortest and the longest window.
@@ -550,6 +550,53 @@ collision_of g firsts thing ss =
 -- What a collision says: "src/proxy.vlt · 2 sessions".
 pub collision_said : &Collision -> String
 collision_said c = "{c.label} · {c.sessions.len ()} sessions"
+
+-- Spend -----------------------------------------------------------------------
+
+-- Every model call's cost (its Usage: when, millionths of a dollar), in
+-- time order.
+pub spent : &Graph -> Vec (i64, u64)
+spent g =
+  mut out = (((g.nodes.values ()).filter (\n -> kind_name (&n.kind) == "Usage")).map (\n -> (n.since, crate::chat::num_of n "cost_micros"))).collect () : Vec (i64, u64)
+  out.sort ()
+  out
+
+-- Dollars spent in [lo, hi).
+pub dollars_in : &[(i64, u64)] -> i64 -> i64 -> f64
+dollars_in spends lo hi = ((((spends.iter ()).filter (\s -> s.0 >= lo && s.0 < hi)).map (\s -> s.1)).sum () : u64) as f64 / 1000000.0
+
+-- The tide: from `lo` to `hi` in steps of `bucket` ms, each step's start
+-- and what was spent in it, as dollars an hour.
+pub tide : &[(i64, u64)] -> i64 -> i64 -> i64 -> Vec (i64, f64)
+tide spends lo hi bucket =
+  step = bucket.max 1
+  n = ((hi - lo) + step - 1) / step
+  ((0..n.max 0).map (\i -> (lo + i * step, dollars_in spends (lo + i * step) (lo + (i + 1) * step) * (HOUR as f64) / (step as f64)))).collect ()
+
+-- A tide's step for a window: 16 of them, none shorter than five minutes.
+pub bucket_for : i64 -> i64
+bucket_for span = (span / 16).max (5 * MINUTE)
+
+-- The fleet's budget, dollars an hour (its Budget nodes' `dollars_per_hour`
+-- together); None when none is set.
+pub budget : &Graph -> Option f64
+budget g =
+  each = (((g.nodes.values ()).filter (\n -> kind_name (&n.kind) == "Budget")).filter_map (\n -> (node_prop n "dollars_per_hour").and_then (\v -> (v.parse ()).ok ()))).collect () : Vec f64
+  | each.is_empty () = None
+  | _                = Some (each.iter ().sum ())
+
+-- What the tide says: the fleet's burn over the last hour, what the window
+-- spent, and the budget: "burn $0.90/h · $0.90 in the window · budget $2.00/h".
+pub tide_said : f64 -> f64 -> Option f64 -> String
+tide_said burn window limit =
+  head = "burn ${burn:.2}/h · ${window:.2} in the window"
+  | limit is Some b = "{head} · budget ${b:.2}/h"
+  | _               = head
+
+-- How thick a thread is drawn for what its session burns an hour: 3 px
+-- with none, 4 px more a dollar, at most 9.
+pub thickness : f64 -> f64
+thickness burn = (3.0 + 4.0 * burn).clamp 3.0 9.0
 -- The person ------------------------------------------------------------------
 
 -- A wait on the person: a request from when it asked to when it was
@@ -979,3 +1026,32 @@ test "two live sessions editing a file collide at the later edit; a stopped one 
   assert_eq! \-> seen \-> [("file:a.vlt".to_string (), 3 * HOUR, ["agent:a".to_string (), "agent:b".to_string ()].to_vec ())].to_vec ()
   said = "{cs[0].label} · 2 sessions"
   assert_eq! \-> collision_said (&cs[0]) \-> said
+
+test "the tide is what was spent in each bucket as dollars an hour; the budget sums its nodes; a thread thickens with its burn"
+  spends = [(10 * MINUTE, 500000), (20 * MINUTE, 250000), (70 * MINUTE, 1000000), (2 * HOUR, 9)].to_vec ()
+  t = tide (&spends) 0 (2 * HOUR) HOUR
+  assert_eq! \-> t \-> [(0, 0.75), (HOUR, 1.0)].to_vec ()
+  half = tide (&spends) 0 HOUR (30 * MINUTE)
+  assert_eq! \-> half \-> [(0, 1.5), (30 * MINUTE, 0.0)].to_vec ()
+  assert_eq! \-> dollars_in (&spends) 0 (3 * HOUR) \-> 1.750009
+  assert_eq! \-> bucket_for (4 * HOUR) \-> 15 * MINUTE
+  assert_eq! \-> bucket_for (48 * HOUR) \-> 3 * HOUR
+  mut g = fleet (&[("agent:a", "running", HOUR, "drakkar", &[])])
+  assert_eq! \-> budget (&g) \-> None
+  g.nodes.insert ("budget:a".to_string ()) (with_props (crate::model::node "budget:a" (Kind::Other ("Budget".to_string ())) 0) (&[("dollars_per_hour", "2")]))
+  g.nodes.insert ("budget:b".to_string ()) (with_props (crate::model::node "budget:b" (Kind::Other ("Budget".to_string ())) 0) (&[("dollars_per_hour", "0.5")]))
+  assert_eq! \-> budget (&g) \-> Some 2.5
+  g.nodes.insert ("use:1".to_string ()) (with_props (crate::model::node "use:1" (Kind::Other ("Usage".to_string ())) (2 * HOUR)) (&[("cost_micros", "300000")]))
+  assert_eq! \-> spent (&g) \-> [(2 * HOUR, 300000)].to_vec ()
+  assert_eq! \-> tide_said 0.9 0.9 (Some 2.0) \-> "burn $0.90/h · $0.90 in the window · budget $2.00/h"
+  assert_eq! \-> tide_said 0.0 1.25 None \-> "burn $0.00/h · $1.25 in the window"
+  assert_eq! \-> thickness 0.0 \-> 3.0
+  assert_eq! \-> thickness 1.0 \-> 7.0
+  assert_eq! \-> thickness 10.0 \-> 9.0
+
+@cfg test
+with_props : Node -> &[(&str, &str)] -> Node
+with_props n ps =
+  mut out = n
+  out.props.extend (ps.iter ().map (\p -> (p.0.to_string (), p.1.to_string ())))
+  out

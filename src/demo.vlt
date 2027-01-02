@@ -449,13 +449,15 @@ crowded_part repo kind id label t =
 pub crowded : Vec Delta
 crowded = numbered (crowded_changes ()) 1
 
--- `--demo collide`: the evening with one more session on drakkar, s3, in
--- s2's repository and on its branch: it edits src/proxy.vlt, which s2
--- edited (the Timeline's collisions: a file and a branch two live sessions
--- share).
-collide_changes : Vec (i64, Change)
-collide_changes =
-  more = [ (at 58 0, n "agent:s3" Agent "s3 · vgateway" (&[("state", "running"), ("title", "vgateway: tidy the proxy"), ("turns", "1"), ("model", "sonnet"), ("branch", "agent/s2-gw-expiry"), ("repo", "id_vgateway"), ("session", "v1-9")]) (at 58 0))
+-- `--demo timeline`: the evening with what the Timeline shows beyond it.
+-- One more session on drakkar, s3, in s2's repository and on its branch:
+-- it edits src/proxy.vlt, which s2 edited (a file and a branch two live
+-- sessions share). What the sessions spent, as vpilot's Usage says it (90
+-- cents in the last hour), and the fleet's budget, $2 an hour.
+timeline_changes : Vec (i64, Change)
+timeline_changes =
+  more = [ (at 0 2, n "budget:fleet" (kind_of "Budget") "fleet" (&[("dollars_per_hour", "2")]) (at 0 2))
+         , (at 58 0, n "agent:s3" Agent "s3 · vgateway" (&[("state", "running"), ("title", "vgateway: tidy the proxy"), ("turns", "1"), ("model", "sonnet"), ("branch", "agent/s2-gw-expiry"), ("repo", "id_vgateway"), ("session", "v1-9")]) (at 58 0))
          , (at 58 0, r "agent:s3" "runs_on" "host:drakkar" (at 58 0))
          , (at 58 1, r "agent:s3" "on_branch" "branch:agent/s2-gw-expiry" (at 58 1))
          , (at 58 2, n "turn:s3/1" (kind_of "Turn") "turn 1" (&[("prompt", "Tidy src/proxy.vlt: one match per case.")]) (at 58 2))
@@ -464,12 +466,20 @@ collide_changes =
          , (at 60 0, r "tool:s3/1" "part_of" "turn:s3/1" (at 60 0))
          , (at 60 0, r "tool:s3/1" "edited" "file:src/proxy.vlt" (at 60 0))
          ].to_vec ()
-  mut all = ((history_changes ()).into_iter ().chain more).collect () : Vec (i64, Change)
+  spend = [("s2/1", 12, 180000), ("s2/1", 20, 240000), ("s2/1", 24, 120000), ("stig/1", 40, 60000), ("stig/1", 50, 60000), ("s3/1", 60, 90000), ("s3/1", 62, 150000)].to_vec ()
+  used = ((spend.iter ().enumerate ()).flat_map (\p -> usage (p.0) (p.1).0 (p.1).1 (p.1).2)).collect () : Vec (i64, Change)
+  mut all = (((history_changes ()).into_iter ().chain more).chain used).collect () : Vec (i64, Change)
   all.sort_by_key (\p -> p.0)
   all
 
-pub collide : Vec Delta
-collide = numbered (collide_changes ()) 1
+-- A model call's Usage in turn `turn` at minute `m`: what it cost.
+usage : usize -> &str -> i64 -> u64 -> Vec (i64, Change)
+usage i turn m micros =
+  id = "use:{turn}/{i}"
+  [(at m 30, n (&id) (kind_of "Usage") "usage" (&[("cost_micros", &micros.to_string ()), ("input_tokens", "1200")]) (at m 30)), (at m 30, r (&id) "part_of" (&"turn:{turn}") (at m 30))].to_vec ()
+
+pub timeline_demo : Vec Delta
+timeline_demo = numbered (timeline_changes ()) 1
 
 -- `--demo figures`: the evening, its hosts saying their figures
 -- (src/sys.vlt) as vpilot does, every two seconds. drakkar and muninn say
@@ -552,7 +562,7 @@ scene_history name =
   | name == "target" = target ()
   | name == "fleet"  = crate::fleet::demo_fleet_log ()
   | name == "crowded" = crowded ()
-  | name == "collide" = collide ()
+  | name == "timeline" = timeline_demo ()
   | name == "figures" = figures ()
   | name == "chat"   = chat ()
   | _                = history ()

@@ -202,10 +202,10 @@ you_deny = scenario "deny" "d opens the first request's card with its reason fie
 
 -- Collisions ---------------------------------------------------------------------
 
--- The collide demo (the evening, and s3 in s2's repository on its branch,
--- editing src/proxy.vlt) in the Timeline view.
+-- The timeline demo (the evening, and s3 in s2's repository on its branch,
+-- editing src/proxy.vlt; what the sessions spent, a budget) in the Timeline view.
 colliding : Vec Step
-colliding = [given_fixture "collide", settle 300, sees "#node:agent:s3", given_act (click "#view-timeline"), sees "#timeline"].to_vec ()
+colliding = [given_fixture "timeline", settle 300, sees "#node:agent:s3", given_act (click "#view-timeline"), sees "#timeline"].to_vec ()
 
 collide_file : Scenario
 collide_file = scenario "file" "two live sessions that edited the same file cross where the later one touched it" (joined (colliding ()) ([
@@ -226,6 +226,28 @@ collide_none = scenario "none" "sessions that share nothing, or share it with on
     lacks_node ".collide",
   ].to_vec ()))
 
+-- The tide ------------------------------------------------------------------------
+
+tide_spend : Scenario
+tide_spend = scenario "spend" "the heading says what the fleet burns an hour, what the window spent and the budget; the budget runs across the tide" (joined (colliding ()) ([
+    shows (text "#tl-tide" "burn $0.90/h · $0.90 in the window · budget $2.00/h"),
+    sees "#tl-budget",
+    shows (text "#tl-budget" "budget $2.00/h"),
+  ].to_vec ()))
+
+tide_thick : Scenario
+tide_thick = scenario "thick" "a thread whose session spent in the last hour is drawn thicker" (joined (colliding ()) ([
+    has ".lane.waiting.burning",
+    has ".lane.running.burning",
+  ].to_vec ()))
+
+tide_none : Scenario
+tide_none = scenario "none" "with nothing spent and no budget the heading says so and no line runs" (joined (timeline ()) ([
+    shows (text "#tl-tide" "burn $0.00/h · $0.00 in the window"),
+    lacks_node "#tl-budget",
+    lacks_node ".burning",
+  ].to_vec ()))
+
 pub area : Feature
 area =
   rules = [
@@ -235,5 +257,6 @@ area =
     rule "knots" "A lane's knots are its turns (zoomed in, their tool calls too): a press opens the session's card in place, the pointer shows a tip" ([open_knot (), tools (), lane_card (), tip ()].to_vec ()),
     rule "you" "The person's row: their waits tied to their threads, how fast they answer, and what waits on them at the now edge, answered by key" ([you_row (), you_allow (), you_always (), you_deny ()].to_vec ()),
     rule "collide" "Live sessions sharing a file or a branch cross where the last of them touched it: a conflict risk before any merge" ([collide_file (), collide_branch (), collide_none ()].to_vec ()),
+    rule "tide" "What the fleet spends: a tide along the axis, the budget across it, threads as thick as their burn" ([tide_spend (), tide_thick (), tide_none ()].to_vec ()),
   ].to_vec ()
   feature "timeline" "Timeline: the fleet through time" rules
