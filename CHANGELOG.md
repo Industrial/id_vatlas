@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.1
+
+### Fixes and other changes
+
+- fix(test): dependencies optimised in debug builds, so a flying camera's frames stay fast (#102) (e61029d)
+
 ## 0.17.0
 
 ### Breaking
