@@ -2,8 +2,7 @@ name: CI
 # The gate, on every push to main and every pull request:
 #   devenv     fmt, clippy -D warnings, tests (the headless screenshot among
 #              them), cargo package (devenv.nix `check`)
-#   bdd        the BDD scenarios (id_vbdd): fails on FAIL or XPASS, prints coverage;
-#              then the ones the egui shell passes, on it (`bdd-egui`)
+#   bdd        the BDD scenarios (id_vbdd): fails on FAIL or XPASS, prints coverage
 #   coverage   the tests under cargo-llvm-cov: a table per .vlt in the job
 #              summary, and a failure under the gate (bin/coverage)
 #   flake      nix flake check: the package with its tests
@@ -14,14 +13,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-
 permissions:
   contents: read
-
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
   devenv:
     runs-on: ubuntu-latest
@@ -36,7 +32,6 @@ jobs:
         env:
           CHECK_COVERAGE: "0"
           CHECK_BDD: "0"
-
   # The BDD scenarios on id_vbdd (devenv.nix `bdd`): fails on a problem in the
   # suite, a failure or an unexpected pass; the model's e2e coverage is
   # printed (and in the job summary), not gated until Phase C.
@@ -52,10 +47,6 @@ jobs:
           set -o pipefail
           mkdir -p target/vbdd
           devenv shell -- bdd 2>&1 | tee target/vbdd/report.txt
-      # The same scenarios on the egui shell: the ones it passes already
-      # (devenv.nix `bdd-egui`, docs/decisions/0003-egui.md).
-      - name: The egui shell's scenarios
-        run: devenv shell -- bdd-egui
       - name: The report in the job summary
         if: ${{ !cancelled() }}
         run: |
@@ -70,7 +61,6 @@ jobs:
           name: vbdd
           path: target/vbdd/
           if-no-files-found: ignore
-
   coverage:
     runs-on: ubuntu-latest
     steps:
@@ -87,7 +77,6 @@ jobs:
           name: coverage
           path: target/coverage/
           if-no-files-found: ignore
-
   flake:
     runs-on: ubuntu-latest
     steps:
@@ -95,7 +84,6 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - run: git ls-files -z "*.nix" | xargs -0 nix run nixpkgs#alejandra -- --check --quiet
       - run: nix flake check -L
-
   reproduce:
     runs-on: ubuntu-latest
     steps:
@@ -105,7 +93,6 @@ jobs:
         run: nix build .#default -L
       - name: Rebuild and compare (fails if the outputs differ)
         run: nix build .#default --rebuild -L
-
   gitleaks:
     runs-on: ubuntu-latest
     steps:

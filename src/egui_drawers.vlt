@@ -1,19 +1,482 @@
--- What the egui shell shows over everything in the window: the Lenses
--- drawer, History, the jump palette (⌘K). Package (c) of
--- docs/decisions/0003-egui.md ports them here (with the keys that are not
--- the bars', the desktop's notifications and the status: src/egui_shell.vlt);
--- until then a drawer's toggle is lit and nothing slides in.
+-- What the egui shell shows over the canvas: the card that says nothing is
+-- there, the Lenses drawer (the lenses with their counts, the saved ones
+-- and one being written, the kinds), History (src/egui_history.vlt) and
+-- the jump palette (src/egui_palette.vlt), in the Dioxus shell's order
+-- (src/ui.vlt: `empty_state`, `lens_drawer`, `history_drawer`, `palette`)
+-- and with its ids, classes and numbers (assets/atlas.css).
+--
+-- A drawer slides in from its edge as the state's motion says
+-- (src/motion.vlt, `drawer_offset`) and is cut to the canvas; what is under
+-- it takes no click. What a click does is one of the state's transitions,
+-- through the hub.
 
-import crate::egui_edge::Hub
-import crate::state::Atlas
+import crate::egui_box::{Part, Piece, piece, shown as put, size_of, word}
+import crate::egui_edge::{changed, read}
+import crate::egui_ids::{El, el, named, saying}
+import crate::egui_paint::{area, drawn}
+import crate::egui_shell::{Shell, classes, pick}
+import crate::icons::Icon
+import crate::lens::{Lens, lens_count, lens_name, lens_slug, lenses}
+import crate::model::Graph
+import crate::state::{Atlas, Drawer, ViewMode, needing, picked_lens, toggled_drawer, toggled_pin, with_status}
+import crate::theme::{accent, accentbg, accentline, amber, amberink, bg, faint, fg, line, line2, mute, panel, raised}
+import crate::wiring::{DeskTool, appended, desk_of, id_slug, lens_refused, lens_status}
 
--- The drawers and the palette in the window's `rect`, from the state; what
--- they do goes through the hub. Last: over the canvas and its overlays.
-pub shown : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
-shown _ui _hub _a _rect = ()
+-- What the + starts a lens from.
+pub template : &'static str
+template = "Name = show(X) :- kind(X, \"Agent\")."
 
-test "no drawer slides in yet"
+-- The drawer's width inside its padding (theme's drawer_w).
+inner_w : f64
+inner_w = crate::theme::drawer_w ()
+
+-- Everything over the canvas `canvas`, from the state; what it does goes
+-- through the shell's hub. Last: over the canvas and the bars.
+pub shown : &mut egui::Ui -> &mut Shell -> &Atlas -> egui::Rect -> ()
+shown ui shell a canvas =
+  empty_part ui shell a canvas
+  lens_part ui shell a canvas
+  history_part ui shell a canvas
+  crate::egui_palette::shown ui shell a canvas
+  ()
+
+empty_part : &mut egui::Ui -> &mut Shell -> &Atlas -> egui::Rect -> ()
+empty_part ui shell a canvas =
+  | a.mode == ViewMode::Graph && a.layout.bodies.is_empty () =
+    empty_card ui shell a canvas
+  ()
+
+-- The lens drawer while it is on screen; a lens being written is forgotten
+-- once it has gone.
+lens_part : &mut egui::Ui -> &mut Shell -> &Atlas -> egui::Rect -> ()
+lens_part ui shell a canvas =
+  | crate::state::drawer_shows a Drawer::Lenses =
+    lens_drawer ui shell a canvas
+  | _ =
+    shell.drafting := false
+    shell.was := (shell.was.0, false)
+  ()
+
+-- History while it is on screen; a scrub ends when it has gone.
+history_part : &mut egui::Ui -> &mut Shell -> &Atlas -> egui::Rect -> ()
+history_part ui shell a canvas =
+  | crate::state::drawer_shows a Drawer::History =
+    crate::egui_history::shown ui shell a canvas
+  | _ =
+    shell.scrub := None
+  ()
+
+-- A box nothing under it sees the pointer through: a click on it is its own
+-- (and nobody's), and the canvas takes no press there (`covers`).
+pub ground : &mut egui::Ui -> &mut Shell -> &str -> egui::Rect -> ()
+ground ui shell id rect =
+  _ = ui.interact rect (egui::Id::new (("vatlas-ground", id))) (egui::Sense::click_and_drag ())
+  shell.covers.push (rect.intersect (ui.clip_rect ()))
+  ()
+
+-- A soft shadow `blur` px wide under a box, moved by (dx, dy).
+pub shadow : &egui::Ui -> egui::Rect -> f64 -> f64 -> f64 -> f64 -> ()
+shadow ui r dx dy blur radius =
+  at = r.translate (egui::vec2 (dx as f32) (dy as f32))
+  ui.painter ().extend (drawn (ui.ctx ()) (&crate::scene::Mark::Shadow (f64::from at.min.x) (f64::from at.min.y) (f64::from (at.width ())) (f64::from (at.height ())) radius blur 0x00000073))
+  ()
+
+-- Pieces one under another from (x, y): the id clicked, and where the next
+-- one goes.
+pub stacked : &mut egui::Ui -> &[Piece] -> f64 -> f64 -> (Option String, f64)
+stacked ui ps x y = ps.iter ().fold ((None, y)) (\acc p -> stacked_one (&mut *ui) p x acc)
+
+stacked_one : &mut egui::Ui -> &Piece -> f64 -> (Option String, f64) -> (Option String, f64)
+stacked_one ui p x acc =
+  s = size_of (ui.ctx ()) p
+  hit = put ui p (area x acc.1 s.0 s.1)
+  (acc.0.or hit, acc.1 + s.1)
+
+-- How tall pieces one under another are.
+pub height_of : &egui::Context -> &[Piece] -> f64
+height_of ctx ps = (ps.iter ().map (\p -> (size_of ctx p).1)).sum ()
+
+-- A heading in small capitals spaced out (`.h`: 10.5 px, .09em apart),
+-- `wide` across.
+pub heading : &str -> f64 -> Piece
+heading t wide =
+  mut parts = (t.chars ().map (\c -> word (&c.to_string ()) 10.5 600 (faint ()))).collect () : Vec Part
+  parts.push Part::Grow
+  Piece {
+    wide = Some wide,
+    pad = (8.0, 1.0, 8.0, 5.0),
+    gap = 0.945,
+    ...piece (saying (el "" "div" "h") t) parts
+  }
+
+-- A button that is only an icon (`.btn.icon`), lit when `on`.
+pub icon_button : &str -> Icon -> bool -> Piece
+icon_button id i on = Piece {
+  wide = Some 30.0,
+  high = Some 30.0,
+  radius = 7.0,
+  fill = pick on (accentbg ()) (raised ()),
+  line = pick on (accentline ()) (line ()),
+  clicks = true,
+  ...piece (el id "span" (&classes "btn icon" on "on")) ([Part::Glyph i 14.0 (pick on (accent ()) (mute ()))].to_vec ())
+}
+
+-- The lens drawer ---------------------------------------------------------------
+
+-- The drawer's head: its title, the pin and the close.
+pub drawer_head : &Atlas -> Piece
+drawer_head a =
+  buttons = Piece {
+    gap = 4.0,
+    ...piece (el "" "span" "dbtns") ([Part::Sub (icon_button "drawer-pin" Icon::Pin a.pinned), Part::Sub (icon_button "drawer-close" Icon::Close false)].to_vec ())
+  }
+  Piece {
+    wide = Some (inner_w ()),
+    high = Some 30.0,
+    pad = (8.0, 0.0, 4.0, 0.0),
+    gap = 8.0,
+    ...piece (el "" "div" "dhead") ([word "Lenses and kinds" 13.0 600 (fg ()), Part::Grow, Part::Sub buttons].to_vec ())
+  }
+
+-- A row of the drawer (`.lens`, 32 high; `.kind`, 26): lit when `on`.
+row : El -> f64 -> bool -> Vec Part -> Piece
+row e high on parts = Piece {
+  wide = Some (inner_w ()),
+  high = Some high,
+  pad = (8.0, 2.0, 8.0, 0.0),
+  gap = 10.0,
+  radius = 7.0,
+  fill = pick on (accentbg ()) 0,
+  clicks = true,
+  ...piece e parts
+}
+
+-- How many wait on the person, in amber.
+pub badge : usize -> Piece
+badge n = Piece {
+  pad = (7.0, 1.0, 7.0, 1.0),
+  radius = 9.0,
+  fill = amber (),
+  ...piece (el "" "span" "badge") ([word (&n.to_string ()) 11.0 700 (amberink ())].to_vec ())
+}
+
+-- What a lens's row ends with: what waits on the person is a badge,
+-- Everything is no filter, the rest how many they show.
+lens_tail : &Graph -> usize -> Lens -> Vec Part
+lens_tail g need l =
+  | l == Lens::WaitingOnMe && need > 0 = [Part::Sub (badge need)].to_vec ()
+  | l == Lens::WaitingOnMe             = Vec::new ()
+  | l == Lens::Everything              = [word "no filter" 11.5 400 (faint ())].to_vec ()
+  | _                                  = [word (&(lens_count g l).to_string ()) 11.5 400 (faint ())].to_vec ()
+
+-- A lens's row: its icon and name, then how many it shows.
+pub lens_row : &Atlas -> &Graph -> usize -> Lens -> Piece
+lens_row a g need l =
+  on = l == a.lens
+  mut parts = [Part::Glyph (crate::nav::lens_icon l) 16.0 (pick on (accent ()) (mute ())), word (lens_name l) 13.0 400 (pick on (fg ()) (mute ())), Part::Grow].to_vec ()
+  parts.extend (lens_tail g need l)
+  row (el (&"drawer-lens-{lens_slug l}") "div" (&classes "lens" on "on")) 32.0 on parts
+
+-- A saved lens's row.
+pub saved_row : &Atlas -> usize -> &str -> Piece
+saved_row a i name =
+  on = a.lens == Lens::Custom (i as u32)
+  row (el (&"drawer-lens-saved-{i}") "div" (&classes "lens" on "on")) 32.0 on ([Part::Glyph Icon::Star 16.0 (pick on (accent ()) (mute ())), word name 13.0 400 (pick on (fg ()) (mute ())), Part::Grow].to_vec ())
+
+-- A kind's row: its icon, its name and how many there are.
+pub kind_row : &str -> &crate::model::Kind -> usize -> Piece
+kind_row label k n =
+  r = row (el (&"kind-{id_slug label}") "div" "kind") 26.0 false ([Part::Glyph (crate::icons::listed_kind_icon k) 14.0 (mute ()), word label 12.5 400 (mute ()), Part::Grow, word (&n.to_string ()) 11.5 400 (faint ())].to_vec ())
+  Piece {
+    clicks = false,
+    ...r
+  }
+
+-- The Saved heading's +: seen only while the pointer is over its section.
+pub add_button : bool -> Piece
+add_button seen =
+  parts =
+    | seen = [Part::Glyph Icon::Plus 12.0 (faint ())].to_vec ()
+    | _    = Vec::new ()
+  Piece {
+    wide = Some 16.0,
+    high = Some 16.0,
+    radius = 4.0,
+    clicks = true,
+    ...piece (el "drawer-add" "span" "add") parts
+  }
+
+-- Save lens (`.btn.small`).
+pub save_button : Piece
+save_button = Piece {
+  high = Some 26.0,
+  pad = (10.0, 0.0, 10.0, 0.0),
+  gap = 6.0,
+  radius = 7.0,
+  fill = raised (),
+  line = line (),
+  clicks = true,
+  ...piece (el "drawer-save" "span" "btn small") ([Part::Glyph Icon::Plus 14.0 (mute ()), word "Save lens" 12.0 400 (mute ())].to_vec ())
+}
+
+-- A text box's height (`.prompt`: 12 px, 6 px above and below, its outline).
+pub prompt_high : &egui::Context -> f64
+prompt_high ctx = (size_of ctx (&Piece {
+  pad = (8.0, 6.0, 8.0, 6.0),
+  ...piece (el "" "" "") ([word "Xg" 12.0 400 (fg ())].to_vec ())
+})).1 + 2.0
+
+-- A text box (`.prompt`) in `rect` holding `text`: the element `e` named
+-- with what it holds. Focused when `focus`. Its answer: what it holds now,
+-- and whether Enter or Esc let go of it.
+pub text_box : &mut egui::Ui -> &El -> egui::Rect -> String -> &str -> bool -> (String, bool, bool)
+text_box ui e rect text hint focus =
+  _ = ui.painter ().add (egui::Shape::Rect (egui::epaint::RectShape::new rect 7.0 (crate::egui_look::colour (bg ())) (crate::egui_paint::stroke 1.0 (line ())) egui::StrokeKind::Inside))
+  mut now = text
+  framed = ((((egui::TextEdit::singleline (&mut now)).id (egui::Id::new (("vatlas-text", e.id.as_str ())))).frame egui::Frame::NONE).margin (egui::Margin::symmetric 8 6)).font (crate::egui_look::font 12.0 400)
+  coloured = ((framed.text_color (crate::egui_look::colour (fg ()))).hint_text (egui::RichText::new hint)).desired_width ((rect.width () - 18.0).max 0.0)
+  resp = ui.put (rect.shrink 1.0) coloured
+  | focus =
+    resp.request_focus ()
+  gone = resp.lost_focus ()
+  entered = gone && ui.input (\i -> i.key_pressed egui::Key::Enter)
+  dropped = gone && ui.input (\i -> i.key_pressed egui::Key::Escape)
+  named ui rect (&saying (e.clone ()) (&now))
+  (now, entered, dropped)
+
+-- The lens drawer, as open as the motion says, over the canvas's left edge.
+lens_drawer : &mut egui::Ui -> &mut Shell -> &Atlas -> egui::Rect -> ()
+lens_drawer ui shell a canvas =
+  hub = shell.hub.clone ()
+  open = ((crate::state::drawer_now a).filter (\v -> v.0 == Drawer::Lenses)).map_or 1.0 (\v -> v.1)
+  x0 = f64::from canvas.min.x + crate::motion::drawer_offset Drawer::Lenses open
+  y0 = f64::from canvas.min.y
+  w = inner_w () + 24.0 + 1.0
+  h = f64::from (canvas.height ())
+  box_rect = area x0 y0 w h
+  all = ui.clip_rect ()
+  ui.set_clip_rect (all.intersect canvas)
+  shadow ui box_rect 16.0 0.0 40.0 0.0
+  _ = ui.painter ().add (egui::Shape::rect_filled box_rect 0.0 (crate::egui_look::colour (panel ())))
+  _ = ui.painter ().add (egui::Shape::line_segment ([crate::egui_paint::pos (x0 + w - 0.5) y0, crate::egui_paint::pos (x0 + w - 0.5) (y0 + h)]) (crate::egui_paint::stroke 1.0 (line ())))
+  ground ui shell "drawer-lenses" box_rect
+  -- Named as much of it as shows: off the canvas, it is hidden.
+  named ui (box_rect.intersect canvas) (&el "drawer-lenses" "div" "drawer")
+  x = x0 + 12.0
+  g = crate::state::shown a
+  need = needing a
+  writing = shell.drafting || !a.draft.is_empty ()
+  -- The head and the lenses.
+  head = put ui (&drawer_head a) (area x (y0 + 16.0) (inner_w ()) 30.0)
+  rows = ((lenses ()).into_iter ().map (\l -> lens_row a g need l)).collect () : Vec Piece
+  sec1 = stacked ui (&rows) x (y0 + 16.0 + 30.0 + 18.0)
+  -- The saved lenses, and one being written.
+  y2 = sec1.1 + 18.0
+  saved = ((a.saved.iter ().enumerate ()).map (\s -> saved_row a s.0 (&s.1.name))).collect () : Vec Piece
+  top2 = heading "SAVED" (inner_w ())
+  high2 = (size_of (ui.ctx ()) (&top2)).1 + height_of (ui.ctx ()) (&saved)
+  box_h = prompt_high (ui.ctx ())
+  extra =
+    | writing = 4.0 + box_h + 6.0 + 26.0
+    | _       = 0.0
+  seen = ui.rect_contains_pointer (area x y2 (inner_w ()) (high2 + extra))
+  sec2 = stacked ui (&([top2].to_vec ())) x y2
+  add = put ui (&add_button seen) (area (x + inner_w () - 4.0 - 16.0) (y2 - 2.0) 16.0 16.0)
+  listed = stacked ui (&saved) x sec2.1
+  focus = writing && !shell.was.1
+  typed =
+    | writing = Some (text_box ui (&el "drawer-draft" "input" "prompt") (area x (listed.1 + 4.0) (inner_w ()) box_h) (a.draft.clone ()) "" focus)
+    | _       = None
+  s = size_of (ui.ctx ()) (&save_button ())
+  save =
+    | writing = put ui (&save_button ()) (area x (listed.1 + 4.0 + box_h + 6.0) s.0 s.1)
+    | _       = None
+  -- The kinds.
+  y3 = y2 + high2 + extra + 18.0
+  mut sec3 = [heading "KINDS · ALL SHOWN" (inner_w ())].to_vec ()
+  sec3.extend ((crate::lens::kind_rows g).iter ().map (\k -> kind_row (&k.0) (&k.1) k.2))
+  _ = stacked ui (&sec3) x y3
+  ui.set_clip_rect all
+  shell.was := (shell.was.0, writing)
+  -- What was clicked or typed.
+  hit = (((head.or sec1.0).or add).or listed.0).or save
+  desk = desk_of (&hub.wiring.shared)
+  | (&typed) is Some t && t.0 != a.draft =
+    text = t.0.clone ()
+    changed (&hub) (move \n -> crate::nav::with_draft n (text.clone ()))
+  | (&typed) is Some t && t.1 =
+    changed (&hub) (\n -> saved_with (&desk) n)
+    shell.drafting := !(read (&hub)).draft.is_empty ()
+    -- Refused, the box keeps the text and the keys.
+    shell.was := (shell.was.0, !shell.drafting)
+  | (&typed) is Some t && t.2 =
+    changed (&hub) (\n -> crate::nav::with_draft n (String::new ()))
+    shell.drafting := false
+  | hit is Some id =
+    changed (&hub) (\n -> lens_clicked (&desk) n (id.as_str ()))
+    shell.drafting := drafting_after (id.as_str ()) shell.drafting (&read (&hub))
+  ()
+
+-- Whether a lens is being written after a click on `id`: the + starts one;
+-- Save lens ends it once it is saved.
+pub drafting_after : &str -> bool -> &Atlas -> bool
+drafting_after id was a =
+  | id == "drawer-add"  = true
+  | id == "drawer-save" = !a.draft.is_empty ()
+  | _                   = was
+
+-- What a click in the lens drawer does, by the element's id.
+pub lens_clicked : &DeskTool -> Atlas -> &str -> Atlas
+lens_clicked desk a id =
+  custom = ((id.strip_prefix "drawer-lens-saved-").and_then (\i -> (i.parse () : Result u32 std::num::ParseIntError).ok ())).map Lens::Custom
+  listed = (id.strip_prefix "drawer-lens-").and_then (\slug -> (lenses ()).into_iter ().find (\l -> lens_slug (*l) == slug))
+  | id == "drawer-pin"   = toggled_pin a
+  | id == "drawer-close" = toggled_drawer a Drawer::Lenses
+  | id == "drawer-add"   = crate::nav::with_draft a (template ().to_string ())
+  | id == "drawer-save"  = saved_with desk a
+  | custom is Some l     = picked_lens a l
+  | listed is Some l     = picked_lens a l
+  | _                    = a
+
+-- The lens being written, saved: into the state (and chosen) and onto the
+-- end of the desk's lens file; refused, the status bar says why.
+pub saved_with : &DeskTool -> Atlas -> Atlas
+saved_with desk a =
+  r = crate::nav::saved_draft (&a)
+  | r is Ok s =
+    text = crate::query::saved_text (&s)
+    written = ((desk.0.lens_file ()).ok_or_else (\-> "no config directory".to_string ())).and_then (\f -> appended (&f) (&text))
+    status = lens_status (&s.name) (&written)
+    with_status (crate::nav::added_lens a (s.clone ())) status
+  | _ = with_status a (lens_refused (&((r.err ()).unwrap_or_default ())))
+
+-- Nothing to show --------------------------------------------------------------
+
+-- The card in the canvas's middle when nothing is laid out: not connected,
+-- or a lens that matches nothing (with Clear filter).
+empty_card : &mut egui::Ui -> &mut Shell -> &Atlas -> egui::Rect -> ()
+empty_card ui shell a canvas =
+  card = empty_piece a
+  s = size_of (ui.ctx ()) (&card)
+  x = f64::from canvas.min.x + f64::from (canvas.width ()) / 2.0 - 180.0
+  y = f64::from canvas.min.y + f64::from (canvas.height ()) * 0.4
+  hit = put ui (&card) (area x y 360.0 s.1)
+  | hit.as_deref () == Some "empty-clear" =
+    changed (&shell.hub) (\n -> picked_lens n Lens::Everything)
+  ()
+
+-- The card: what it says, a line each, in a column 332 wide.
+pub empty_piece : &Atlas -> Piece
+empty_piece a =
+  nothing = (crate::state::shown a).nodes.is_empty ()
+  lines =
+    | nothing = [word "Not connected to vpilot" 13.0 600 (fg ()), word (&a.status) 12.0 400 (mute ())].to_vec ()
+    | _ = [word "Nothing matches this lens" 13.0 600 (fg ()), Part::Sub (crate::egui_shell::button (el "empty-clear" "span" "btn") ([word "Clear filter" 12.5 400 (fg ())].to_vec ()) false)].to_vec ()
+  rows = (lines.into_iter ().map (\p -> Part::Sub (left_row p))).collect () : Vec Part
+  Piece {
+    down = true,
+    wide = Some 360.0,
+    pad = (14.0, 14.0, 14.0, 14.0),
+    gap = 8.0,
+    radius = 11.0,
+    fill = raised (),
+    line = line2 (),
+    ...piece (el "empty" "div" "empty-card") rows
+  }
+
+-- A part at the start of a row 332 wide.
+left_row : Part -> Piece
+left_row p = Piece {
+  wide = Some 332.0,
+  ...piece (el "" "" "") ([p, Part::Grow].to_vec ())
+}
+
+@cfg test
+evening : Atlas
+evening = crate::egui_edge::read (&crate::egui_edge::quiet_hub "evening")
+
+@cfg test
+ids : &Piece -> Vec String
+ids p = (((crate::egui_box::elements p).into_iter ().map (\e -> e.id)).filter (\i -> !i.is_empty ())).collect ()
+
+-- A frame of the shell's overlays over a canvas of 400 × 200 with these
+-- events: for tests.
+@cfg test
+pub framed : &mut Shell -> &Atlas -> Vec egui::Event -> ()
+framed sh a events =
+  ctx = crate::egui_paint::fonts_ready ()
+  mut out = ctx.run_ui (egui::RawInput {
+    screen_rect = Some (egui::Rect::from_min_size egui::Pos2::ZERO (egui::vec2 400.0 200.0)),
+    events,
+    ...egui::RawInput::default ()
+  }) (\u -> shown u (&mut *sh) a (area 0.0 0.0 400.0 200.0))
+  out.textures_delta.clear ()
+  ()
+
+test "the drawer's rows: each lens with its count, what waits as a badge, Everything is no filter; the one shown is lit"
+  a = evening ()
+  g = crate::state::shown (&a)
+  all = lens_row (&a) g 1 Lens::Everything
+  assert_eq! \-> (all.el.id.clone (), all.el.classes.clone (), crate::egui_box::words_of (&all)) \-> ("drawer-lens-all".to_string (), "lens on".to_string (), "Everything no filter".to_string ())
+  waiting = lens_row (&a) g 1 Lens::WaitingOnMe
+  assert_eq! \-> (waiting.el.classes.clone (), crate::egui_box::words_of (&waiting)) \-> ("lens".to_string (), "Waiting on me 1".to_string ())
+  assert_eq! \-> crate::egui_box::words_of (&lens_row (&a) g 0 Lens::WaitingOnMe) \-> "Waiting on me"
+  assert! \-> (crate::egui_box::words_of (&lens_row (&a) g 0 Lens::RunningNow)).starts_with "Running now "
+  assert! \-> ids (&drawer_head (&a)) == ["drawer-pin", "drawer-close"]
+  assert_eq! \-> (icon_button "drawer-pin" Icon::Pin true).el.classes \-> "btn icon on"
+  assert_eq! \-> (heading "SAVED" 256.0).el.text \-> "SAVED"
+  assert_eq! \-> (saved_row (&a) 0 "Agents").el.id \-> "drawer-lens-saved-0"
+  assert_eq! \-> (kind_row "Agents" (&crate::model::Kind::Agent) 2).el.id \-> "kind-agents"
+  assert! \-> (add_button false).parts.is_empty ()
+  assert_eq! \-> (add_button true).parts.len () \-> 1
+
+test "a click in the drawer: the pin, the close, the +, a lens, a saved lens; a save appends to the lens file, or is refused"
+  a = crate::state::toggled_drawer (evening ()) Drawer::Lenses
+  d = crate::wiring::scripted_desk true None
+  pinned = lens_clicked (&d.0) (a.clone ()) "drawer-pin"
+  assert! \-> pinned.pinned
+  assert_eq! \-> (lens_clicked (&d.0) (a.clone ()) "drawer-close").drawer \-> None
+  drafted = lens_clicked (&d.0) (a.clone ()) "drawer-add"
+  assert_eq! \-> drafted.draft \-> template ()
+  assert! \-> drafting_after "drawer-add" false (&drafted)
+  assert! \-> !(drafting_after "drawer-lens-all" false (&drafted))
+  assert_eq! \-> (lens_clicked (&d.0) (pinned.clone ()) "drawer-lens-running").lens \-> Lens::RunningNow
+  assert_eq! \-> (lens_clicked (&d.0) (a.clone ()) "nobody") \-> a
+  -- No lens file: kept for this window.
+  agents = crate::nav::with_draft (a.clone ()) ("Agents = show(A) :- kind(A, \"Agent\").".to_string ())
+  kept = lens_clicked (&d.0) agents "drawer-save"
+  assert_eq! \-> (kept.saved.len (), kept.lens) \-> (1, Lens::Custom 0)
+  assert! \-> kept.status.contains "kept for this window"
+  assert! \-> !(drafting_after "drawer-save" true (&kept))
+  assert_eq! \-> (lens_clicked (&d.0) (kept.clone ()) "drawer-lens-saved-0").lens \-> Lens::Custom 0
+  refused = saved_with (&d.0) (crate::nav::with_draft (a.clone ()) ("nope".to_string ()))
+  assert! \-> refused.saved.is_empty () && refused.status.contains "write it as"
+  -- A lens file: the line is appended.
+  pid = std::process::id ()
+  dir = std::env::temp_dir ().join (&"vatlas-egui-lens-{pid}")
+  file = (dir.join "lenses").to_string_lossy ().to_string ()
+  f = crate::wiring::scripted_desk true (Some (file.clone ()))
+  wrote = saved_with (&f.0) (crate::nav::with_draft (a.clone ()) ("Files = show(F) :- kind(F, \"File\").".to_string ()))
+  assert! \-> wrote.status.contains "saved to"
+  assert! \-> ((std::fs::read_to_string (&file)).unwrap_or_default ()).contains "Files = "
+  _ = std::fs::remove_dir_all (&dir)
+
+test "nothing laid out: not connected says why; a lens that matches nothing offers Clear filter"
+  a = evening ()
+  card = empty_piece (&a)
+  assert_eq! \-> card.el.id \-> "empty"
+  assert! \-> (crate::egui_box::words_of (&card)).starts_with "Nothing matches this lens"
+  assert! \-> ids (&card) == ["empty", "empty-clear"]
+
+test "a frame with the lens drawer open names it and its rows; a lens written has its box and Save lens; closed, it is forgotten"
   hub = crate::egui_edge::quiet_hub "evening"
-  a = crate::egui_edge::read (&hub)
-  crate::egui_box::in_frame (\ui -> shown ui (&hub) (&a) (crate::egui_paint::area 0.0 0.0 400.0 200.0))
-  assert_eq! \-> crate::egui_edge::rev_of (&hub) \-> 1
+  changed (&hub) (\s -> crate::state::toggled_drawer s Drawer::Lenses)
+  changed (&hub) (\s -> crate::nav::with_draft s (template ().to_string ()))
+  mut sh = crate::egui_shell::shell_of (hub.clone ())
+  sh.drafting := true
+  a = crate::state::still (read (&hub))
+  framed (&mut sh) (&a) (Vec::new ())
+  assert! \-> sh.was.1
+  closed = crate::state::still (crate::state::toggled_drawer a Drawer::Lenses)
+  framed (&mut sh) (&closed) (Vec::new ())
+  assert! \-> !sh.drafting

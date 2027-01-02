@@ -1,21 +1,20 @@
 # The vatlas binary, built from Cargo.lock alone: no generated Cargo.nix, so a
 # dependency bump (equilibrium's, or anyone's) needs no regeneration step.
 #
-# Atlas opens a window through winit (Wayland, with X11 as the fallback) and
-# draws with wgpu (Vulkan, or GL), all loaded at run time with dlopen: the
-# wrapper puts those libraries on LD_LIBRARY_PATH. The GPU driver itself comes
-# from the host (/run/opengl-driver on NixOS).
+# The window is egui's (docs/decisions/0003-egui.md): eframe opens it through
+# winit (Wayland, with X11 as the fallback) and draws with glow (OpenGL), all
+# loaded at run time with dlopen: the wrapper puts those libraries on
+# LD_LIBRARY_PATH. The GPU driver itself comes from the host
+# (/run/opengl-driver on NixOS).
 {
   lib,
   rustPlatform,
   makeWrapper,
-  python3,
   aws-lc,
   pkg-config,
   cacert,
   wayland,
   libxkbcommon,
-  vulkan-loader,
   libGL,
   openssh,
   xorg,
@@ -24,7 +23,6 @@
   runtimeLibs = [
     wayland
     libxkbcommon
-    vulkan-loader
     libGL
     xorg.libX11
     xorg.libXcursor
@@ -47,15 +45,14 @@ in
       # builtins.fetchGit, so a bump needs no hash.
       allowBuiltinFetchGit = true;
     };
-    # python3: stylo (Blitz's CSS engine) generates code with it at build time.
     # aws-lc + pkg-config: rustls's crypto (through id_effect_platform's
     # reqwest). nixpkgs' cargo hook sets AWS_LC_SYS_USE_SYSTEM=1, so aws-lc-sys
     # finds and links this one (as nixpkgs' own crate override does).
-    nativeBuildInputs = [makeWrapper python3 pkg-config];
+    nativeBuildInputs = [makeWrapper pkg-config];
     buildInputs = [aws-lc];
     # The tests are the Voltaic `test` blocks: the pure core, the scripted
-    # source and vpilot, and a headless screenshot (vello_cpu, no GPU, no
-    # window, the embedded font).
+    # source and vpilot, and a headless screenshot (egui's CPU picture, no
+    # GPU, no window, the embedded font).
     doCheck = true;
     # The long texts' HTTP client (id_effect_platform's reqwest on rustls) loads
     # the system's root certificates when it is made, even for vpilot's plain

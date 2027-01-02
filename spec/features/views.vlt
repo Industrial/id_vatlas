@@ -33,7 +33,7 @@ crumbs_read t = shows (text "#crumbs" t)
 
 -- The evening demo, its camera settled on the fit: the graph, the whole fleet.
 fitted : Vec Step
-fitted = [given_fixture "evening", settle 300, sees "#node:agent:s2", zoom_reads "55%", has ".vb.v-graph.on", has ".vb.l-fleet.on"].to_vec ()
+fitted = [given_fixture "evening", settle 300, sees "#node:agent:s2", zoom_reads "76%", has ".vb.v-graph.on", has ".vb.l-fleet.on"].to_vec ()
 
 -- The view file, read now; `none` when there is none.
 const READ_VIEW : &str = "cat $ROOT/state-home/vatlas/view 2>/dev/null || echo none"
@@ -63,7 +63,7 @@ switch_click = scenario "click" "Columns takes the canvas's place, with none of 
     has ".vb.v-graph.on",
     lacks_node "#columns",
     sees "#node:agent:s2",
-    zoom_reads "55%",
+    zoom_reads "76%",
   ].to_vec ()))
 
 switch_key : Scenario
@@ -106,7 +106,7 @@ level_host = scenario "host" "Host frames the first host with sessions and selec
     lacks_node ".vb.l-fleet.on",
     crumbs_read "Everything / drakkar",
     has ".region.host.selected",
-    zoom_reads "67%",
+    zoom_reads "100%",
     sees "#node:agent:s1",
     sees "#node:agent:s2",
   ].to_vec ()))
@@ -131,7 +131,7 @@ level_session = scenario "session" "Session opens the session that waits longest
     settle 400,
     has ".vb.l-session.on",
     has ".card.agent.waiting.open",
-    crumbs_read "Everything / drakkar / slot 2 / vgateway: refuse expired logins",
+    crumbs_read "Everything / drakkar / vgateway: refuse expired logins",
     zoom_reads "100%",
     sees "#hot:allow:perm:s2/2",
     clicks (&["level.fleet"]) "#level-fleet",
@@ -154,17 +154,17 @@ level_session_selected = scenario "session-selected" "with a session selected, S
     settle 400,
     has ".vb.l-session.on",
     has ".card.agent.running.open",
-    crumbs_read "Everything / drakkar / slot 1 / vpilot: transcript facts",
+    crumbs_read "Everything / drakkar / vpilot: transcript facts",
   ].to_vec ()))
 
 level_wheel : Scenario
 level_wheel = scenario "wheel" "the wheel still zooms, and the control follows: closer in is Host, fit is Fleet again" (joined (fitted ()) ([
     act (&["canvas.wheel@=zooms"]) (wheel "#canvas" (-1) false),
-    zoom_reads "61%",
+    zoom_reads "83%",
     has ".vb.l-host.on",
     lacks_node ".vb.l-fleet.on",
     clicks (&["zoom.fit"]) "#zoom-fit",
-    zoom_reads "55%",
+    zoom_reads "76%",
     has ".vb.l-fleet.on",
   ].to_vec ()))
 
@@ -230,6 +230,18 @@ arrows = scenario "arrows" "session to repository to branch to file: a repositor
     lacks_node "#link:agent:c1>branch:id_vatlas/agent/v01-work",
     lacks_node "#link:repo:id_vatlas>file:id_vatlas/src/part1.vlt",
     lacks_node "#link:agent:c2>repo:id_vatlas",
+  ].to_vec ()))
+
+-- c1 opened PR #71, of id_vatlas; PR #73 is of a repository vatlas does
+-- not know.
+prs : Scenario
+prs = scenario "prs" "a pull request is in the chain under its repository, as a branch is: an arrow from the repository to it; one of a repository vatlas does not know stays elsewhere" (joined (crowded ()) ([
+    sees "#node:pr:71",
+    sees "#link:repo:id_vatlas>pr:71",
+    lacks_node "#link:agent:c1>pr:71",
+    lacks_node "#link:branch:id_vatlas/agent/v01-work>pr:71",
+    sees "#node:pr:73",
+    lacks_node "#link:repo:id_vatlas>pr:73",
   ].to_vec ()))
 
 lit : Scenario
@@ -307,7 +319,12 @@ summary = scenario "summary" "far out a host is its summary: who waits, how many
     settle 300,
     clicks (&["zoom.out"]) "#zoom-out",
     settle 300,
-    zoom_reads "28%",
+    -- (The fit is closer with one list a host: changes/0707-host-list.)
+    clicks (&["zoom.out"]) "#zoom-out",
+    settle 300,
+    clicks (&["zoom.out"]) "#zoom-out",
+    settle 300,
+    zoom_reads "25%",
     has ".vb.l-fleet.on",
     shows (contains "drakkar"),
     shows (contains "1 waiting"),
@@ -320,7 +337,7 @@ area =
   rules = [
     rule "switch" "The view switch, first in the top bar: the graph, or the columns; V is its key; the choice is kept" ([switch_click (), switch_key (), switch_kept ()].to_vec ()),
     rule "level" "Fleet, Host, Session: the bar's control flies to that level of detail and shows where the camera is" ([level_host (), level_host_selected (), level_session (), level_session_selected (), level_wheel ()].to_vec ()),
-    rule "chain" "What live sessions use is a chain right of their host's sessions: repositories, branches, files, an arrow from each to the next; what no session uses is not listed" ([used_only (), chain_evening (), arrows (), lit (), far ()].to_vec ()),
+    rule "chain" "What live sessions use is a chain right of their host's sessions: repositories, branches (and pull requests), files, an arrow from each to the next; what no session uses is not listed" ([used_only (), chain_evening (), arrows (), prs (), lit (), far ()].to_vec ()),
     rule "files" "A long column of files is rows by folder" ([files_by_folder ()].to_vec ()),
     rule "fleet" "Far out a host is its summary" ([summary ()].to_vec ()),
   ].to_vec ()

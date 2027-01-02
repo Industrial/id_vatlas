@@ -1,6 +1,5 @@
--- What every shell is given and what it shares with its painter and its
--- driver, whichever shell it is (the Dioxus one, src/ui.vlt; the egui one,
--- src/egui_shell.vlt): the wiring (`Wiring`), the shared state (`Shared`),
+-- What the window is given and what it shares with its painter and its
+-- driver (src/egui_shell.vlt): the wiring (`Wiring`), the shared state (`Shared`),
 -- the desk (notifications, the clipboard, the lens and view files), and the
 -- decisions that are no shell's own: what a key does (`shortcut`), the
 -- status bar's hint and what counts as an error, a wheel over the canvas,
@@ -201,7 +200,7 @@ pub data Wiring
   pub live     bool
   -- Where motion and timers get their time (src/clock.vlt).
   pub clock    crate::clock::ClockTool
-  -- Driven by the test driver (src/driver.vlt): motion on, wheels from its
+  -- Driven by the test driver (src/egui_driver.vlt): motion on, wheels from its
   -- queue, no desktop notifications, History in UTC.
   pub driven   bool
 
@@ -303,9 +302,8 @@ test "the same failure twice is shown and logged twice; a status seen once is no
   ok = with_status two ("Send prompt on s1: sent".to_string ())
   assert_eq! \-> fresh_error (&seen) ok.said (&ok.status) \-> None
 
--- A wheel turned or a pinch over the canvas. Blitz 0.2 gives the page no
--- wheel data (`onwheel` panics), so the window (src/app.vlt) takes it from
--- winit before Blitz does and offers it here: where (canvas px), how many
+-- A wheel turned or a pinch over the canvas, as the window reads it from
+-- egui's events (src/egui_canvas.vlt, `turn_of`): where (canvas px), how many
 -- notches (up is positive; a pinch as the notches of its factor), and
 -- whether it only zooms (Ctrl held, a pinch).
 @derive Debug Clone Copy PartialEq
@@ -353,9 +351,10 @@ test "a label in an id is lower case, its words joined"
   assert_eq! \-> id_slug "Pull requests" \-> "pull-requests"
   assert_eq! \-> id_slug "Host" \-> "host"
 
--- A status that is an error (a failed or refused command, a lost source).
+-- A status that is an error (a failed or refused command, a lost source, a
+-- start with no free slot).
 pub is_error : &str -> bool
-is_error s = s.contains ("failed") || s.contains ("refused") || s.starts_with ("no ")
+is_error s = s.contains ("failed") || s.contains ("refused") || s.starts_with ("no ") || s.starts_with ("No free VM slot")
 
 -- The status for a long text the source could not give: an error, so the
 -- status bar shows it (the chat keeps "…" in its place).
@@ -387,6 +386,9 @@ test "a rewind the source could not answer is an error the status bar shows"
 test "a long text that could not be fetched is an error the status bar shows"
   assert! \-> is_error (&blob_failed "ab12" "Unreachable(HTTP 404)")
   assert! \-> (blob_failed "ab12" "x").starts_with "blob ab12 failed"
+
+test "a host's add button with no free slot is an error the status bar shows"
+  assert! \-> is_error (&crate::columns::no_slot_line "muninn")
 
 -- The error to show for a status, given the last one seen (its number and
 -- text): one that is an error and was not seen, by number or text.
@@ -480,7 +482,7 @@ test "a shared state whose holder died: nothing is published, kept or taken off,
 
 -- A desk that records what it is asked, with what it was asked.
 @cfg test
-scripted_desk : bool -> Option String -> (DeskTool, Arc (Mutex (Vec String)))
+pub scripted_desk : bool -> Option String -> (DeskTool, Arc (Mutex (Vec String)))
 scripted_desk shows lenses =
   asked = Arc::new $ Mutex::new $ Vec::new ()
   desk = DeskTool $ Arc::new ScriptedDesk {
@@ -491,7 +493,7 @@ scripted_desk shows lenses =
   (desk, asked)
 
 @cfg test
-asked_now : &Arc (Mutex (Vec String)) -> Vec String
+pub asked_now : &Arc (Mutex (Vec String)) -> Vec String
 asked_now asked = (asked.lock ().map (\a -> a.clone ())).unwrap_or_default ()
 
 test "a scripted desk records what it is asked and answers every notification as it was told"

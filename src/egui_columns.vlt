@@ -35,7 +35,7 @@ keys_line = "← → between columns · ↑ ↓ within · Enter picks"
 pub shown : &mut egui::Ui -> &Hub -> &Atlas -> egui::Rect -> ()
 shown ui hub a rect =
   shared = hub.wiring.shared.clone ()
-  (column_keys ui a).iter ().for_each (\k -> changed hub (\s -> crate::columns::keyed (&shared) s k))
+  (column_keys ui a).iter ().for_each (\k -> key_pressed hub (&shared) k)
   now = read hub
   x = f64::from rect.min.x
   y = f64::from rect.min.y
@@ -344,7 +344,9 @@ tick v stale = Piece {
 }
 
 -- One column in `r`: its heading, the host's card over the sessions, its
--- rows from the top (what does not fit is cut). The row clicked, if any.
+-- rows from the top (what does not fit is cut), New session last: under
+-- the sessions, at the column's foot when they fill it. The row clicked,
+-- if any.
 column_shown : &mut egui::Ui -> &Atlas -> &Chain -> usize -> egui::Rect -> Option (usize, Row)
 column_shown ui a picks col r =
   list = rows_in a picks col
@@ -363,9 +365,19 @@ column_shown ui a picks col r =
   top = card_shown ui card x (y + 34.0) cw
   _ = none_shown ui (col == 0 && list.is_empty ()) x (top + 6.0) (cw - 9.0)
   ctx = ui.ctx ().clone ()
-  laid = ((list.iter ()).enumerate ()).fold ((top + 6.0, None)) (\acc p -> row_laid (&mut *ui) (&ctx) col (focus && p.0 == at) x (cw - 9.0) acc p.1)
+  fresh = ((list.last ()).filter (\l -> l.what == What::Fresh)).cloned ()
+  items = list.len () - fresh.iter ().count ()
+  foot = f64::from r.max.y - fresh_high (&ctx) (fresh.as_ref ()) col (cw - 9.0)
+  ui.set_clip_rect (all.intersect (r.intersect (area x y cw (foot - y))))
+  laid = (((list.iter ()).take items).enumerate ()).fold ((top + 6.0, None)) (\acc p -> row_laid (&mut *ui) (&ctx) col (focus && p.0 == at) x (cw - 9.0) acc p.1)
+  ui.set_clip_rect (all.intersect r)
+  last = (fresh.as_ref ()).map (\f -> row_laid (&mut *ui) (&ctx) col (focus && items == at) x (cw - 9.0) ((laid.0.min foot), None) f)
   ui.set_clip_rect all
-  laid.1.map (\row -> (col, row))
+  ((laid.1.or ((last.and_then (\l -> l.1)))).map (\row -> (col, row)))
+
+-- How much of a column's foot New session takes (its row, 6 under it).
+fresh_high : &egui::Context -> Option (&Row) -> usize -> f64 -> f64
+fresh_high ctx fresh col wide = (fresh.map (\f -> (size_of ctx (&row_piece ctx f col false wide)).1 + 8.0)).unwrap_or 0.0
 
 col_class : usize -> bool -> String
 col_class col focus =
@@ -507,10 +519,25 @@ diff_colour t =
   | t.starts_with "-" = red ()
   | _                 = mute ()
 
--- A row clicked: the pick (`columns::chosen`, the form prefilled when it opens).
+-- A row clicked: the pick (`columns::chosen`); New session starts one.
 rows_clicked : &Hub -> &Arc (Mutex Shared) -> Option (usize, Row) -> ()
 rows_clicked hub shared hit =
-  | hit is Some (col, row) = changed hub (\s -> chosen shared s col (&row))
+  | hit is Some (col, row) = row_pressed hub shared col (&row)
+  ()
+
+pub row_pressed : &Hub -> &Arc (Mutex Shared) -> usize -> &Row -> ()
+row_pressed hub shared col row =
+  changed hub (\s -> chosen shared s col row)
+  | row.what == What::Fresh = crate::egui_acts::new_session hub (&row.id)
+  ()
+
+-- A key of the columns': where the keys go (`columns::keyed`); Enter on New
+-- session starts one.
+pub key_pressed : &Hub -> &Arc (Mutex Shared) -> &str -> ()
+key_pressed hub shared k =
+  fresh = crate::columns::fresh_under (&read hub) k
+  changed hub (\s -> crate::columns::keyed shared s k)
+  | fresh is Some h = crate::egui_acts::new_session hub (&h)
   ()
 
 -- A button of the pane clicked: Back to the chat and Cancel close what the
@@ -610,9 +637,18 @@ test "the view in a frame: the columns, then the pane as the state says: none pi
   rows_clicked (&hub) (&hub.wiring.shared) None
   rows_clicked (&hub) (&hub.wiring.shared) (Some ((0, m)))
   framed (&hub)
+  -- New session on mimir, which has no slot: the status bar says so, no form opens.
   fresh = ((crate::columns::rows (&read (&hub)) 1).into_iter ().find (\r -> r.what == What::Fresh)).expect "New session"
   rows_clicked (&hub) (&hub.wiring.shared) (Some ((1, fresh)))
+  assert! \-> (read (&hub)).status.contains "No free VM slot on mimir"
+  assert_eq! \-> (read (&hub)).cols.pane \-> Pane::Chat
+  -- Enter on it, the same.
+  said = (read (&hub)).said
+  key_pressed (&hub) (&hub.wiring.shared) "enter"
+  assert! \-> (read (&hub)).said > said
+  key_pressed (&hub) (&hub.wiring.shared) "up"
   framed (&hub)
+  changed (&hub) (\s -> crate::columns::formed s)
   pane_clicked (&hub) (Some "cols-start".to_string ())
   pane_clicked (&hub) (Some "cols-cancel".to_string ())
   pane_clicked (&hub) None

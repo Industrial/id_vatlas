@@ -64,19 +64,13 @@ rewind it, and lets you answer what is waiting for you.
   reconnecting (both drawn the target's offline way), the hints; an error
   replaces the hints in red for 6 s, then goes to History's log.
 
-No webview and no JavaScript: the shell is [Dioxus
-Native](https://github.com/DioxusLabs/blitz) (Blitz), and the canvas is our
-own [Vello](https://github.com/linebender/vello) scene painted where Blitz's custom
-paint hook puts the canvas. Written in
+No webview and no JavaScript: the window is [egui](https://github.com/emilk/egui)
+on OpenGL (glow), and the canvas is our own display list painted into it
+([docs/decisions/0003-egui.md](docs/decisions/0003-egui.md)). Written in
 [Voltaic](https://github.com/Industrial/voltaic) on
-[id_effect](https://github.com/Industrial/id_effect).
-
-The shell is moving to [egui](https://github.com/emilk/egui) on OpenGL (glow),
-written in Voltaic like the rest
-([docs/decisions/0003-egui.md](docs/decisions/0003-egui.md)). Both are built;
-`--shell egui` opens the new one, which so far has the bars and the Graph
-view, read-only with pan and zoom. Dioxus is the default until the port is
-whole.
+[id_effect](https://github.com/Industrial/id_effect), the window included.
+The Dioxus Native shell it replaced was removed after v0.16; that tag is
+the way back.
 
 ## Screenshots
 
@@ -98,7 +92,7 @@ What is left is either on purpose or out of reach, and each item is listed in
 folded *Details* row (the spec asks for it, the picture predates it), History
 rewound to the request's real time (so the status bar says *As of*), counts
 computed from the demo graph where the picture's are illustrative, the
-minimap's true viewport, Blitz's missing tabular digits, and 1 px glyph
+minimap's true viewport, the missing tabular digits, and 1 px glyph
 anti-aliasing.
 
 ![Target (left) and Atlas 0.9 (right): the main board](docs/screenshots/vs-target-main.png)
@@ -206,14 +200,12 @@ Atlas depends on id_effect_graph as a git dependency until id_effect 0.14 is
 on crates.io, so releases from v0.2.0 are GitHub-only (the binary, an SBOM);
 `cargo install id_vatlas` stays at 0.1.0 until then.
 
-The window renders on the CPU by default: Blitz's shell and the canvas are
-one vello_cpu scene shown through a softbuffer surface (Wayland shared
-memory), so Atlas never creates a GPU device. Vello's GPU compute hung an
-amdgpu/radv desktop (Mesa 26.3, a gfx ring timeout and a lost device), so the
-wgpu window is opt-in: `vatlas --gpu`, on machines where it is known to work.
-On NixOS the GPU driver then comes from `/run/opengl-driver`; the package's
-wrapper adds the libraries winit and wgpu load (Wayland, xkbcommon, Vulkan,
-GL).
+The window is eframe's on glow (OpenGL), never wgpu: Vello's GPU compute
+hung an amdgpu/radv desktop (Mesa 26.3, a gfx ring timeout and a lost
+device), and plain OpenGL has not. A screenshot and the test driver draw on
+the CPU, with no window and no GPU. On NixOS the GPU driver comes from
+`/run/opengl-driver`; the package's wrapper adds the libraries winit and
+glow load (Wayland, xkbcommon, GL, X11).
 
 To try the window without touching a desktop's GPU, run it inside a
 headless Weston with its CPU renderer:

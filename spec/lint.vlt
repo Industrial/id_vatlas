@@ -193,6 +193,27 @@ key_matched line i =
 window_hooks : &str -> Vec String
 window_hooks line = [prefixed "wheel " (after_all line "MouseScrollDelta::" false), when (line.contains "WindowEvent::PinchGesture") (one "pinch")].concat ()
 
+-- The egui shell's ways in (src/egui_*.vlt): an element clicked, by its id
+-- (`| id == "view-graph"`: `click view-graph`; `id.starts_with "hot:"` or
+-- `id.strip_prefix "hot:"`:
+-- `click hot:`); a key by the name the shell gives it (`| name == "cmd+k"`:
+-- `key cmd+k`); the pointer's and the wheel's events (`egui::Event::
+-- PointerMoved`: `pointer moved`, `PointerButton`: `pointer button`,
+-- `MouseWheel`: `wheel Line`, or `wheel Point` for a touchpad's,
+-- `Zoom`: `pinch`); typed text (`egui::Event::Text`: `text`); a text box
+-- (`text_box`, `TextEdit`: `input`).
+egui_hooks : &str -> &str -> Vec String
+egui_hooks file line =
+  name = ((file.rsplit '/').next ()).unwrap_or ""
+  clicks = [after_all line "id == \"" true, after_all line "id.starts_with \"" true, after_all line "id.strip_prefix \"" true].concat ()
+  wheel =
+    | line.contains "egui::MouseWheelUnit::Point" = one "wheel Point"
+    | line.contains "egui::Event::MouseWheel"     = one "wheel Line"
+    | _                                           = Vec::new ()
+  made = line.contains "(egui::Event::" || line.contains "= egui::Event::" || line.contains "[egui::Event::"
+  events = when (line.contains "is egui::Event::") ([when (line.contains "egui::Event::PointerMoved") (one "pointer moved"), when (line.contains "egui::Event::PointerButton") (one "pointer button"), wheel, when (line.contains "egui::Event::Zoom") (one "pinch"), when (line.contains "egui::Event::Text") (one "text")].concat ())
+  boxes = when (line.contains "egui::TextEdit::" && !made) (one "input")
+  when (name.starts_with "egui_" && name != "egui_driver.vlt") ([prefixed "click " clicks, prefixed "key " (after_all line "name == \"" true), events, boxes].concat ())
 -- The hotspots drawn on a line: `"allow:{…}"` where a `Hot` is made.
 hots_in : &str -> Vec String
 hots_in line =
@@ -255,7 +276,7 @@ cli_hooks file line =
 
 -- The hooks on one line of `file`, in the definition `func`.
 pub hooks_on : &str -> &str -> &str -> Vec String
-hooks_on file func line = [dom_hooks line, key_hooks line, window_hooks line, prefixed "hot " (hots_in line), prefixed "notify " (after_all line ".action(\"" true), graph_hooks file line, vpilot_hooks file line, change_hooks file func line, prefixed "source " (after_all line ".source.0." false), prefixed "rpc Pilot." (after_all line ">(\"Pilot." false), timer_hooks line, anim_hooks file line, cli_hooks file line].concat ()
+hooks_on file func line = [dom_hooks line, key_hooks line, window_hooks line, egui_hooks file line, prefixed "hot " (hots_in line), prefixed "notify " (after_all line ".action(\"" true), graph_hooks file line, vpilot_hooks file line, change_hooks file func line, prefixed "source " (after_all line ".source.0." false), prefixed "rpc Pilot." (after_all line ">(\"Pilot." false), timer_hooks line, anim_hooks file line, cli_hooks file line].concat ()
 
 -- Whether a line is a comment (Voltaic's or Rust's).
 comment : &str -> bool
@@ -300,7 +321,7 @@ defined_in file text = (((places text).into_iter ().filter (\p -> !p.in_test && 
 pub kind_of_hook : &str -> Option Kind
 kind_of_hook h =
   head = ((h.split ' ').next ()).unwrap_or ""
-  handler = ["key", "shortcut", "wheel", "pinch", "hot", "notify"].to_vec ()
+  handler = ["key", "shortcut", "wheel", "pinch", "hot", "notify", "click", "pointer", "text", "input"].to_vec ()
   event = ["kind", "edge", "lit", "link", "vpilot-state", "watch", "change", "source", "rpc"].to_vec ()
   timer = ["sleep", "spaced", "timeout", "io-timeout"].to_vec ()
   cli = ["flag", "fleet", "env"].to_vec ()
@@ -494,6 +515,42 @@ strings xs = (xs.iter ().map (\s -> s.to_string ())).collect ()
 test "the lint finds handlers, keys and timers by definition, and skips test code"
   found = found_in "src/ui.vlt" (sample ())
   assert_eq! \-> hooks_found (&found) \-> strings (&["app onclick", "app onclick", "app oninput", "keyed key Escape", "keyed key cmd+k", "waited sleep"])
+
+@cfg test
+egui_sample : &'static str
+egui_sample = """-- the egui shell
+clicked : Atlas -> &str -> Atlas
+clicked a id =
+  | id == "back" || id == "forward" = a
+  | (id.strip_prefix "crumb-") is Some n = a
+  | _ = a
+
+keyed : Atlas -> &str -> Atlas
+keyed a name =
+  | name == "cmd+k" = a
+  | _ = a
+
+turned : &egui::Event -> bool
+turned e =
+  | e is egui::Event::MouseWheel {{ unit, .. }} && *unit == egui::MouseWheelUnit::Point = true
+  | e is egui::Event::MouseWheel {{ .. }} = true
+  | e is egui::Event::Zoom f = true
+  | e is egui::Event::PointerMoved p = true
+  | _ = false
+
+boxed : String -> ()
+boxed s =
+  _ = egui::TextEdit::singleline (&mut s)
+  made = [egui::Event::PointerMoved (egui::pos2 0.0 0.0)]
+  ()
+"""
+
+test "the lint reads the egui shell's clicks by id, its keys by name, the pointer's and the wheel's events and its text boxes, only in src/egui_*.vlt"
+  found = found_in "src/egui_shell.vlt" (egui_sample ())
+  assert_eq! \-> hooks_found (&found) \-> strings (&["clicked click back", "clicked click forward", "clicked click crumb-", "keyed key cmd+k", "turned wheel Point", "turned wheel Line", "turned pinch", "turned pointer moved", "boxed input"])
+  assert! \-> (found_in "src/app.vlt" (egui_sample ())).is_empty ()
+  assert! \-> (found_in "src/egui_driver.vlt" (egui_sample ())).is_empty ()
+  assert_eq! \-> kind_of_hook "click back" \-> Some Kind::Handler
 
 test "an entry names one handler by its needle; a missing, stale or ambiguous one is a problem"
   found = found_in "src/ui.vlt" (sample ())

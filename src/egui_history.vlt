@@ -1,0 +1,477 @@
+-- History in the egui shell: a lane per host over the chosen window, the
+-- playhead where the graph is shown, its tooltip on the event it names and
+-- the errors the status bar showed (src/ui.vlt's `history_drawer`,
+-- assets/atlas.css's `.hist`).
+--
+-- The playhead is dragged, or the lanes pressed: the graph rewinds there
+-- (once per minute moved while it is dragged); let go at the end of the
+-- track, it is live again; let go elsewhere, the scrub ends where it was.
+-- What the pointer did is read from the frame's events in order (a click is
+-- a press and a release in one frame) and folded in `scrubbed`, a pure
+-- function; a rewind is an id_effect effect on the source (`rewind`), its
+-- answer dropped when a newer one was asked for since.
+
+import std::sync::{Arc, Mutex}
+
+import id_effect::Exit
+
+import crate::common::SourceError
+import crate::egui_box::{Part, Piece, piece, shown as put, size_of, word}
+import crate::egui_drawers::{ground, icon_button, shadow}
+import crate::egui_edge::{Hub, changed, launched}
+import crate::egui_ids::{el, named}
+import crate::egui_paint::{area, pos, stroke}
+import crate::egui_shell::{Shell, classes, pick}
+import crate::history::{Lane, Span, frac, marker_left, next_ask, snapped, span_name, span_slug, spans, still_asked}
+import crate::icons::Icon
+import crate::model::Graph
+import crate::scene::mono
+import crate::state::{Atlas, Drawer, live, rewound, toggled_drawer, with_span, with_status}
+import crate::theme::{accent, accentbg, amberline, faint, fg, green, line, line2, mute, panel, raised, red}
+
+-- What the pointer did, in window pixels.
+@derive Debug Clone Copy PartialEq
+pub data Move
+  = Down f64 f64
+  | Moved f64 f64
+  | Up f64 f64
+
+-- What a scrub asks for: the graph as of a time, or live again.
+@derive Debug Clone Copy PartialEq
+pub data Ask
+  = Rewind i64
+  | Live
+
+-- The track in window pixels: where 0 is and how wide (0 to 1 across), the
+-- lanes' box (left, top, right, bottom), and the window's times.
+@derive Debug Clone Copy PartialEq
+pub data Track
+  pub left  f64
+  pub width f64
+  pub lanes (f64, f64, f64, f64)
+  pub lo    i64
+  pub hi    i64
+
+-- Where on the track (0 to 1) a point `x` is.
+pub at_x : &Track -> f64 -> f64
+at_x t x = ((x - t.left) / t.width).clamp 0.0 1.0
+
+-- The time at `f` (0 to 1) across the window.
+pub time_of : &Track -> f64 -> i64
+time_of t f = t.lo + (((t.hi - t.lo) as f64) * f) as i64
+
+inside : &Track -> f64 -> f64 -> bool
+inside t x y = x >= t.lanes.0 && x <= t.lanes.2 && y >= t.lanes.1 && y <= t.lanes.3
+
+-- The frame's moves folded into the scrub: where the playhead is dragged
+-- (None when it is not), the last time asked for, and what is asked.
+pub scrubbed : &Track -> &[Lane] -> (Option f64, Option i64) -> &[Move] -> (Option f64, Option i64, Vec Ask)
+scrubbed t ls start moves = moves.iter ().fold ((start.0, start.1, Vec::new ())) (\acc m -> scrub_step t ls acc m)
+
+scrub_step : &Track -> &[Lane] -> (Option f64, Option i64, Vec Ask) -> &Move -> (Option f64, Option i64, Vec Ask)
+scrub_step t ls acc m =
+  tol = 18.0 / t.width
+  mut asks = acc.2.clone ()
+  | m is Move::Down x y && inside t (*x) (*y) = (Some (snapped ls (at_x t (*x)) tol), acc.1, asks)
+  | m is Move::Moved x _y && acc.0.is_some () =
+    f = at_x t (*x)
+    at = time_of t f
+    | f < 0.999 && acc.1.is_none_or (\p -> (p - at).abs () >= 60000) =
+      asks.push (Ask::Rewind at)
+      (Some f, Some at, asks)
+    | _ = (Some f, acc.1, asks)
+  | m is Move::Up x y && acc.0.is_some () && inside t (*x) (*y) =
+    f = snapped ls (at_x t (*x)) tol
+    | f >= 0.999 =
+      asks.push Ask::Live
+      (None, acc.1, asks)
+    | _ =
+      at = time_of t f
+      asks.push (Ask::Rewind at)
+      (None, Some at, asks)
+  | m is Move::Up _x _y && acc.0.is_some_and (\f -> f >= 0.999) =
+    asks.push Ask::Live
+    (None, acc.1, asks)
+  | m is Move::Up _x _y = (None, acc.1, asks)
+  | _ = (acc.0, acc.1, asks)
+
+-- A pointer event as a move of the primary button's.
+pub move_of : &egui::Event -> Option Move
+move_of e =
+  | e is egui::Event::PointerButton { pos, button, pressed, .. } && *button == egui::PointerButton::Primary && *pressed = Some (Move::Down (f64::from pos.x) (f64::from pos.y))
+  | e is egui::Event::PointerButton { pos, button, .. } && *button == egui::PointerButton::Primary = Some (Move::Up (f64::from pos.x) (f64::from pos.y))
+  | e is egui::Event::PointerMoved p = Some (Move::Moved (f64::from p.x) (f64::from p.y))
+  | _ = None
+
+-- The next rewind's number, taken.
+bumped : &Arc (Mutex u64) -> u64
+bumped asked =
+  | asked.lock () is Ok held =
+    mut n = held
+    *n := next_ask (*n)
+    *n
+  | _ = 0
+
+-- Rewind to `t`: the source asked for the graph as of then; its answer is
+-- shown only if nothing was asked since.
+pub rewind : &Hub -> &Arc (Mutex u64) -> i64 -> ()
+rewind hub asked t =
+  ticket = bumped asked
+  into = hub.clone ()
+  held = asked.clone ()
+  launched (((hub.wiring.source.0.as_of t).exit ()).map (move \e -> rewound_to (&into) (&held) ticket t e))
+  ()
+
+-- A rewind's answer: the graph then, or why not in the status bar; dropped
+-- when a newer rewind, or live, came since.
+pub rewound_to : &Hub -> &Arc (Mutex u64) -> u64 -> i64 -> Exit Graph SourceError -> ()
+rewound_to hub asked ticket t e =
+  last = (asked.lock ().map (\n -> *n)).unwrap_or 0
+  r = e.into_result ()
+  | !still_asked ticket last = ()
+  | r is Ok g =
+    past = g.clone ()
+    changed hub (move \a -> rewound a t (past.clone ()))
+  | r is Err why =
+    said = crate::wiring::as_of_failed (&crate::model::clock t) (&"{why:?}")
+    changed hub (move \a -> with_status a (said.clone ()))
+  ()
+
+-- Live again: every rewind on its way dropped.
+pub went_live : &Hub -> &Arc (Mutex u64) -> ()
+went_live hub asked =
+  _ = bumped asked
+  changed hub (\a -> live a)
+  ()
+
+-- What a scrub asked for, done.
+asked_for : &Hub -> &Arc (Mutex u64) -> &Ask -> ()
+asked_for hub asked k =
+  | k is Ask::Rewind t = rewind hub asked (*t)
+  | _                  = went_live hub asked
+  ()
+
+-- The head ------------------------------------------------------------------------
+
+-- A span's choice (`.sb`), lit when it is the window.
+pub span_choice : Span -> bool -> Piece
+span_choice s on = Piece {
+  high = Some 26.0,
+  pad = (10.0, 0.0, 10.0, 0.0),
+  fill = pick on (accentbg ()) (raised ()),
+  clicks = true,
+  ...piece (el (&"span-{span_slug s}") "span" (&classes "sb" on "on")) ([word (span_name s) 12.0 (crate::egui_shell::weight_of on) (pick on (accent ()) (mute ()))].to_vec ())
+}
+
+-- The drawer's head: its title, the spans, the hint, Back to live, the close.
+pub head_row : &Atlas -> f64 -> Piece
+head_row a wide =
+  seg = Piece {
+    pad = (1.0, 1.0, 1.0, 1.0),
+    radius = 7.0,
+    fill = raised (),
+    line = line (),
+    ...piece (el "" "span" "seg") (((spans ()).into_iter ().map (\s -> Part::Sub (span_choice s (s == a.span)))).collect ())
+  }
+  back = Piece {
+    high = Some 30.0,
+    pad = (10.0, 0.0, 10.0, 0.0),
+    gap = 6.0,
+    radius = 7.0,
+    fill = raised (),
+    line = line (),
+    clicks = true,
+    ...piece (el "history-live" "span" "btn live") ([Part::Dot 7.0 (green ()), word "Back to live" 12.5 400 (green ())].to_vec ())
+  }
+  Piece {
+    wide = Some wide,
+    high = Some 44.0,
+    pad = (14.0, 0.0, 14.0, 0.0),
+    gap = 10.0,
+    ...piece (el "" "div" "hh") ([Part::Glyph Icon::History 16.0 (accent ()), word "History" 13.0 600 (fg ()), Part::Sub seg, word "Drag the line to see the graph as it was. Nothing moves." 12.0 400 (faint ()), Part::Grow, Part::Sub back, Part::Sub (icon_button "history-close" Icon::Close false)].to_vec ())
+  }
+
+-- What a click in the head does.
+pub head_clicked : Atlas -> &str -> Atlas
+head_clicked a id =
+  span = ((id.strip_prefix "span-").and_then (\slug -> (spans ()).into_iter ().find (\s -> span_slug (*s) == slug)))
+  | span is Some s         = with_span a s
+  | id == "history-close"  = toggled_drawer a Drawer::History
+  | _                      = a
+
+-- The axis: the window's hours, spread across the track.
+pub axis_row : &[String] -> f64 -> Piece
+axis_row marks wide =
+  parts = ((marks.iter ().enumerate ()).flat_map (\m -> axis_parts m.0 (m.1.as_str ()))).collect () : Vec Part
+  Piece {
+    wide = Some wide,
+    pad = (120.0, 6.0, 14.0, 8.0),
+    ...piece (el "" "div" "axis") parts
+  }
+
+axis_parts : usize -> &str -> Vec Part
+axis_parts i t =
+  | i == 0 = [word t 11.0 (mono ()) (faint ())].to_vec ()
+  | _      = [Part::Grow, word t 11.0 (mono ()) (faint ())].to_vec ()
+
+-- A lane's name: its icon and label.
+pub lane_name : Icon -> u32 -> &str -> Piece
+lane_name i c label = Piece {
+  gap = 6.0,
+  ...piece (el "" "span" "ln") ([Part::Glyph i 14.0 c, word label 12.0 400 c].to_vec ())
+}
+
+-- An event's marker (`.ev`: 16 and its outline, 5 round).
+pub marker : &str -> &str -> Icon -> u32 -> u32 -> Piece
+marker id cls i c outline = Piece {
+  wide = Some 18.0,
+  high = Some 18.0,
+  radius = 5.0,
+  fill = raised (),
+  line = outline,
+  ...piece (el id "span" cls) ([Part::Glyph i 11.0 c].to_vec ())
+}
+
+-- The playhead's tooltip: its time and the command it names in mono.
+pub tip_piece : &str -> Piece
+tip_piece tip =
+  split = tip.split_once " · "
+  time = (split.map (\p -> p.0.to_string ())).unwrap_or_default ()
+  rest = (split.map (\p -> p.1.to_string ())).unwrap_or (tip.to_string ())
+  asks = rest.split_once " asked to "
+  said = (asks.map (\p -> "{p.0} asked to ")).unwrap_or (rest.clone ())
+  cmd = (asks.map (\p -> p.1.to_string ())).unwrap_or_default ()
+  mut parts = Vec::new ()
+  | !time.is_empty () =
+    parts.push (word (&time) 11.5 (mono ()) (fg ()))
+    parts.push (word " · " 11.5 400 (fg ()))
+  parts.push (word (&said) 11.5 400 (fg ()))
+  | !cmd.is_empty () =
+    parts.push (word (&cmd) 11.5 (mono ()) (fg ()))
+  Piece {
+    pad = (9.0, 5.0, 9.0, 5.0),
+    radius = 7.0,
+    fill = raised (),
+    line = line2 (),
+    ...piece (crate::egui_ids::saying (el "history-tip" "span" "tip") tip) parts
+  }
+
+-- The drawer -----------------------------------------------------------------------
+
+-- History, as open as the motion says, over the canvas's bottom edge.
+pub shown : &mut egui::Ui -> &mut Shell -> &Atlas -> egui::Rect -> ()
+shown ui shell a canvas =
+  hub = shell.hub.clone ()
+  open = ((crate::state::drawer_now a).filter (\v -> v.0 == Drawer::History)).map_or 1.0 (\v -> v.1)
+  cx = f64::from canvas.min.x
+  w = f64::from (canvas.width ())
+  h = crate::theme::history_h () + 1.0
+  y0 = f64::from canvas.max.y - h - crate::motion::drawer_offset Drawer::History open
+  box_rect = area cx y0 w h
+  all = ui.clip_rect ()
+  ui.set_clip_rect (all.intersect canvas)
+  shadow ui box_rect 0.0 (-16.0) 40.0 0.0
+  _ = ui.painter ().add (egui::Shape::rect_filled box_rect 0.0 (crate::egui_look::colour (panel ())))
+  _ = ui.painter ().add (egui::Shape::line_segment ([pos cx (y0 + 0.5), pos (cx + w) (y0 + 0.5)]) (stroke 1.0 (line2 ())))
+  ground ui shell "drawer-history" box_rect
+  -- Named as much of it as shows: below the canvas, it is hidden.
+  named ui (box_rect.intersect canvas) (&el "drawer-history" "div" "hist")
+  -- The window: it ends at the newest fact, or a later error.
+  now = crate::history::now_of a.latest (&((shell.errs.iter ().map (\e -> e.0)).collect () : Vec i64))
+  off =
+    | hub.wiring.live && !hub.wiring.driven = crate::wiring::zone_offset_ms now
+    | _                                    = 0
+  win = crate::history::window_at a.span now off
+  lanes = crate::history::lanes_at (&a.log) (&a.graph) win.0 win.1 off
+  marks = crate::history::axis_at win.0 win.1 off
+  -- The head.
+  top = y0 + 1.0
+  hit = put ui (&head_row a w) (area cx top w 44.0)
+  _ = ui.painter ().add (egui::Shape::line_segment ([pos cx (top + 44.5), pos (cx + w) (top + 44.5)]) (stroke 1.0 (line ())))
+  -- The axis, at the bottom; the lanes take the rest.
+  axis = axis_row (&marks) w
+  axis_h = (size_of (ui.ctx ()) (&axis)).1
+  yl = top + 45.0
+  lanes_h = crate::theme::history_h () - 45.0 - axis_h
+  _ = put ui (&axis) (area cx (yl + lanes_h) w axis_h)
+  track = Track {
+    left = cx + 120.0,
+    width = ((a.camera.width.max 400.0) - 134.0).max 100.0,
+    lanes = (cx, yl, cx + w, yl + lanes_h),
+    lo = win.0,
+    hi = win.1,
+  }
+  -- What the pointer did this frame.
+  moves = ui.input (\i -> (i.events.iter ().filter_map (\e -> move_of e)).collect () : Vec Move)
+  done = scrubbed (&track) (&lanes) ((shell.scrub, a.as_of)) (&moves)
+  shell.scrub := done.0
+  -- The lanes, the playhead and its tooltip.
+  named ui (area cx yl w lanes_h) (&el "history-lanes" "div" "lanes")
+  shown_at = a.as_of.unwrap_or win.1
+  head = shell.scrub.unwrap_or (frac shown_at win.0 win.1)
+  back = a.as_of.is_some () || shell.scrub.is_some ()
+  tip = crate::history::tip_for (&lanes) (back.then_some head)
+  (lanes.iter ().enumerate ()).for_each (\l -> lane_drawn (&mut *ui) (&track) yl l.0 l.1 ((tip.clone ()).filter (\t -> t.0 == l.0)) back head)
+  errs_in = ((shell.errs.iter ().filter (\e -> e.0 >= win.0 && e.0 <= win.1)).map (\e -> (frac e.0 win.0 win.1, e.1.clone ()))).collect () : Vec (f64, String)
+  errors_drawn ui (&track) (yl + 10.0 + 31.0 * (lanes.len () as f64)) (&errs_in)
+  head_x = track.left + head * track.width
+  head_rect = area head_x (yl + 4.0) 2.0 (lanes_h - 4.0)
+  _ = ui.painter ().add (egui::Shape::rect_filled head_rect 0.0 (crate::egui_look::colour (accent ())))
+  named ui head_rect (&el "history-head" "div" "head")
+  ui.set_clip_rect all
+  -- What was clicked, and what the scrub asked for.
+  | hit.as_deref () == Some "history-live" =
+    went_live (&hub) (&shell.asked)
+  | hit is Some id =
+    changed (&hub) (\n -> head_clicked n (id.as_str ()))
+  done.2.iter ().for_each (\k -> asked_for (&hub) (&shell.asked) k)
+  | !moves.is_empty () || shell.scrub.is_some () =
+    ui.ctx ().request_repaint ()
+  ()
+
+-- One lane: its name, when its sessions ran, its events, and the tooltip
+-- when it names one of them.
+lane_drawn : &mut egui::Ui -> &Track -> f64 -> usize -> &Lane -> Option (usize, crate::history::Event) -> bool -> f64 -> ()
+lane_drawn ui t yl li l tip back head =
+  y = yl + 10.0 + 31.0 * (li as f64)
+  r = area t.left y t.width 30.0
+  named ui r (&el (&"lane-{li}") "div" "lane")
+  _ = ui.painter ().add (egui::Shape::line_segment ([pos t.left (y + 30.5), pos (t.left + t.width) (y + 30.5)]) (stroke 1.0 (line ())))
+  name = lane_name l.icon (mute ()) (&l.label)
+  ns = size_of (ui.ctx ()) (&name)
+  _ = put ui (&name) (area (t.left - 106.0) (y + 7.0) ns.0 ns.1)
+  l.spans.iter ().for_each (\s -> span_drawn ui t y (*s))
+  (l.events.iter ().enumerate ()).for_each (\e -> event_drawn (&mut *ui) t y li e.0 e.1)
+  | tip is Some k =
+    anchor =
+      | back = head - 0.01
+      | _    = k.1.at + 0.01
+    p = tip_piece (&k.1.tip)
+    s = size_of (ui.ctx ()) (&p)
+    right = t.left + anchor * t.width - 10.0
+    _ = put ui (&p) (area (right - s.0) (y + 28.0) s.0 s.1)
+  ()
+
+span_drawn : &egui::Ui -> &Track -> f64 -> (f64, f64) -> ()
+span_drawn ui t y s =
+  _ = ui.painter ().add (egui::Shape::rect_filled (area (t.left + s.0 * t.width) (y + 13.0) ((s.1 - s.0) * t.width) 4.0) 2.0 (crate::egui_look::colour (crate::theme::runbar ())))
+  ()
+
+event_drawn : &mut egui::Ui -> &Track -> f64 -> usize -> usize -> &crate::history::Event -> ()
+event_drawn ui t y li ei e =
+  m = marker (&"ev-{li}-{ei}") (&classes "ev" e.asks "asks") e.icon e.colour (pick e.asks (amberline ()) (line2 ()))
+  _ = put ui (&m) (area (t.left + marker_left e.at t.width) (y + 7.0) 18.0 18.0)
+  ()
+
+-- The errors' lane, when the status bar showed one in the window: a marker
+-- each, the last one's words.
+errors_drawn : &mut egui::Ui -> &Track -> f64 -> &[(f64, String)] -> ()
+errors_drawn ui t y errs =
+  | errs.last () is Some last =
+    named ui (area t.left y t.width 30.0) (&el "lane-errors" "div" "lane")
+    name = lane_name Icon::Failed (red ()) "errors"
+    ns = size_of (ui.ctx ()) (&name)
+    _ = put ui (&name) (area (t.left - 106.0) (y + 7.0) ns.0 ns.1)
+    errs.iter ().for_each (\e -> error_marker (&mut *ui) t y e.0)
+    words = piece (el "" "span" "errtext") ([word (&last.1) 11.5 400 (red ())].to_vec ())
+    ws = size_of (ui.ctx ()) (&words)
+    _ = put ui (&words) (area (t.left + 28.0) (y + 7.0) ws.0 ws.1)
+  ()
+
+error_marker : &mut egui::Ui -> &Track -> f64 -> f64 -> ()
+error_marker ui t y f =
+  _ = put ui (&marker "" "ev err" Icon::Failed (red ()) (red ())) (area (t.left + marker_left f t.width) (y + 7.0) 18.0 18.0)
+  ()
+
+@cfg test
+sample_track : Track
+sample_track = Track {
+  left = 120.0,
+  width = 1000.0,
+  lanes = (0.0, 100.0, 1134.0, 200.0),
+  lo = 0,
+  hi = 6 * 3600000,
+}
+
+test "a press on the lanes starts a scrub there; let go at the end it is live, elsewhere on the lanes it rewinds"
+  t = sample_track ()
+  click = scrubbed (&t) (&[]) ((None, None)) (&[Move::Down 620.0 150.0, Move::Up 620.0 150.0])
+  assert_eq! \-> click \-> (None, Some (3 * 3600000), [Ask::Rewind (3 * 3600000)].to_vec ())
+  to_end = scrubbed (&t) (&[]) ((None, None)) (&[Move::Down 620.0 150.0, Move::Up 1130.0 150.0])
+  assert_eq! \-> to_end.2 \-> [Ask::Live].to_vec ()
+  outside = scrubbed (&t) (&[]) ((None, None)) (&[Move::Down 620.0 50.0, Move::Up 620.0 50.0])
+  assert_eq! \-> outside \-> (None, None, Vec::new ())
+
+test "dragged, it rewinds once per minute moved, never at the end; let go outside it ends where it was, live at the end"
+  t = sample_track ()
+  dragged = scrubbed (&t) (&[]) ((Some 0.5, None)) (&[Move::Moved 320.0 150.0, Move::Moved 320.1 150.0, Move::Moved 1130.0 150.0])
+  assert_eq! \-> dragged.0 \-> Some 1.0
+  assert_eq! \-> dragged.2 \-> [Ask::Rewind (time_of (&t) 0.2)].to_vec ()
+  out_late = scrubbed (&t) (&[]) ((Some 1.0, None)) (&[Move::Up 10.0 500.0])
+  assert_eq! \-> out_late.2 \-> [Ask::Live].to_vec ()
+  out_early = scrubbed (&t) (&[]) ((Some 0.2, None)) (&[Move::Up 10.0 500.0])
+  assert_eq! \-> out_early \-> (None, None, Vec::new ())
+  idle = scrubbed (&t) (&[]) ((None, None)) (&[Move::Moved 320.0 150.0])
+  assert_eq! \-> idle \-> (None, None, Vec::new ())
+
+test "the pointer's events as moves; the head's clicks; the tooltip's time and command in mono"
+  assert_eq! \-> move_of (&egui::Event::PointerMoved (egui::pos2 1.0 2.0)) \-> Some (Move::Moved 1.0 2.0)
+  down = egui::Event::PointerButton {
+    pos = egui::pos2 3.0 4.0,
+    button = egui::PointerButton::Primary,
+    pressed = true,
+    modifiers = egui::Modifiers::NONE,
+  }
+  assert_eq! \-> move_of (&down) \-> Some (Move::Down 3.0 4.0)
+  up = egui::Event::PointerButton {
+    pos = egui::pos2 3.0 4.0,
+    button = egui::PointerButton::Primary,
+    pressed = false,
+    modifiers = egui::Modifiers::NONE,
+  }
+  assert_eq! \-> move_of (&up) \-> Some (Move::Up 3.0 4.0)
+  assert_eq! \-> move_of (&egui::Event::Text ("x".to_string ())) \-> None
+  a = crate::egui_edge::read (&crate::egui_edge::quiet_hub "evening")
+  assert_eq! \-> (head_clicked (a.clone ()) "span-1h").span \-> Span::Hour
+  assert_eq! \-> head_clicked (a.clone ()) "nobody" \-> a
+  tip = tip_piece "18:04 · s2 asked to git push"
+  assert_eq! \-> tip.parts.len () \-> 4
+  assert_eq! \-> (tip_piece "plain").parts.len () \-> 1
+  assert_eq! \-> (axis_row (&["a".to_string (), "b".to_string ()]) 400.0).parts.len () \-> 3
+
+test "a rewind's answer is shown unless a newer one was asked; a failure is said; live drops what is on its way"
+  hub = crate::egui_edge::quiet_hub "evening"
+  asked = Arc::new $ Mutex::new 0
+  g = (crate::egui_edge::read (&hub)).graph.clone ()
+  ticket = bumped (&asked)
+  rewound_to (&hub) (&asked) ticket 1000 (Exit::Success (g.clone ()))
+  assert_eq! \-> (crate::egui_edge::read (&hub)).as_of \-> Some 1000
+  went_live (&hub) (&asked)
+  assert_eq! \-> (crate::egui_edge::read (&hub)).as_of \-> None
+  rewound_to (&hub) (&asked) ticket 1000 (Exit::Success (g.clone ()))
+  assert_eq! \-> (crate::egui_edge::read (&hub)).as_of \-> None
+  late = bumped (&asked)
+  rewound_to (&hub) (&asked) late 1000 (Exit::Failure (id_effect::Cause::Fail (SourceError::Unreachable ("gone".to_string ()))))
+  assert! \-> (crate::egui_edge::read (&hub)).status.contains "failed"
+
+test "a frame with History open names the lanes, the playhead and the head's buttons"
+  hub = crate::egui_edge::quiet_hub "evening"
+  changed (&hub) (\s -> crate::state::toggled_drawer s Drawer::History)
+  mut sh = crate::egui_shell::shell_of (hub.clone ())
+  sh.errs.push ((crate::egui_edge::read (&hub)).latest, "boom".to_string ())
+  a = crate::state::still (crate::egui_edge::read (&hub))
+  -- A press on the lanes and a drag along them: a scrub, then live at the end.
+  crate::egui_drawers::framed (&mut sh) (&a) ([egui::Event::PointerMoved (egui::pos2 250.0 120.0), egui::Event::PointerButton {
+    pos = egui::pos2 250.0 120.0,
+    button = egui::PointerButton::Primary,
+    pressed = true,
+    modifiers = egui::Modifiers::NONE,
+  }, egui::Event::PointerMoved (egui::pos2 200.0 120.0)].to_vec ())
+  assert! \-> sh.scrub.is_some ()
+  crate::egui_drawers::framed (&mut sh) (&a) ([egui::Event::PointerButton {
+    pos = egui::pos2 399.0 120.0,
+    button = egui::PointerButton::Primary,
+    pressed = false,
+    modifiers = egui::Modifiers::NONE,
+  }].to_vec ())
+  assert_eq! \-> sh.scrub \-> None

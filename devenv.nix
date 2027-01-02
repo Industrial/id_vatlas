@@ -15,7 +15,7 @@
     pkgs.alejandra
     pkgs.gitleaks
     pkgs.gh
-    # stylo (Blitz's CSS engine) runs python3 in its build script.
+    # The e2e scripts read the driver's JSON lines with python3.
     pkgs.python3
     # Line coverage (`coverage`): nixpkgs' rustc has the profiler runtime, and
     # llvm-cov/llvm-profdata must come from its own LLVM.
@@ -24,7 +24,7 @@
     # window on an X server of its own, never the person's display.
     pkgs.xorg.xvfb
     # Hot Module Reloading (`dev`, docs/decisions/0002-hmr.md): dx must be the
-    # same version as dioxus (=0.7.10). xwd photographs the hmr smoke's Xvfb.
+    # same version as subsecond (=0.7.10). xwd photographs the hmr smoke's Xvfb.
     pkgs.dioxus-cli
     pkgs.xorg.xwd
   ];
@@ -32,7 +32,7 @@
   env.LLVM_COV = "${pkgs.rustc.llvm}/bin/llvm-cov";
   env.LLVM_PROFDATA = "${pkgs.rustc.llvm}/bin/llvm-profdata";
 
-  # `cargo run` opens a window: winit and wgpu dlopen these (X11's for Xvfb).
+  # `cargo run` opens a window: winit and glow dlopen these (X11's for Xvfb).
   # The egui window's OpenGL is this nixpkgs' Mesa, not the host's: the
   # host's is built against the host's glibc, which need not be this one's
   # (it was newer: the window did not open inside devenv). libglvnd (libGL)
@@ -41,7 +41,6 @@
   env.LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
     pkgs.wayland
     pkgs.libxkbcommon
-    pkgs.vulkan-loader
     pkgs.mesa
     pkgs.libGL
     pkgs.xorg.libX11
@@ -53,30 +52,20 @@
   env.LIBGL_DRIVERS_PATH = "${pkgs.mesa}/lib/dri";
   env.GBM_BACKENDS_PATH = "${pkgs.mesa}/lib/gbm";
 
+  # OpenGL on a private Xvfb (spec/cli/window.sh; the egui window is glow):
+  # Mesa's software drivers, which a host without a driver of its own (CI's
+  # runner) does not have. window.sh points libglvnd at them; the person's
+  # own windows keep the host's driver.
+  env.VATLAS_XVFB_MESA = "${pkgs.mesa}";
+
   scripts = {
     # The development loop: one vatlas window that takes every edit while it
-    # runs. `dev [--shell egui|dioxus] [VATLAS ARGS]` (default: the egui
-    # shell on the live graph or vpilot), e.g. `dev --demo fleet`. dx
-    # hot-patches the running window on every save of a `.rs` or `.vlt`;
-    # dev/rustc, first on PATH as `rustc`, regenerates the Voltaic inside each
-    # patch build (docs/decisions/0002-hmr.md). egui is built alone (no
-    # Dioxus); `--shell dioxus` builds both, as before, and opens the Dioxus
-    # CPU window (never --gpu).
+    # runs. `dev [VATLAS ARGS]` (the live graph or vpilot), e.g. `dev --demo
+    # fleet`. dx hot-patches the running window on every save of a `.rs` or
+    # `.vlt`; dev/rustc, first on PATH as `rustc`, regenerates the Voltaic
+    # inside each patch build (docs/decisions/0002-hmr.md).
     dev.exec = ''
       set -euo pipefail
-      shell=egui
-      if [ "''${1:-}" = --shell ]; then
-        shell=''${2:?dev --shell egui|dioxus}
-        shift 2
-      fi
-      case "$shell" in
-        egui) features=(--no-default-features --features "egui hmr") ;;
-        dioxus) features=(--features hmr) ;;
-        *)
-          echo "dev: no shell $shell (egui, dioxus)" >&2
-          exit 2
-          ;;
-      esac
       # Built optimised (Voltaic runs in every patch build) and kept under
       # target/, which dx does not watch.
       shim="$(pwd)/target/hmr-rustc"
@@ -86,12 +75,19 @@
       mkdir -p "$shim/bin"
       ln -sfn "$shim/release/vatlas-hmr-rustc" "$shim/bin/rustc"
       export PATH="$shim/bin:$PATH"
-      exec dx serve --hotpatch --linux --renderer native --bin vatlas "''${features[@]}" \
-        --interactive "''${DEV_INTERACTIVE:-true}" --args="--shell $shell $*"
+      # Each patch is a shared object dlopen'd into the window, and its
+      # thread-locals take glibc's static TLS surplus (512 bytes by default):
+      # after a handful of patches dlopen failed with "cannot allocate memory
+      # in static TLS block" (about 8 fit). glibc takes the surplus out of
+      # every thread's stack, dx's too: 4 MiB overflowed its 2 MiB threads;
+      # 64 KiB holds hundreds of patches.
+      export GLIBC_TUNABLES=glibc.rtld.optional_static_tls=65536''${GLIBC_TUNABLES:+:$GLIBC_TUNABLES}
+      exec dx serve --hotpatch --linux --renderer native --bin vatlas --features hmr \
+        --interactive "''${DEV_INTERACTIVE:-true}" --args="$*"
     '';
     # Hot patching end to end (e2e/hmr-smoke.sh): `dev` on a private Xvfb, a
     # word the window shows changed in a .vlt, the window photographed before
-    # and after the patch. `hmr-smoke [egui|dioxus] [:DISPLAY]`.
+    # and after the patch. `hmr-smoke [:DISPLAY]`.
     hmr-smoke.exec = ''
       cd "$DEVENV_ROOT"
       exec e2e/hmr-smoke.sh "$@"
@@ -100,13 +96,8 @@
       set -euo pipefail
       cargo fmt --check
       cargo clippy --locked --all-targets --features bdd -- -D warnings
-      # Each shell alone (docs/decisions/0003-egui.md): the release with one
-      # of them removed has to build.
-      cargo check --locked --no-default-features --features egui --lib --bins
-      # What `dev` builds: egui alone with hot patching (the binary compiles
-      # the modules itself).
-      cargo check --locked --no-default-features --features egui,hmr --lib --bins
-      cargo check --locked --no-default-features --features dioxus --lib --bins
+      # What `dev` builds: hot patching (the binary compiles the modules itself).
+      cargo check --locked --features hmr --lib --bins
       # The tests, run once: under coverage with its gate (bin/coverage), or
       # plain with CHECK_COVERAGE=0 (CI, where the coverage job is the gate).
       if [ "''${CHECK_COVERAGE:-1}" = 0 ]; then
@@ -117,7 +108,7 @@
       # The test driver end to end: the binary, over its JSON lines (headless).
       cargo build --locked --bin vatlas
       e2e/driver-smoke.sh "''${CARGO_TARGET_DIR:-target}/debug/vatlas"
-      # The egui shell's driver: the same lines and ids (headless).
+      # The driver's ids and lines, a second walk (headless).
       e2e/egui-smoke.sh "''${CARGO_TARGET_DIR:-target}/debug/vatlas"
       # The BDD scenarios (fails on a FAIL or an XPASS; coverage printed);
       # CI runs them in a job of their own (CHECK_BDD=0 here).
@@ -153,35 +144,6 @@
         exec cargo test --locked --features bdd --test vbdd
       fi
       exec cargo test --locked --features bdd --test vbdd -- vbdd "$@"
-    '';
-    # The scenarios the egui shell passes already (`--shell egui`, by
-    # $VATLAS_BDD_SHELL: spec/driver.vlt): the canvas (the pointer, the
-    # wheel, selection, marks, what the source says), an open card's chat and
-    # composer, a session's acts, the camera's and the pulse's motion, the
-    # level and the chain, the top bar's pill and buttons, the view switch,
-    # the rail, the Columns view with its pane and New session form, the
-    # host figures. A list that only grows, to the whole tree at the take-over
-    # (docs/decisions/0003-egui.md); with arguments, `vbdd ARGS` on egui.
-    bdd-egui.exec = ''
-      set -euo pipefail
-      cd "$DEVENV_ROOT"
-      export VATLAS_BDD_SHELL=egui
-      if [ $# -gt 0 ]; then
-        exec bdd "$@"
-      fi
-      for scenarios in canvas/zoom canvas/camera canvas/select canvas/facts/live \
-        canvas/facts/gone-selected canvas/facts/closed canvas/facts/failed canvas/history \
-        cards session-acts animations/camera animations/pulse animations/frames/stop \
-        animations/frames/sync animations/errors views keyboard/back-forward/buttons \
-        keyboard/shortcuts/fit keyboard/shortcuts/lens-keys lenses/rail/picks \
-        permissions/allow permissions/always permissions/deny permissions/popover/start \
-        permissions/needs/pill composer \
-        columns/lists columns/keys columns/new columns/pane/chat columns/pane/send \
-        columns/pane/allow columns/pane/always columns/pane/deny columns/pane/stop \
-        columns/pane/file columns/pane/same columns/pane/dir columns/pane/add \
-        host-figures/graph host-figures/columns host-figures/chat host-figures/run/shot; do
-        bdd run --filter "$scenarios"
-      done
     '';
     check-nix.exec = ''
       set -euo pipefail

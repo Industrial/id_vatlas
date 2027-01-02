@@ -90,7 +90,7 @@ red = 0xff7f82ff
 pub grid : Rgba
 grid = 0x1f2126ff
 
--- History's run bars: green at .55 over the panel (Blitz ignores opacity).
+-- History's run bars: green at .55 over the panel, as one opaque colour.
 pub runbar : Rgba
 runbar = 0x447f61ff
 
@@ -135,44 +135,9 @@ mono_bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/JetBrai
 pub alpha : Rgba -> u32 -> Rgba
 alpha c a = (c & 0xffffff00) + (a & 0xff)
 
--- A token as CSS: `#RRGGBB`, or `rgba(…)` when it is not opaque.
-pub css_colour : Rgba -> String
-css_colour c =
-  r = c >> 24
-  g = (c >> 16) & 0xff
-  b = (c >> 8) & 0xff
-  a = c & 0xff
-  al = (a as f64) / 255.0
-  | a == 0xff = "#{r:02X}{g:02X}{b:02X}"
-  | _         = "rgba({r},{g},{b},{al:.2})"
-
-
--- Every token by its CSS name, for the shell.
-pub tokens : Vec (&'static str, Rgba)
-tokens = [("bg", bg ()), ("panel", panel ()), ("raised", raised ()), ("line", line ()), ("line2", line2 ()), ("fg", fg ()), ("mute", mute ()), ("faint", faint ()), ("accent", accent ()), ("accentbg", accentbg ()), ("accentline", accentline ()), ("amber", amber ()), ("amberbg", amberbg ()), ("amberline", amberline ()), ("ambersoft", ambersoft ()), ("amberink", amberink ()), ("accentink", accentink ()), ("green", green ()), ("violet", violet ()), ("red", red ()), ("grid", grid ()), ("runbar", runbar ()), ("edge", edge ()), ("region", region ()), ("ghost", ghost ())].to_vec ()
-
--- The sizes by their CSS name.
-pub sizes : Vec (&'static str, f64)
-sizes = [("top-h", top_h ()), ("rail-w", rail_w ()), ("status-h", status_h ()), ("drawer-w", drawer_w ()), ("history-h", history_h ())].to_vec ()
-
--- The tokens and sizes as CSS custom properties on `:root`; the shell's
--- stylesheet (assets/atlas.css) uses only these.
-pub css_vars : String
-css_vars =
-  cs = ((tokens ()).iter ().map (\t -> "  --{t.0}: {css_colour t.1};\n")).collect () : String
-  ss = ((sizes ()).iter ().map (\s -> "  --{s.0}: {s.1}px;\n")).collect () : String
-  ":root {{\n{cs}{ss}}}\n"
-
 test "the tokens are the spec's"
-  assert_eq! \-> css_colour (bg ()) \-> "#0E0F12"
-  assert_eq! \-> css_colour (accent ()) \-> "#86AEFF"
-  assert_eq! \-> css_colour (amber ()) \-> "#FFA24D"
-  assert_eq! \-> css_colour (region ()) \-> "rgba(21,23,27,0.72)"
+  assert_eq! \-> bg () \-> 0x0e0f12ff
+  assert_eq! \-> accent () \-> 0x86aeffff
+  assert_eq! \-> amber () \-> 0xffa24dff
   assert_eq! \-> alpha (amber ()) 0x1f \-> 0xffa24d1f
-
-test "the shell's CSS is generated from these tokens"
-  css = css_vars ()
-  assert! \-> css.contains ("--bg: #0E0F12;")
-  assert! \-> css.contains ("--accentbg: #18233A;")
-  assert! \-> css.contains ("--rail-w: 56px;")
-  assert! \-> css.contains ("--top-h: 52px;")
+  assert_eq! \-> (rail_w (), top_h ()) \-> (56.0, 52.0)

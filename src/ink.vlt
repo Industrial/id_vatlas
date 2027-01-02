@@ -1,8 +1,7 @@
--- The geometry of a mark (src/scene.vlt), whoever paints it: the Dioxus
--- shell's painter (src/paint.vlt, anyrender) and the egui shell's
--- (src/egui_paint.vlt, epaint) draw the same rules, outlines, arrow heads,
--- dots and runs from here, so a picture is the same in both to the pixel
--- where their rasterizers agree.
+-- The geometry of a mark (src/scene.vlt), apart from the painter: the
+-- window's (src/egui_paint.vlt, epaint) draws the rules, outlines, arrow
+-- heads, dots and runs from here, and the CPU picture (src/egui_raster.vlt)
+-- fills the same shapes, so a screenshot is the window to the pixel.
 
 import kurbo::{BezPath, Circle, Point, RoundedRect}
 

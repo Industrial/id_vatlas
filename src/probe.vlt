@@ -1,5 +1,4 @@
--- The test driver's own, whichever shell it drives (the Dioxus document,
--- src/driver.vlt; egui's harness, src/egui_driver.vlt): its commands and
+-- The test driver's own (it drives egui's harness, src/egui_driver.vlt): its commands and
 -- their JSON, a dump's nodes (`Probe`) and selectors, what the canvas draws
 -- as nodes (`canvas_probes`), the hold on the source (`Cut`, `Rewinds`),
 -- the lines of stdin, and the wiring of a driven app (`driven`).
@@ -184,7 +183,7 @@ canvas_drawn a left top =
 -- arrow the canvas draws: none far out (the fleet level), where a host is
 -- its summary. Class `lit` and the text "selected" while it is one of the
 -- selection's (drawn in the accent). Its box spans from where it leaves
--- to where its head is. Vello draws them; they are no DOM and no hotspot.
+-- to where its head is. The canvas draws them; they are no element and no hotspot.
 pub link_probes : &Atlas -> &Camera -> f64 -> f64 -> Vec Probe
 link_probes a cam left top =
   picked = crate::scene::chain_pick (&a.layout) (&a.selected)
@@ -212,7 +211,7 @@ link_probe a picked cam k left top =
     }
   | _ = None
 
--- What the app would have notified the desktop of (src/ui.vlt, noticed),
+-- What the app would have notified the desktop of (src/egui_notify.vlt),
 -- as nodes: `notice:{node id}`, tag `notice`, its text the summary and the
 -- body, a line each; stacked at the window's top right, `width` wide. A
 -- click on one is the notification's Show.
@@ -238,7 +237,7 @@ test "a kept notice is a node named by what needs the person, saying what the de
 
 -- Every line of text the canvas draws (on screen: the marks are culled), one
 -- a line, as one node `canvas-text` (tag `text`): what a chat says, a card's
--- title, a fold's label, so a test can ask for it (Vello draws it, no DOM).
+-- title, a fold's label, so a test can ask for it (the canvas draws it, no element).
 pub text_probe : &[Mark] -> &Camera -> f64 -> f64 -> Probe
 text_probe ms cam left top =
   lines = (ms.iter ().filter_map (\m -> mark_text m)).collect () : Vec String
@@ -293,6 +292,7 @@ role_name r =
   | *r == Role::Card      = "card".to_string ()
   | *r == Role::Chip      = "chip".to_string ()
   | *r == Role::Folder    = "folder".to_string ()
+  | *r == Role::Add       = "add".to_string ()
   | _                     = "content".to_string ()
 
 hot_probe : &Mark -> &Camera -> f64 -> f64 -> Option Probe
@@ -624,19 +624,19 @@ test "the chain's arrows are nodes: one per arrow, lit while it is the selection
     ...crate::state::camera_now (&a)
   }
   plain = link_probes (&a) (&near) 56.0 52.0
-  assert_eq! \-> (plain.len (), (plain.iter ().filter (\p -> p.tag == "link" && p.classes.is_empty () && p.text.is_empty ())).count ()) \-> (21, 21)
+  assert_eq! \-> (plain.len (), (plain.iter ().filter (\p -> p.tag == "link" && p.classes.is_empty () && p.text.is_empty ())).count ()) \-> (22, 22)
   first = (picked (&plain) "#link:agent:c1>repo:id_vatlas").expect "c1's arrow to its repository"
   card = &a.layout.bodies["agent:c1"]
   repo = &a.layout.bodies["repo:id_vatlas"]
   from = to_screen (&near) (card.x + card.w) card.y
   assert! \-> (first.area.0 - from.0 - 56.0).abs () < 0.01 && (first.area.2 - (repo.x - card.x - card.w)).abs () < 0.01 && first.area.3 > 0.0
-  -- c1 selected: its eight arrows are lit, and say so.
+  -- c1 selected: its nine arrows are lit, and say so.
   on = Atlas {
     selected = Some ("agent:c1".to_string ()),
     ...a.clone ()
   }
   lit = link_probes (&on) (&near) 56.0 52.0
-  assert_eq! \-> (lit.iter ().filter (\p -> p.classes == ["lit".to_string ()].to_vec () && p.text == "selected")).count () \-> 8
+  assert_eq! \-> (lit.iter ().filter (\p -> p.classes == ["lit".to_string ()].to_vec () && p.text == "selected")).count () \-> 9
   assert! \-> (picked (&lit) "#link:agent:c3>repo:id_vbdd").is_some_and (\p -> p.classes.is_empty ())
   -- Far out no arrow is drawn, so none is a node; nor is one whose box is not laid out.
   far = Camera {

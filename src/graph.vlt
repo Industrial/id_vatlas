@@ -241,8 +241,62 @@ view_of set at =
     props = Vec::new (),
     since = at,
   }))).collect () : BTreeMap String Edge
-  derived = (by.iter ().filter_map (\p -> derived_repo (&by) (&nodes) p.0 p.1 at)).collect () : Vec (String, Edge)
-  (nodes, ((edges.into_iter ()).chain derived).collect ())
+  repos = shown_repos (&by) (&nodes)
+  derived = (by.iter ().filter_map (\p -> derived_repo (&repos) (&nodes) p.0 p.1 at)).collect () : Vec (String, Edge)
+  prs = (by.iter ().filter_map (\p -> pr_repo (&by) (&repos) (&nodes) p.0 p.1 at)).collect () : Vec (String, Edge)
+  (nodes, (((edges.into_iter ()).chain derived).chain prs).collect ())
+
+-- A pull request `part_of` its repository, as a branch is: vpilot says a
+-- pull request's `url` and the session that `opened` it, no repository. Its
+-- repository is the shown one its url names (`…/OWNER/NAME/pull/N`: the one
+-- whose path or clone URL ends in NAME); a url that names none vatlas knows
+-- leaves it elsewhere. Without a url, it is the repository of the branch
+-- the session that opened it is on.
+pr_repo : &BTreeMap String (Vec Stmt) -> &[(String, String)] -> &BTreeMap String Node -> &String -> &Vec Stmt -> i64 -> Option (String, Edge)
+pr_repo by repos nodes id stmts at =
+  | !nodes.contains_key (id.as_str ()) || kind_in stmts != Some ("PullRequest".to_string ()) || (out stmts "part_of").is_some () = None
+  | _ =
+    url = (lit stmts "url").unwrap_or_default ()
+    named = (url_repo (&url)).map (\n -> repo_named repos (&n))
+    repo =
+      | named is Some found = found
+      | _                   = opener_repo by nodes id
+    repo.map (\r -> linked_edge id (&r) "part_of" at)
+
+-- Of the shown repositories (path, id), the one NAME is.
+repo_named : &[(String, String)] -> &str -> Option String
+repo_named repos name = (repos.iter ().find (\r -> names_repo (&r.0) name)).map (\r -> r.1.clone ())
+-- The repository a pull request's url names: NAME of `…/OWNER/NAME/pull/N`.
+pub url_repo : &str -> Option String
+url_repo url = ((((url.split_once "/pull/").and_then (\p -> (p.0.rsplit '/').next ())).filter (\n -> !n.is_empty ()))).map (\n -> n.to_string ())
+
+-- Whether a repository's path (a directory, or a clone URL) is NAME's.
+names_repo : &str -> &str -> bool
+names_repo path name = crate::vpilot::basename ((path.trim_end_matches '/').trim_end_matches ".git") == name
+
+-- The repository of the branch the session that opened a pull request is on.
+opener_repo : &BTreeMap String (Vec Stmt) -> &BTreeMap String Node -> &str -> Option String
+opener_repo by nodes pr =
+  session = (by.values ()).find (\ss -> ss.iter ().any (\st -> st.entity && st.p == "opened" && st.o == pr))
+  branch = (session.and_then (\ss -> out ss "on_branch")).and_then (\b -> (by.get (&b)).cloned ())
+  (branch.and_then (\bs -> out (&bs) "part_of")).filter (\r -> nodes.contains_key (r.as_str ()))
+
+linked_edge : &str -> &str -> &str -> i64 -> (String, Edge)
+linked_edge from to pred at =
+  id = "{from}|{pred}|{to}"
+  (id.clone (), Edge {
+    id,
+    from = from.to_string (),
+    to = to.to_string (),
+    pred = pred.to_string (),
+    props = Vec::new (),
+    since = at,
+  })
+
+-- The shown repositories, as (path, id): found once per view, not once per
+-- entity (that was every entity against every entity at every change).
+shown_repos : &BTreeMap String (Vec Stmt) -> &BTreeMap String Node -> Vec (String, String)
+shown_repos by nodes = ((by.iter ().filter (\p -> nodes.contains_key (p.0.as_str ()) && kind_in p.1 == Some ("Repository".to_string ()))).filter_map (\p -> (lit p.1 "path").map (\path -> (path, p.0.clone ())))).collect ()
 
 -- A session's link to its repository when no branch makes it. vpilot links
 -- a session to its repository through its branch (`on_branch`, the branch
@@ -250,13 +304,14 @@ view_of set at =
 -- repository's own directory) has no edge to it at all, and its repository
 -- would look like one no session touches. So such a session `works_in` the
 -- shown repository its directory is, or is under (the nearest one).
-derived_repo : &BTreeMap String (Vec Stmt) -> &BTreeMap String Node -> &String -> &Vec Stmt -> i64 -> Option (String, Edge)
-derived_repo by nodes id stmts at =
-  dir = (lit stmts "dir").unwrap_or_default ()
-  session = nodes.contains_key (id.as_str ()) && kind_in stmts == Some ("Session".to_string ()) && (out stmts "on_branch").is_none ()
-  repos = ((by.iter ().filter (\p -> session && nodes.contains_key (p.0.as_str ()) && kind_in p.1 == Some ("Repository".to_string ()))).filter_map (\p -> (lit p.1 "path").map (\path -> (path, p.0.clone ())))).filter (\p -> under (&dir) (&p.0))
-  nearest = repos.max_by_key (\p -> p.0.len ())
-  nearest.map (\p -> repo_edge id (&p.1) at)
+
+derived_repo : &[(String, String)] -> &BTreeMap String Node -> &String -> &Vec Stmt -> i64 -> Option (String, Edge)
+derived_repo repos nodes id stmts at =
+  | !nodes.contains_key (id.as_str ()) || kind_in stmts != Some ("Session".to_string ()) || (out stmts "on_branch").is_some () = None
+  | _ =
+    dir = (lit stmts "dir").unwrap_or_default ()
+    nearest = ((repos.iter ()).filter (\p -> under (&dir) (&p.0))).max_by_key (\p -> p.0.len ())
+    nearest.map (\p -> repo_edge id (&p.1) at)
 
 -- Whether `dir` is the directory `path`, or one under it.
 under : &str -> &str -> bool
@@ -1033,6 +1088,22 @@ dir_as s dir =
   | s.s == "s1" && s.p == "dir" = st "s1" "dir" dir false
   | _                           = s
 
+@cfg test
+opened_pr : &str -> &str -> Vec Stmt
+opened_pr id url = [st id "sys:kind" "PullRequest" false, st id "url" url false, st id "number" "7" false, st "s1" "opened" id true].to_vec ()
+
+test "a pull request is part of the repository its url names, else of the branch its opener is on; a url naming a repository vatlas does not know leaves it loose"
+  rows = (((fleet ().into_iter ()).chain (opened_pr "q1" "https://github.com/Industrial/thing/pull/7")).chain (opened_pr "q2" "https://github.com/Industrial/other/pull/8")).collect () : Vec Stmt
+  g = graph_of_rows (&rows) 5
+  assert_eq! \-> (g.edges.get "q1|part_of|r1").map (\e -> (e.from.clone (), e.to.clone (), e.pred.clone ())) \-> Some (("q1".to_string (), "r1".to_string (), "part_of".to_string ()))
+  assert! \-> !g.edges.values ().any (\e -> e.from == "q2" && e.pred == "part_of")
+  -- No url: the opener's branch's repository.
+  bare = ((fleet ().into_iter ()).chain ([st "q3" "sys:kind" "PullRequest" false, st "s1" "opened" "q3" true].to_vec ())).collect () : Vec Stmt
+  assert! \-> (graph_of_rows (&bare) 5).edges.contains_key "q3|part_of|r1"
+  -- A clone URL names it too.
+  assert! \-> names_repo "https://github.com/Industrial/thing.git" "thing" && names_repo "/home/tom/src/thing/" "thing" && !names_repo "/home/tom/src/thing-else" "thing"
+  assert_eq! \-> (url_repo "https://github.com/Industrial/thing/pull/7", url_repo "nothing") \-> (Some ("thing".to_string ()), None)
+
 test "answers leave the live view, ended turns stay in the chat; untouched nodes stay quiet"
   r1 = rows_applied (&BTreeSet::new ()) (&fleet ()) (&[]) 5
   -- The request is answered: waits_for is retracted, `allowed` asserted.
@@ -1267,15 +1338,15 @@ test "a headless screenshot of a live Graph service"
   base = crate::state::atlas (crate::demo::now () - 60000) (crate::demo::now ()) 1000.0 640.0
   pid = ((g.nodes.values ().find (\n -> n.kind == Kind::PermissionRequest)).map (\n -> n.id.clone ())).unwrap_or_default ()
   a = crate::state::select (crate::state::received base (log_of (&src))) pid
-  w = crate::ui::Wiring {
+  w = crate::wiring::Wiring {
     initial = a,
-    ...crate::shot::demo_wiring crate::lens::Lens::WaitingOnMe None 1000.0 640.0
+    ...crate::picture::demo_wiring crate::lens::Lens::WaitingOnMe None 1000.0 640.0
   }
-  shot = (crate::shot::shot w 1320 860).expect "a shot"
+  shot = (crate::egui_shot::shot w 1320 860).expect "a shot"
   assert! \-> shot.atlas.layout.bodies.len () >= 3
-  assert! \-> crate::shot::colours_in (&shot) 60 60 1300 800 > 8
+  assert! \-> crate::picture::colours_in (&shot) 60 60 1300 800 > 8
   out = std::env::temp_dir ().join "atlas-graph-test.png"
-  (crate::shot::write_png (&shot) (&out.to_string_lossy ())).expect "png"
+  (crate::picture::write_png (&shot) (&out.to_string_lossy ())).expect "png"
 
 test "a blob is fetched beside the graph, on its address"
   assert_eq! \-> blob_url "ws://127.0.0.1:7817/rpc/ws" "ab12" \-> "http://127.0.0.1:7817/blobs/ab12"

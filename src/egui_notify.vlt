@@ -1,0 +1,100 @@
+-- What the egui shell runs beside its window for the person, apart from
+-- the subscription and this machine's figures (src/egui_edge.vlt): the
+-- desktop's notification for what newly needs the person (its Show flies
+-- there), and the test driver's stand-in for that Show (a click on a kept
+-- `notice:{id}`). Each is an id_effect effect started through the hub
+-- (`launched`) that writes back with `changed`: nothing here loops, sleeps
+-- or starts a thread.
+
+import id_effect::{Effect, Exit, HNil, Never, Queue, Stream, succeed, suspend}
+
+import crate::egui_edge::{Hub, changed, launched}
+import crate::model::Node
+import crate::wiring::{desk_of, unnoticed}
+
+-- What a window on this hub runs for the person: the driver's Shows under
+-- the test driver.
+pub started : &Hub -> ()
+started hub =
+  shows = (hub.wiring.shared.lock ().ok ()).and_then (\s -> s.shows.clone ())
+  | hub.wiring.driven && shows is Some q =
+    launched (showing (hub.clone ()) q)
+  ()
+
+-- The driver's Shows, as they come: a notice that was kept goes, and the
+-- camera flies to what it was about.
+pub showing : Hub -> Queue String -> Effect () Never HNil
+showing hub q =
+  shows = Stream::from_queue q : Stream String Never HNil
+  shows.run_for_each_effect (move \id -> show_of (hub.clone ()) id)
+
+show_of : Hub -> String -> Effect () Never HNil
+show_of hub id = suspend $ move \-> shown_at (&hub) (id.clone ())
+
+shown_at : &Hub -> String -> Effect () Never HNil
+shown_at hub id =
+  | unnoticed (&hub.wiring.shared) (&id) =
+    changed hub (move \a -> crate::nav::flown_to a (id.clone ()))
+  succeed (())
+
+-- A notification on the desk for what newly needs the person, shown and
+-- waited for; its Show flies the camera there.
+pub notified : &Hub -> &Node -> ()
+notified hub n =
+  said = crate::nav::notice_of n
+  id = n.id.clone ()
+  into = hub.clone ()
+  asked = (desk_of (&hub.wiring.shared)).0.notify said.0 said.1
+  launched ((asked.exit ()).map (move \e -> answered (&into) (id.clone ()) e))
+  ()
+
+pub answered : &Hub -> String -> Exit bool String -> ()
+answered hub id e =
+  | (e.into_result ()).is_ok_and (\shown -> shown) =
+    changed hub (move \a -> crate::nav::flown_to a (id.clone ()))
+  ()
+
+@cfg test
+perm : Node
+perm = crate::commands::with_prop (&crate::commands::with_prop (&crate::model::node "perm:s2/2" crate::model::Kind::PermissionRequest 0) "tool" "Bash") "what" "git push"
+
+test "a notification's Show flies to what it was about; one not chosen, or failed, changes nothing"
+  hub = crate::egui_edge::quiet_hub "evening"
+  a = crate::egui_edge::read (&hub)
+  answered (&hub) ("agent:s2".to_string ()) (Exit::Success false)
+  answered (&hub) ("agent:s2".to_string ()) (Exit::Failure (id_effect::Cause::Fail ("no D-Bus".to_string ())))
+  assert_eq! \-> crate::egui_edge::read (&hub) \-> a
+  answered (&hub) ("agent:s2".to_string ()) (Exit::Success true)
+  assert_eq! \-> (crate::egui_edge::read (&hub)).selected \-> (crate::nav::flown_to a ("agent:s2".to_string ())).selected
+
+test "on a scripted desk a notification is shown and its Show chosen: the camera flies there"
+  hub = crate::egui_edge::quiet_hub "evening"
+  d = crate::wiring::scripted_desk true None
+  | hub.wiring.shared.lock () is Ok held =
+    mut s = held
+    s.desk := Some (d.0.clone ())
+  said = crate::nav::notice_of (&perm ())
+  exit = (d.0.0.notify said.0 said.1).block_on ()
+  answered (&hub) ("perm:s2/2".to_string ()) exit
+  notified (&hub) (&perm ())
+  assert! \-> (crate::wiring::asked_now (&d.1)).iter ().any (\q -> q.starts_with "notify: Bash")
+
+test "a kept notice's Show takes it off and flies there; one not kept changes nothing"
+  hub = crate::egui_edge::quiet_hub "evening"
+  crate::wiring::noticed (&hub.wiring.shared) (&perm ())
+  rev = crate::egui_edge::rev_of (&hub)
+  _ = (shown_at (&hub) ("nobody".to_string ())).block_on ()
+  assert_eq! \-> crate::egui_edge::rev_of (&hub) \-> rev
+  _ = (show_of (hub.clone ()) ("perm:s2/2".to_string ())).block_on ()
+  assert! \-> crate::egui_edge::rev_of (&hub) > rev
+  assert! \-> (hub.wiring.shared.lock ().map (\s -> s.notices.is_empty ())).unwrap_or false
+
+test "the driver's Shows are a stream off its queue"
+  hub = crate::egui_edge::quiet_hub "evening"
+  crate::wiring::noticed (&hub.wiring.shared) (&perm ())
+  q = Queue::unbounded ()
+  _ = (q.try_offer ("perm:s2/2".to_string ()) : Effect bool Never HNil).try_block_on ()
+  _ = (q.shutdown () : Effect () Never HNil).try_block_on ()
+  _ = (showing (hub.clone ()) q).block_on ()
+  assert! \-> (hub.wiring.shared.lock ().map (\s -> s.notices.is_empty ())).unwrap_or false
+  started (&hub)

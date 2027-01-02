@@ -1,7 +1,7 @@
 -- The window's state and every way it changes, as pure functions: deltas
 -- arriving, a lens chosen, a click on the canvas, a drag, zoom, expanding a
--- node, the timeline moved. The Dioxus shell (`ui.vlt`) holds one `Atlas` in
--- a signal and calls these; the canvas draws `marks_of` it. So everything the
+-- node, the timeline moved. The window (`egui_edge.vlt`) holds one `Atlas`
+-- and calls these; the canvas draws `marks_of` it. So everything the
 -- person can do is tested here, without a window.
 
 import std::collections::BTreeSet
@@ -417,6 +417,11 @@ hotted a h x y =
     ...a
   }
   | (h.strip_prefix "newhere:") is Some id && (a.chat.dirs.cwd.clone ()) is Some (_card, text) = crate::columns::new_here (a.clone ()) id text
+  -- A host's add button with no idle slot on the host: nothing starts, the
+  -- status bar says why (with one, the start is the shell's: `hot_command`).
+  | (h.strip_prefix "new:") is Some host && (crate::columns::free_slot (&a) host).is_none () =
+    name = (((shown (&a)).nodes.get (host)).map (\n -> n.label.clone ())).unwrap_or (host.to_string ())
+    with_status a (crate::columns::no_slot_line (&name))
   | _ = a
 
 -- A hotspot that acts on a session, a request or a slot (or readies an act:
@@ -425,7 +430,7 @@ hotted a h x y =
 pub is_act : &str -> bool
 is_act h =
   verb = ((h.split_once ':').map (\p -> p.0)).unwrap_or h
-  ["allow", "always", "deny", "reason", "send", "compose", "fork", "retry", "edit", "stop", "stop!", "start", "cwd", "cwdfield", "newhere"].contains (&verb)
+  ["allow", "always", "deny", "reason", "send", "compose", "fork", "retry", "edit", "stop", "stop!", "start", "new", "cwd", "cwdfield", "newhere"].contains (&verb)
 
 -- The reason field's text changed.
 pub with_reason_text : Atlas -> String -> Atlas
@@ -476,9 +481,16 @@ reason_closed a = Atlas {
 -- would reach now.
 pub hot_command : &Atlas -> &str -> Option (Node, Action)
 hot_command a h =
+  | a.as_of.is_some () = None
+  -- A host's add button: Start in the host's idle slot, as the Columns
+  -- view's New session starts one (none idle: `hotted` says so).
+  | (h.strip_prefix "new:") is Some host = (crate::columns::free_slot a host).map (\s -> (s, Action::Start))
+  | _ = verb_command a h
+
+verb_command : &Atlas -> &str -> Option (Node, Action)
+verb_command a h =
   parts = (h.split_once ':').unwrap_or ((h, ""))
   action =
-    | a.as_of.is_some ()  = None
     | parts.0 == "start"  = Some Action::Start
     | parts.0 == "allow"  = Some Action::Allow
     | parts.0 == "always" = Some Action::AllowAlways
@@ -574,7 +586,7 @@ cwd_closed a = Atlas {
 }
 
 -- The path `/cd PATH` in a composer asks for, when this action would send
--- that draft as a prompt: it is the window's, not Claude's (src/ui.vlt, act).
+-- that draft as a prompt: it is the window's, not Claude's (src/egui_acts.vlt).
 pub cd_wanted : &Atlas -> &Node -> Action -> Option String
 cd_wanted a n act =
   | act == Action::SendPrompt = crate::chat::cd_of (&reply_of a (&n.id))
@@ -596,7 +608,7 @@ cd_asked a card path =
   }
 
 -- Enter in a session's directory field with a path: vpilot is asked to add
--- it (src/ui.vlt, `dir_entered`), and until the graph answers the add is
+-- it (src/egui_acts.vlt), and until the graph answers the add is
 -- pending: the field stays open and says it waits. The refusal the session
 -- has now is an older one (only a newer one is this add's).
 pub dir_asked : Atlas -> &str -> &str -> Atlas
@@ -936,8 +948,8 @@ framed a now = Atlas {
   ...a
 }
 
--- A frame of the egui shell at `now`, while something moves: its frame
--- clock, the Dioxus shell's (src/ui.vlt, `frame_clock`) in frames. The
+-- A frame of the window at `now`, while something moves: its frame
+-- clock. The
 -- clock starts at the first frame that wants motion and ticks a frame's
 -- time later, then at each time it moved to (a frame at the last tick's
 -- time is no tick: egui draws a frame after each input, the test clock
@@ -1385,8 +1397,29 @@ test "a wheel over an open chat whose thread scrolls scrolls it; with Ctrl it zo
   assert! \-> z.camera.zoom > a.camera.zoom
   assert_eq! \-> z.chat.scroll \-> a.chat.scroll
 
+-- s2 and s1 open, one above the other in drakkar's list, on a screen tall
+-- enough for both, drakkar's corner at its top-left, at 100 %.
+@cfg test
+two_open_tall : Atlas
+two_open_tall =
+  a = toggled_open (toggled_open (demo ()) ("agent:s2".to_string ())) ("agent:s1".to_string ())
+  host = a.layout.bodies["host:drakkar"].clone ()
+  wide = resized a.camera a.camera.width 2000.0
+  cam = Camera {
+    x = host.x + wide.width / 2.0 - 20.0,
+    y = host.y + wide.height / 2.0 - 20.0,
+    zoom = 1.0,
+    ...wide
+  }
+  Atlas {
+    camera = cam,
+    follow = false,
+    motion = stopped_at a.motion cam,
+    ...a
+  }
 test "every open card on screen has a composer box of its own, and a chip dropped on either is mentioned there"
-  both = toggled_open (toggled_open (demo ()) ("agent:s2".to_string ())) ("agent:s1".to_string ())
+  -- One above the other in drakkar's list: on a tall screen, both are on it.
+  both = two_open_tall ()
   boxes = composer_boxes (&both)
   ids = ((boxes.iter ()).map (\b -> b.0.clone ())).collect () : BTreeSet String
   assert! \-> ids.contains ("agent:s1") && ids.contains ("agent:s2")
@@ -1416,7 +1449,7 @@ test "Esc with two cards open closes the selected one, not the one whose id sort
   assert! \-> (escaped none).opened.is_empty ()
 
 test "a composer's draft belongs to its session; the text box goes to the selected session's composer"
-  both = toggled_open (toggled_open (demo ()) ("agent:s2".to_string ())) ("agent:s1".to_string ())
+  both = two_open_tall ()
   a = with_reply both ("agent:s2".to_string ()) ("draftA".to_string ())
   assert_eq! \-> reply_of (&a) "agent:s2" \-> "draftA"
   assert_eq! \-> reply_of (&a) "agent:s1" \-> ""
@@ -1545,8 +1578,8 @@ own_chips a host = (a.layout.bodies.values ().filter (\b -> b.role == crate::lay
 
 test "what no live session uses is not on the canvas: no box, no pile, no word of it"
   a = crowded_demo ()
-  -- Of drakkar's 4 repositories, 24 branches and 24 files: the 3, 4 and 13 its sessions use.
-  assert_eq! \-> (own_chips (&a) "host:drakkar", a.layout.tally["host:drakkar"]) \-> (20, (3, 4, 13))
+  -- Of drakkar's 4 repositories, 24 branches and 24 files: the 3, 4 and 13 its sessions use; and c1's pull request.
+  assert_eq! \-> (own_chips (&a) "host:drakkar", a.layout.tally["host:drakkar"]) \-> (21, (3, 4, 13))
   assert! \-> !a.layout.bodies.contains_key ("repo:id_vpilot") && !a.layout.bodies.keys ().any (\k -> k.starts_with "pile:")
   assert! \-> !says (&a) "Unfold" && !says (&a) "24 branches without a session" && says (&a) "id_vatlas" && !says (&a) "id_vpilot"
   assert! \-> !(marks_of (&a)).iter ().any (\m -> matches!(m, Mark::Hot(_, _, _, _, h) if h.starts_with("pile:")))

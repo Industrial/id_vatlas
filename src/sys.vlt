@@ -8,7 +8,7 @@
 --
 -- Two sources say them. A host's vpilot, through the graph; and this
 -- window, which samples the machine it runs on itself (`Meter`,
--- `read_here`, every `sample_ms` on the wiring's clock, src/ui.vlt) and
+-- `read_here`, every `sample_ms` on the wiring's clock, src/egui_edge.vlt) and
 -- puts what it read on the Host node whose label is this machine's name, so
 -- the own machine has figures before any vpilot says them. Where both say
 -- them, the reading with the newer `sys.at` is the one shown (`with_local`).

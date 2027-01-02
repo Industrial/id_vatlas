@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The egui shell's test driver end to end: run `vatlas --shell egui
-# --test-driver` and, through the same JSON lines and ids as the Dioxus
+# The test driver end to end, a second walk: run `vatlas --test-driver`
+# and, through its JSON lines and ids
 # driver (spec/ids.md), read the top bar, switch the view with its control
 # and with V, zoom with the bar's buttons and the wheel, pan the canvas with
 # a drag, and take a snapshot.
@@ -14,17 +14,17 @@ set -euo pipefail
 vatlas=${1:-${CARGO_TARGET_DIR:-target}/debug/vatlas}
 out=$(mktemp -d)
 
-coproc DRV { "$vatlas" --shell egui --test-driver --size 1400x900 --demo evening; }
+coproc DRV { "$vatlas" --test-driver --size 1400x900 --demo evening; }
 pid=$DRV_PID
 trap 'kill "$pid" 2>/dev/null || true; rm -rf "$out"' EXIT
 
 # One command, its answer in $ANSWER; a refused command fails the run.
 ask() {
-  echo "$1" >&"${DRV[1]}"
-  IFS= read -r -t 30 ANSWER <&"${DRV[0]}" || { echo "smoke: no answer to $1" >&2; exit 1; }
-  case "$ANSWER" in
-    *'"ok":false'*) echo "smoke: $1 -> $ANSWER" >&2; exit 1 ;;
-  esac
+    echo "$1" >&"${DRV[1]}"
+    IFS= read -r -t 30 ANSWER <&"${DRV[0]}" || { echo "smoke: no answer to $1" >&2; exit 1; }
+    case "$ANSWER" in
+        *'"ok":false'*) echo "smoke: $1 -> $ANSWER" >&2; exit 1 ;;
+    esac
 }
 
 # A query over a dump: python3 with the nodes as `n`, and `by` (id -> node).
@@ -32,14 +32,14 @@ q() { python3 -c "import json,sys; n=json.loads(sys.argv[1])['nodes']; by={x['id
 
 # Dump until the query prints "True", 10 s at most.
 until_dump() {
-  for _ in $(seq 1 100); do
-    ask '{"dump":{}}'
-    [ "$(q "$1")" = "True" ] && return 0
-    sleep 0.1
-  done
-  echo "smoke: never: $1" >&2
-  echo "$ANSWER" | head -c 2000 >&2
-  exit 1
+    for _ in $(seq 1 100); do
+        ask '{"dump":{}}'
+        [ "$(q "$1")" = "True" ] && return 0
+        sleep 0.1
+    done
+    echo "smoke: never: $1" >&2
+    echo "$ANSWER" | head -c 2000 >&2
+    exit 1
 }
 
 step() { echo "smoke: $*"; }

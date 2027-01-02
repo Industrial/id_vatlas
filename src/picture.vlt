@@ -1,5 +1,4 @@
--- A picture of the window, whichever shell painted it (the Dioxus one,
--- src/shot.vlt; the egui one, src/egui_shot.vlt): its pixels, where the
+-- A picture of the window (src/egui_shot.vlt): its pixels, where the
 -- canvas is in it, the state it shows; written as a PNG, read pixel by
 -- pixel, compared. And the wiring of a demo scene at one instant, which a
 -- screenshot and most tests start from.

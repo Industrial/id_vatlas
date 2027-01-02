@@ -29,17 +29,18 @@
 -- the canvas's marks (src/state.vlt, `marks_of`) are that card, filling the
 -- pane's box (`pane_marks`), and the pane is a canvas that paints them. So
 -- its hotspots, its composer, its reason field and its directory field are
--- the graph's own (`hot_under`, `hotted`, `hot_effect`; src/ui.vlt,
--- `composer`), and both views show a chat alike.
+-- the graph's own (`hot_under`, `hotted`; src/egui_chat.vlt,
+-- src/egui_composer.vlt), and both views show a chat alike.
 --
--- While it shows, the graph's canvas is not in the document: nothing of the
--- graph is painted, and no drag, zoom or canvas shortcut reaches it
--- (src/ui.vlt). Everything here but the elements is pure, and tested here.
+-- While it shows, the graph's canvas is not drawn: nothing of the graph is
+-- painted, and no drag, zoom or canvas shortcut reaches it
+-- (src/egui_columns.vlt). Everything here but the elements is pure, and
+-- tested here.
 
 import std::sync::{Arc, Mutex}
 
 import crate::chat::{Chat, text_of}
-import crate::layout::{used_branches, used_files, used_repos}
+import crate::layout::{used_branches, used_files, used_prs, used_repos}
 import crate::model::{Graph, Kind, Node, age, node_prop, state_of}
 import crate::scene::session_state
 import crate::state::{Atlas, select, shown, with_reply}
@@ -167,7 +168,7 @@ sessions a host =
   out.sort_by_key (\n -> (state_rank (session_state n), n.since, n.id.clone ()))
   out
 
-state_rank : &str -> u8
+pub state_rank : &str -> u8
 state_rank st =
   | st == "waiting" = 0
   | st == "running" = 1
@@ -220,7 +221,10 @@ chain_of a s =
   u = &a.layout.uses
   repos = seen a (used_repos u s)
   repo = ((a.cols.repo.clone ()).filter (\r -> repos.contains r)).or (repos.first ().cloned ())
-  branches = seen a (used_branches u s (repo.as_deref ()))
+  -- A pull request is listed with the branches, under its repository.
+  mut with_prs = used_branches u s (repo.as_deref ())
+  with_prs.extend (used_prs u s (repo.as_deref ()))
+  branches = seen a with_prs
   branch = ((a.cols.branch.clone ()).filter (\b -> branches.contains b)).or (branches.first ().cloned ())
   files = seen a (used_files u s (repo.as_deref ()))
   Chain {
@@ -345,13 +349,26 @@ bar_class p = (["sys-bar", crate::sys::level_class (crate::sys::level_of p)].joi
 pub spark_px : f64 -> f64
 spark_px p = ((p.clamp 0.0 100.0) / 100.0 * 14.0).max 1.0
 
--- The picked host's sessions, under "+ New session on HOST" (not offered
--- while History has rewound: the past starts nothing).
+-- The picked host's sessions, then "+ New session on HOST", the last row,
+-- always there (not offered while History has rewound: the past starts
+-- nothing). Pressed, it starts a session (the shell's `new_session`).
 session_rows : &Atlas -> &str -> Vec Row
 session_rows a h =
   current = session a
+  ss = sessions a h
+  mut rest = (ss.iter ().map (\n -> session_row a n (&current))).collect () : Vec Row
+  | h.is_empty ()      = Vec::new ()
+  | a.as_of.is_some () = rest
+  | _                  =
+    rest.push (fresh_row a h)
+    rest
+
+-- New session for a host, as a row: the last of its sessions, in the
+-- Columns view and the Graph view's host lists alike.
+pub fresh_row : &Atlas -> &str -> Row
+fresh_row a h =
   name = label_of a h
-  start_row = Row {
+  Row {
     what = What::Fresh,
     id = h.to_string (),
     title = "+ New session on {name}",
@@ -361,11 +378,6 @@ session_rows a h =
     on = a.cols.pane == Pane::New,
     gauge = None,
   }
-  ss = sessions a h
-  rest = (ss.iter ().map (\n -> session_row a n (&current))).collect () : Vec Row
-  | h.is_empty ()      = Vec::new ()
-  | a.as_of.is_some () = rest
-  | _                  = (([start_row].into_iter ()).chain rest).collect ()
 
 session_row : &Atlas -> &Node -> &Option String -> Row
 session_row a n current =
@@ -416,7 +428,9 @@ cols_in a cols = Atlas {
 }
 
 -- A row picked (a click, or Enter on it; ↑ and ↓ pick the things they
--- reach): what the next columns and the pane show follows.
+-- reach): what the next columns and the pane show follows. New session
+-- only has the keys on it: pressed, the shell starts a session
+-- (`egui_acts::new_session`).
 pub picked : Atlas -> usize -> &Row -> Atlas
 picked a col r =
   at = ((rows (&a) col).iter ().position (\x -> x == r)).unwrap_or 0
@@ -425,7 +439,7 @@ picked a col r =
     row = at,
     ...a.cols.clone ()
   }
-  | r.what == What::Fresh = cols_in a (with_pane c Pane::New)
+  | r.what == What::Fresh = cols_in a c
   | col == 0              = host_picked a c (&r.id)
   | col == 1              = session_picked a c (&r.id)
   | col == 2              = cols_in a (with_repo c (&r.id))
@@ -439,6 +453,13 @@ with_pane c pane = Cols {
   form = Form::default (),
   ...c
 }
+
+-- The New session form, empty, for the picked host (`new_here` opens it
+-- for a session's directory).
+pub formed : Atlas -> Atlas
+formed a =
+  c = with_pane (a.cols.clone ()) Pane::New
+  cols_in a c
 
 -- No file picked: a pane on a file is the chat again.
 unfiled : Cols -> Cols
@@ -515,17 +536,20 @@ to_chat a =
 
 -- An arrow key or Enter with no text box focused: ← and → go between the
 -- columns (to the row picked there), ↑ and ↓ within one (a thing reached is
--- picked), Enter picks the row the keys are on.
+-- picked; in a column with nothing picked yet, ↓ picks the row the keys
+-- are on), Enter picks the row the keys are on.
 pub moved : Atlas -> &str -> Atlas
 moved a way =
   col = a.cols.focus.min 4
   list = rows (&a) col
   at = a.cols.row.min (list.len ().saturating_sub 1)
   under = ((list.get (at)).cloned ()).filter (\_r -> way == "enter")
+  unpicked = ((list.get (at)).is_some_and (\r -> r.what == What::Item)) && !(list.iter ().any (\r -> r.on))
   | under is Some r                       = picked a col (&r)
   | way == "left" && col > 0              = focused a (col - 1)
   | way == "right" && col < 4             = focused a (col + 1)
   | way == "up" && at > 0                 = stepped a col (at - 1)
+  | way == "down" && unpicked             = stepped a col at
   | way == "down" && at + 1 < list.len () = stepped a col (at + 1)
   | _                                     = a
 
@@ -626,6 +650,44 @@ unstarted a =
   }
   cols_in a c
 
+-- New session pressed (the last row of a host's sessions; the Graph view's
+-- host list too): a session starts in the host's idle slot, in the
+-- directory last used there, on a branch of its own, with no first prompt.
+-- It comes up picked (`pending`); what the pane showed gives way to its chat.
+pub fresh_begun : Atlas -> &str -> Atlas
+fresh_begun a slot =
+  c = Cols {
+    pane = Pane::Chat,
+    form = Form::default (),
+    pending = Some ((slot.to_string (), String::new ())),
+    ...a.cols.clone ()
+  }
+  cols_in a c
+
+-- New session pressed on a host with no idle slot: the status bar says so
+-- (as a refusal, so it is shown: src/wiring.vlt, `is_error`), and nothing
+-- starts.
+pub fresh_refused : Atlas -> &str -> Atlas
+fresh_refused a host =
+  line = no_slot_line (&label_of (&a) host)
+  crate::state::with_status a (fresh_refusal (&line))
+
+-- The status New session says when it cannot start one.
+pub fresh_refusal : &str -> String
+fresh_refusal why = "New session refused: {why}"
+
+-- Where a session New session starts works: the directory last used on
+-- the host, else `default_dir`.
+pub fresh_dir : &Arc (Mutex Shared) -> &str -> String
+fresh_dir shared host = ((dirs_file shared).and_then (\f -> dir_kept_in (&f) host)).unwrap_or (default_dir ().to_string ())
+
+-- Enter on New session (the row the keys are on): its host, pressed.
+pub fresh_under : &Atlas -> &str -> Option String
+fresh_under a way =
+  col = a.cols.focus.min 4
+  list = rows a col
+  at = a.cols.row.min (list.len ().saturating_sub 1)
+  ((list.get (at)).filter (\r -> way == "enter" && r.what == What::Fresh)).map (\r -> r.id.clone ())
 -- The session that lives in a slot, if one does.
 session_in : &Graph -> &str -> Option String
 session_in g slot = ((g.edges.values ().filter (\e -> e.to == slot && e.pred == "runs_in")).map (\e -> e.from.clone ())).find (\s -> (g.nodes.get (s.as_str ())).is_some_and (\n -> n.kind == Kind::Agent && state_of n != "stopped" && state_of n != "ended"))
@@ -688,7 +750,7 @@ filled shared a =
 pub chosen : &Arc (Mutex Shared) -> Atlas -> usize -> &Row -> Atlas
 chosen shared a col r = filled shared (picked a col r)
 
--- An arrow key or Enter (src/ui.vlt, `keyed`).
+-- An arrow key or Enter (src/egui_columns.vlt, `key_pressed`).
 pub keyed : &Arc (Mutex Shared) -> Atlas -> &str -> Atlas
 keyed shared a way = filled shared (moved a way)
 
@@ -845,13 +907,13 @@ import crate::lens::Lens
 -- muninn: a STIG check and an idle slot; mimir: nothing), in the Columns view.
 @cfg test
 evening : Atlas
-evening = crate::state::with_mode ((crate::shot::scene_wiring "evening" Lens::Everything None 900.0 600.0).initial) crate::state::ViewMode::Columns
+evening = crate::state::with_mode ((crate::picture::scene_wiring "evening" Lens::Everything None 900.0 600.0).initial) crate::state::ViewMode::Columns
 
 -- The crowded demo: drakkar with five sessions and 4 repositories, 24
 -- branches and 24 files no session is linked to.
 @cfg test
 crowded : Atlas
-crowded = crate::state::with_mode ((crate::shot::scene_wiring "crowded" Lens::Everything None 900.0 600.0).initial) crate::state::ViewMode::Columns
+crowded = crate::state::with_mode ((crate::picture::scene_wiring "crowded" Lens::Everything None 900.0 600.0).initial) crate::state::ViewMode::Columns
 
 @cfg test
 ids : &[Row] -> Vec String
@@ -910,8 +972,13 @@ test "hosts: every one the lens shows, with sessions or without; one with none i
   ss = rows (&quiet) 1
   assert_eq! \-> (ss.len (), ss[0].what, ss[0].title.as_str (), counted (&ss)) \-> (1, What::Fresh, "+ New session on mimir", "0".to_string ())
   assert! \-> (2..5).all (\c -> (rows (&quiet) c).is_empty ())
-  form = picked (quiet.clone ()) 1 (&ss[0])
-  assert_eq! \-> (form.cols.pane, host (&form)) \-> (Pane::New, Some ("host:mimir".to_string ()))
+  -- Picked, New session has the keys on it and opens nothing: pressed, the shell starts one.
+  keys_on = picked (quiet.clone ()) 1 (&ss[0])
+  assert_eq! \-> (keys_on.cols.pane, keys_on.cols.focus, host (&keys_on)) \-> (Pane::Chat, 1, Some ("host:mimir".to_string ()))
+  -- mimir has no slot: pressed, the status bar says so.
+  refused = fresh_refused (keys_on.clone ()) "host:mimir"
+  assert_eq! \-> refused.status \-> fresh_refusal (&no_slot_line "mimir")
+  assert! \-> crate::wiring::is_error (&refused.status)
   -- A host clicked that is not there is not picked.
   stale = cols_in (a.clone ()) (Cols {
     host = Some ("host:gone".to_string ()),
@@ -928,7 +995,7 @@ test "hosts: every one the lens shows, with sessions or without; one with none i
 -- old), in the Columns view.
 @cfg test
 metered : Atlas
-metered = crate::state::with_mode ((crate::shot::scene_wiring "figures" Lens::Everything None 900.0 600.0).initial) crate::state::ViewMode::Columns
+metered = crate::state::with_mode ((crate::picture::scene_wiring "figures" Lens::Everything None 900.0 600.0).initial) crate::state::ViewMode::Columns
 
 test "a host's row says its figures, stale ones how old they are; the picked host's card has them whole, with the trails"
   a = metered ()
@@ -958,11 +1025,12 @@ test "a host's row says its figures, stale ones how old they are; the picked hos
   assert_eq! \-> [bar_class 10.0, bar_class 80.0, bar_class 95.0].to_vec () \-> ["sys-bar".to_string (), "sys-bar high".to_string (), "sys-bar full".to_string ()].to_vec ()
   assert_eq! \-> [spark_px 0.0, spark_px 50.0, spark_px 250.0].to_vec () \-> [1.0, 7.0, 14.0].to_vec ()
 
-test "sessions: New session first, then who waits on the person, who runs, the rest; a pick is the state's selection"
+test "sessions: who waits on the person, who runs, the rest, then New session, last; a pick is the state's selection"
   a = evening ()
   ss = rows (&a) 1
-  assert_eq! \-> (ss[0].what, ss[0].title.as_str (), row_id (&ss[0])) \-> (What::Fresh, "+ New session on drakkar", "cols-new".to_string ())
-  assert_eq! \-> (ss[1].id.as_str (), ss[2].id.as_str ()) \-> ("agent:s2", "agent:s1")
+  n = ss.len ()
+  assert_eq! \-> (ss[n - 1].what, ss[n - 1].title.as_str (), row_id (&ss[n - 1])) \-> (What::Fresh, "+ New session on drakkar", "cols-new".to_string ())
+  assert_eq! \-> (ss[0].id.as_str (), ss[1].id.as_str ()) \-> ("agent:s2", "agent:s1")
   assert_eq! \-> counted (&ss) \-> "5"
   s2 = row_of (&a) 1 "agent:s2"
   assert_eq! \-> (s2.title.as_str (), s2.sub.as_str (), s2.tone.as_str (), s2.on) \-> ("vgateway: refuse expired logins", "waiting on you", "waiting", false)
@@ -972,7 +1040,7 @@ test "sessions: New session first, then who waits on the person, who runs, the r
   assert_eq! \-> (b.selected.clone (), session (&b), b.cols.pane) \-> (Some ("agent:s2".to_string ()), Some ("agent:s2".to_string ()), Pane::Chat)
   assert! \-> (row_of (&b) 1 "agent:s2").on
   assert_eq! \-> row_class (&row_of (&b) 1 "agent:s2") true \-> "crow on at"
-  assert_eq! \-> (b.cols.focus, b.cols.row) \-> (1, 1)
+  assert_eq! \-> (b.cols.focus, b.cols.row) \-> (1, 0)
   -- Its branch and its files follow.
   assert_eq! \-> branch (&b) \-> Some ("branch:agent/s2-gw-expiry".to_string ())
   br = row_of (&b) 3 "branch:agent/s2-gw-expiry"
@@ -1005,9 +1073,10 @@ test "with no session picked, and for a session that uses nothing, the columns a
   assert_eq! \-> (repo (&b), branch (&b)) \-> (None, None)
   assert! \-> b.graph.nodes.contains_key ("branch:id_vatlas/agent/v01-work")
   assert! \-> (file_text (&b) "file:id_vpilot/src/part1.vlt").is_empty ()
-  -- c1 is on a branch of id_vatlas and edited six files there: those and no other.
+  -- c1 is on a branch of id_vatlas and edited six files there: those and no
+  -- other; the pull request it opened of id_vatlas is with the branch.
   c = picked (a.clone ()) 1 (&row_of (&a) 1 "agent:c1")
-  assert_eq! \-> (ids (&rows (&c) 2), ids (&rows (&c) 3), counted (&rows (&c) 4)) \-> (["repo:id_vatlas".to_string ()].to_vec (), ["branch:id_vatlas/agent/v01-work".to_string ()].to_vec (), "6".to_string ())
+  assert_eq! \-> (ids (&rows (&c) 2), ids (&rows (&c) 3), counted (&rows (&c) 4)) \-> (["repo:id_vatlas".to_string ()].to_vec (), ["branch:id_vatlas/agent/v01-work".to_string (), "pr:71".to_string ()].to_vec (), "6".to_string ())
   -- A stopped session uses nothing any more, whatever it was on.
   e2 = picked (e.clone ()) 1 (&row_of (&e) 1 "agent:s2b")
   assert_eq! \-> (session (&e2), repo (&e2), branch (&e2)) \-> (Some ("agent:s2b".to_string ()), None, None)
@@ -1036,7 +1105,7 @@ test "the chain: a session's repositories, the picked one's branches it is on, i
   d = picked (g.clone ()) 3 (&row_of (&g) 3 "branch:pilot/fix")
   assert_eq! \-> (d.cols.branch.clone (), d.cols.file.clone (), d.cols.pane, d.selected.clone ()) \-> (Some ("branch:pilot/fix".to_string ()), None, Pane::Chat, Some ("agent:s2".to_string ()))
   -- With the form open a repository picked leaves the form.
-  form = picked (c.clone ()) 1 (&(rows (&c) 1)[0])
+  form = formed (c.clone ())
   assert_eq! \-> (picked (form.clone ()) 2 (&row_of (&form) 2 "repo:gw")).cols.pane \-> Pane::New
   -- Another session: the picks start over. s1 uses nothing.
   s1 = picked (c.clone ()) 1 (&row_of (&c) 1 "agent:s1")
@@ -1048,20 +1117,25 @@ test "the chain: a session's repositories, the picked one's branches it is on, i
   m = picked (back.clone ()) 0 (&row_of (&back) 0 "host:muninn")
   assert_eq! \-> (m.selected.clone (), m.cols.pane, repo (&m)) \-> (Some ("agent:stig".to_string ()), Pane::Chat, None)
 
-test "the arrow keys: left and right between the columns, up and down within one, Enter picks"
+test "the arrow keys: left and right between the columns, up and down within one, Enter picks; Enter on New session is its host's"
   a = evening ()
   assert_eq! \-> (a.cols.focus, a.cols.row) \-> (1, 0)
-  -- Down from New session: the first session, picked.
+  -- Nothing picked yet: Down picks the first session; again, the next.
   b = moved (a.clone ()) "down"
-  assert_eq! \-> (b.cols.row, b.selected.clone ()) \-> (1, Some ("agent:s2".to_string ()))
+  assert_eq! \-> (b.cols.row, b.selected.clone ()) \-> (0, Some ("agent:s2".to_string ()))
   c = moved b "down"
-  assert_eq! \-> (c.cols.row, c.selected.clone ()) \-> (2, Some ("agent:s1".to_string ()))
-  -- Up to New session: only the keys are there; Enter opens the form.
-  top = moved (moved (c.clone ()) "up") "up"
-  assert_eq! \-> (top.cols.row, top.selected.clone (), top.cols.pane) \-> (0, Some ("agent:s2".to_string ()), Pane::Chat)
-  assert_eq! \-> (moved (top.clone ()) "up").cols.row \-> 0
-  form = moved top "enter"
-  assert_eq! \-> form.cols.pane \-> Pane::New
+  assert_eq! \-> (c.cols.row, c.selected.clone ()) \-> (1, Some ("agent:s1".to_string ()))
+  assert_eq! \-> (moved (c.clone ()) "up").selected \-> Some ("agent:s2".to_string ())
+  -- Down to New session, the last row: only the keys are there, the last
+  -- session stays picked; Enter on it is its host's to start.
+  list = rows (&c) 1
+  last = list.len () - 1
+  bottom = (0..6).fold (c.clone ()) (\s _i -> moved s "down")
+  assert_eq! \-> (bottom.cols.row, bottom.selected.clone (), bottom.cols.pane) \-> (last, Some (list[last - 1].id.clone ()), Pane::Chat)
+  assert_eq! \-> (moved (bottom.clone ()) "down").cols.row \-> last
+  assert_eq! \-> fresh_under (&bottom) "enter" \-> Some ("host:drakkar".to_string ())
+  assert_eq! \-> (fresh_under (&bottom) "down", fresh_under (&c) "enter") \-> (None, None)
+  assert_eq! \-> (moved bottom "enter").cols.pane \-> Pane::Chat
   -- Left to the hosts, at the picked one; down picks the next host: mimir,
   -- which has no session, so none is picked; then muninn.
   l = moved (c.clone ()) "left"
@@ -1122,7 +1196,7 @@ test "the pane's chat is the open card's: the same marks in the pane's box, its 
   }
   assert! \-> !(hot_names (&past)).iter ().any (\h -> h.starts_with "allow:" || h.starts_with "compose:")
   -- The form, a file, no session picked: no chat, nothing painted.
-  form = picked (a.clone ()) 1 (&(rows (&a) 1)[0])
+  form = formed (a.clone ())
   assert! \-> (chat_shown (&form)).is_none () && (crate::state::marks_of (&form)).is_empty ()
   f = picked (a.clone ()) 4 (&row_of (&a) 4 "file:src/proxy.vlt")
   assert! \-> (chat_shown (&f)).is_none () && (crate::state::marks_of (&f)).is_empty ()
@@ -1165,9 +1239,9 @@ test "a picked file: what the calls that touched it kept, oldest first"
 
 test "the New session form: prefilled with the host's last directory, typed in, started in the idle slot"
   a = picked (evening ()) 0 (&row_of (&evening ()) 0 "host:muninn")
-  new = picked (a.clone ()) 1 (&(rows (&a) 1)[0])
+  new = formed (a.clone ())
   assert_eq! \-> (new.cols.pane, new.cols.form.dir.clone ()) \-> (Pane::New, None)
-  assert! \-> (rows (&new) 1)[0].on && !(row_of (&new) 1 "agent:stig").on
+  assert! \-> ((rows (&new) 1).last ()).is_some_and (\r -> r.on) && !(row_of (&new) 1 "agent:stig").on
   -- Opening, its directory is the last one used there, else ~/.dotfiles.
   assert_eq! \-> (prefilled (new.clone ()) None).cols.form.dir \-> Some ("~/.dotfiles".to_string ())
   kept = prefilled (new.clone ()) (Some ("/work/x".to_string ()))
@@ -1225,7 +1299,7 @@ test "a pick fills an opening form from the desk's file, beside its view file; n
   _ = std::fs::remove_dir_all (&dir)
   lenses = (dir.join "lenses").to_string_lossy ().into_owned ()
   shared = Arc::new $ Mutex::new $ Shared {
-    desk = Some (crate::ui::DeskTool $ Arc::new $ crate::ui::ScriptedDesk {
+    desk = Some (crate::wiring::DeskTool $ Arc::new $ crate::wiring::ScriptedDesk {
       asked = Arc::new $ Mutex::new $ Vec::new (),
       shows = true,
       lenses = Some lenses,
@@ -1234,14 +1308,16 @@ test "a pick fills an opening form from the desk's file, beside its view file; n
   }
   assert_eq! \-> dirs_file (&shared) \-> Some (dir.join "dirs")
   a = picked (evening ()) 0 (&row_of (&evening ()) 0 "host:muninn")
-  new = chosen (&shared) (a.clone ()) 1 (&(rows (&a) 1)[0])
+  new = filled (&shared) (formed (a.clone ()))
   assert_eq! \-> new.cols.form.dir \-> Some ("~/.dotfiles".to_string ())
+  assert_eq! \-> fresh_dir (&shared) "host:muninn" \-> "~/.dotfiles"
   dir_keep_in (&dir.join "dirs") "host:muninn" "/work/stig"
-  again = chosen (&shared) (a.clone ()) 1 (&(rows (&a) 1)[0])
+  again = filled (&shared) (formed (a.clone ()))
   assert_eq! \-> again.cols.form.dir \-> Some ("/work/stig".to_string ())
-  -- By the keys too: up to New session, Enter.
-  by_key = keyed (&shared) (keyed (&shared) (keyed (&shared) (a.clone ()) "right") "up") "enter"
-  assert_eq! \-> (by_key.cols.pane, by_key.cols.form.dir.clone ()) \-> (Pane::New, Some ("/work/stig".to_string ()))
+  -- New session starts where the host's last one did.
+  assert_eq! \-> fresh_dir (&shared) "host:muninn" \-> "/work/stig"
+  going = fresh_begun (again.clone ()) "slot:muninn/agent-2"
+  assert_eq! \-> (going.cols.pane, going.cols.pending.clone (), going.cols.form.clone ()) \-> (Pane::Chat, Some (("slot:muninn/agent-2".to_string (), String::new ())), Form::default ())
   -- A pick that opens no form reads nothing.
   assert_eq! \-> (chosen (&shared) (a.clone ()) 1 (&row_of (&a) 1 "agent:stig")).cols.form.dir \-> None
   _ = std::fs::remove_dir_all (&dir)

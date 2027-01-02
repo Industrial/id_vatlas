@@ -14,7 +14,7 @@
 -- template with the caret at its start: Home, then Shift End, selects it, and what is
 -- typed next replaces it.
 
-import id_vbdd::tree::{Feature, Scenario, Step, click, contains, count, equals, feature, given_act, given_fixture, key, key_with, rule, run_query, scenario, text, then, type_text}
+import id_vbdd::tree::{Feature, Scenario, Step, advance, attr, click, contains, count, equals, feature, given_act, given_fixture, key, key_with, rule, run_query, scenario, text, then, type_text}
 
 import crate::spec::steps::{act, clicks, has, lacks_node, presses, sees, settle, shows}
 
@@ -101,6 +101,38 @@ rail_star = scenario "star" "the rail's star opens the lens drawer at its saved 
     settle 400,
     lacks_node "#drawer-lenses",
   ].to_vec ()))
+
+-- The frame clock of the real window, moved on by `ms` (the test clock's).
+frames : u64 -> Step
+frames ms = act (&["timer.frame@window"]) (advance ms)
+
+-- The same in the real window (an Xvfb of the Driver's own), as the person
+-- has it: the rail's sidebar button and `[` open and close the drawer, and
+-- it slides in from the left (320 px off at the start) and out again.
+rail_window : Scenario
+rail_window = scenario "window" "in the real window the sidebar button and [ open and close the lens drawer, sliding" ([
+    given_fixture "evening+window",
+    sees "#node:agent:s2",
+    lacks_node "#drawer-lenses",
+    clicks (&["rail.lenses@=closed"]) "#rail-lenses",
+    frames 16,
+    shows (attr "#drawer-lenses" "style" "left: -320px;"),
+    frames 160,
+    sees "#drawer-lenses",
+    shows (attr "#drawer-lenses" "style" ""),
+    presses (&["app.key", "key.lenses@lenses"]) "[",
+    frames 16,
+    frames 160,
+    lacks_node "#drawer-lenses",
+    presses (&["app.key", "key.lenses@=closed"]) "[",
+    frames 16,
+    frames 160,
+    sees "#drawer-lenses",
+    clicks (&["rail.lenses@lenses"]) "#rail-lenses",
+    frames 16,
+    frames 160,
+    lacks_node "#drawer-lenses",
+  ].to_vec ())
 
 rail_picks : Scenario
 rail_picks = scenario "picks" "each rail button picks its lens: the breadcrumbs name it, the graph shows what it picks" (joined (still ()) ([
@@ -379,7 +411,7 @@ clear_filter = scenario "clear" "a lens that matches nothing says so; Clear filt
 pub area : Feature
 area =
   rules = [
-    rule "rail" "The rail: its sidebar button and its star open and close the drawer, its six buttons pick a lens" ([rail_toggle (), rail_star (), rail_picks (), rail_pick_closes ()].to_vec ()),
+    rule "rail" "The rail: its sidebar button and its star open and close the drawer, in the real window too, its six buttons pick a lens" ([rail_toggle (), rail_star (), rail_window (), rail_picks (), rail_pick_closes ()].to_vec ()),
     rule "drawer" "The drawer: a row picks its lens and closes the drawer unless it is pinned; so does a click on the graph" ([drawer_picks (), drawer_pick_closes (), drawer_unpin (), canvas_closes (), canvas_pinned ()].to_vec ()),
     rule "saved" "Saved lenses: written as Name = rules after the +, saved by the button or Enter into the list and the lens file, dropped by Esc, refused with a reason" ([add_template (), save_button (), save_enter (), save_second (), pick_saved (), refused_enter (), refused_button (), refused_why (), cancelled ()].to_vec ()),
     rule "empty" "A lens that matches nothing shows a card that clears the filter" ([clear_filter ()].to_vec ()),

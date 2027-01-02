@@ -6,17 +6,18 @@ tools kept on each other's latest releases by
 [equilibrium](https://github.com/Industrial/equilibrium).
 
 Atlas is a native desktop graph browser for what coding agents do. The state
-is one value (`Atlas`, `src/state.vlt`) changed by pure functions; Dioxus
-Native owns the event loop and keeps that value in a signal; the canvas paints
-a display list (`Mark`s, `src/scene.vlt`) with Vello. Effects (the source's
-stream, commands) run on id_effect's runtime, started from the shell.
+is one value (`Atlas`, `src/state.vlt`) changed by pure functions; egui
+(eframe on glow, docs/decisions/0003-egui.md) owns the event loop and the
+window holds that value; the canvas paints a display list (`Mark`s,
+`src/scene.vlt`) as epaint shapes. Effects (the source's stream, commands)
+run on id_effect's runtime, started from the window's edge (`egui_edge`).
 
 ## Layout
 
 | Path | What |
 |------|------|
 | `src/clock.vlt` | `AtlasClock`: the time every animation and timer reads (the real clock, or the test clock the driver advances) |
-| `src/theme.vlt` | The colour tokens and the shell's fixed sizes (the canvas reads them, the CSS gets them as custom properties) |
+| `src/theme.vlt` | The colour tokens, the window's fixed sizes and the embedded fonts |
 | `src/icons.vlt` | The outline icons (24-unit SVG paths) and which one a kind, state, tool or action gets |
 | `src/metrics.vlt` | Inter's advance widths, so the pure core measures text the way the painter draws it |
 | `src/history.vlt` | The History drawer's lanes, spans, events and axis, from the log |
@@ -29,7 +30,6 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/nav.vlt` | Getting around: history, breadcrumbs, the level of detail (Fleet, Host, Session), the jump palette's search, marked sets and their batch actions, the minimap, what to notify, saved lenses |
 | `src/query.vlt` | Saved lenses as Datalog: parsing, the graph's facts, rules run in order, the lens file |
 | `src/scene.vlt` | The display list: graph + layout + camera → `Mark`s at five levels of detail (fleet, hosts, glance, open, deep), culled to the screen; the palette |
-| `src/paint.vlt` | Marks → any anyrender scene (GPU or CPU); text with parley and the embedded font |
 | `src/state.vlt` | The app state and every transition (select, drag, rewind, receive …) |
 | `src/common.vlt` | The error types |
 | `src/source.vlt` | `AtlasSource` and the scripted source (log, subscribers, live script) |
@@ -39,25 +39,18 @@ stream, commands) run on id_effect's runtime, started from the shell.
 | `src/mesh.vlt` | Another host's vpilot 0.8 over the mesh: its graph read and followed (`Pilot.query`, `Pilot.watch`, a hello heartbeat), its acts (`Pilot.act` through id_vpilot's client), the link (online, reconnecting, offline) |
 | `src/fleet.vlt` | Several sources as one: the merge (an id belongs to the first member that asserts it), routing commands to the member that owns the node, `--demo fleet` |
 | `src/demo.vlt` | The demo fleet's history and live script; the target morning (`--demo target`, docs/mockups/target) |
-| `src/wiring.vlt` | What a shell is wired to (`Wiring`, `Shared`, the desk), the shortcuts (`shortcut`), the view switch, the status bar's lines: every shell's |
-| `src/probe.vlt` | The test driver's commands and answers (`Cmd`, `Probe`, `command_of`, `dump_json`), the canvas's probes, selectors and aims: every driver's |
+| `src/wiring.vlt` | What the window is wired to (`Wiring`, `Shared`, the desk), the shortcuts (`shortcut`), the view switch, the status bar's lines, the clipboard and desktop notifications |
+| `src/probe.vlt` | The test driver's commands and answers (`Cmd`, `Probe`, `command_of`, `dump_json`), the canvas's probes, selectors and aims |
 | `src/picture.vlt` | A shot (`Shot`), PNG, pixel helpers, the demo wirings a picture is taken of |
 | `src/ink.vlt` | The painters' shared geometry (crisp lines, arrow heads, dashes, where a glyph sits) |
-| `src/ui.vlt` | The Dioxus shell (feature `dioxus`): the components (`rsx!`) and the wiring to the effects |
-| `src/dx_columns.vlt` | The Dioxus shell's Columns view markup |
-| `src/dx_window.vlt` | The Dioxus shell's CPU window (Blitz on softbuffer), its wheel and focus |
-| `src/columns.vlt` | The Columns view (`ViewMode::Columns`, the top bar's view switch): `view` renders in the canvas's box in place of the canvas. Hosts › Sessions › Repositories › Branches › Files changed from the same graph and layout (`Layout.homes`, `Layout.places`), each column what belongs to the pick before it and only what a session uses (`layout::uses`: session → repository → branch → file, read from the graph alone), the picked session's chat, request and composer in the pane (the canvas's hotspots: `hotted`, `ui::hot_effect`), a picked file, and the New session form (`launch` into a host's idle VM slot). Its state is `Atlas.cols` |
-| `src/cpu.vlt` | The window's renderer: the CPU (default) or `--gpu`; on the CPU one vello_cpu scene for the shell and the canvas (the canvas's custom fill painted as our marks), shown through softbuffer |
-| `src/canvas.vlt` | The Blitz custom paint source for `--gpu`: our Vello renderer into a wgpu texture |
-| `src/shot.vlt` | The headless screenshot (the window's CPU renderer into an image) and its test |
-| `src/driver.vlt` | `--test-driver`: JSON commands on stdin (dump, click, key, type, wheel, drag, advance, snapshot), headless or in the window; the canvas's things as nodes |
-| `src/egui_*.vlt` | The egui shell (feature `egui`, `--shell egui`), all Voltaic: its files, seams and owners are in docs/decisions/0003-egui.md. `egui_look` (theme, fonts), `egui_ids` (`named`: an element's id), `egui_box` (`Piece`: a flex box), `egui_paint` (marks → epaint shapes), `egui_raster` (meshes filled on the CPU), `egui_edge` (the hub, the effects), `egui_shell` (the frame and the bars), `egui_canvas` (the Graph view), `egui_columns`, `egui_overlays`, `egui_drawers` (phase 2's), `egui_shot`, `egui_app`, `egui_driver`, `egui_hmr` (dx's hot patches under `dev`, docs/decisions/0002-hmr.md) |
+| `src/columns.vlt` | The Columns view (`ViewMode::Columns`, the top bar's view switch), in the canvas's box in place of the canvas. Hosts › Sessions › Repositories › Branches › Files changed from the same graph and layout (`Layout.homes`, `Layout.places`), each column what belongs to the pick before it and only what a session uses (`layout::uses`: session → repository → branch → file, read from the graph alone), the picked session's chat, request and composer in the pane (the canvas's hotspots), a picked file, and New session at the foot of each host's list (`launch` into a host's idle VM slot). Its state is `Atlas.cols`; `egui_columns` draws it |
+| `src/egui_*.vlt` | The window, all Voltaic: its files, seams and owners are in docs/decisions/0003-egui.md. `egui_look` (theme, fonts), `egui_ids` (`named`: an element's id), `egui_box` (`Piece`: a flex box), `egui_paint` (marks → epaint shapes), `egui_raster` (meshes filled on the CPU), `egui_edge` (the hub, the effects), `egui_shell` (the frame and the bars), `egui_canvas` (the Graph view), `egui_columns`, `egui_chat`, `egui_composer`, `egui_forms`, `egui_overlays`, `egui_drawers`, `egui_history`, `egui_palette`, `egui_acts`, `egui_notify`, `egui_shot` (the headless screenshot), `egui_app` (the window and the driven frame), `egui_driver` (`--test-driver`), `egui_hmr` (dx's hot patches under `dev`, docs/decisions/0002-hmr.md) |
 | `src/cli.vlt` | Options and usage |
-| `src/app.vlt` | `main_code`: the window, the test driver or a screenshot, of the shell `--shell` picks (`window_by`, `driven_by`, `shot_by`) |
+| `src/app.vlt` | `main_code`: the window, the test driver or a screenshot (`window_by`, `driven_by`, `shot_by`) |
 | `spec/ids.md` | Every stable id, the canvas's node and hot ids, the driver's protocol and `data-anim` |
 | `e2e/` | Smokes over `--test-driver`: the demo (`driver-smoke.sh`, in `check`), a throwaway vpilot with a stand-in claude (`vpilot-smoke.sh`); hot patching in `dev`'s window on a private Xvfb (`hmr-smoke.sh`, `devenv shell -- hmr-smoke`) |
-| `assets/` | The shell's CSS, the Inter and JetBrains Mono fonts and their licences |
-| `docs/decisions/` | Decisions and their spikes (0001: the chat is drawn by Vello, its composer is the DOM) |
+| `assets/` | The Inter and JetBrains Mono fonts and their licences |
+| `docs/decisions/` | Decisions and their spikes (0001: the chat is drawn on the canvas; 0002: hot patching; 0003: egui) |
 | `docs/design/target-ui.md`, `docs/mockups/target/` | The target UI's spec and its pictures: what a screenshot is compared with |
 | `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust, and the entry point |
 | `spec/model.vlt` | The interaction model, as id_vbdd's `Model`: every handler, event, timer, animation and CLI option, each with a stable id, its source, states (and keyframes); the denominator of e2e coverage |
@@ -103,49 +96,37 @@ in `bin/coverage` when tests lift the total; never lower it.
   changes go, with a `test` block in the file they touch.
 - Verbatim Rust (`= rust` bodies) is allowed only where Voltaic cannot say it,
   and stays thin glue:
-  - `src/ui.vlt`: `rsx!` markup, Dioxus hooks and event handlers, spawning
-    the source's stream on id_effect's runtime (Dioxus owns the event loop). Also
-    the clipboard (arboard), desktop notifications (notify-rust, on the graph
-    runtime's blocking pool) and appending to the lens file.
-  - `src/canvas.vlt`: the `CustomPaintSource` impl and wgpu texture plumbing
-    (and `ATLAS_CAPTURE`, which writes the first GPU frame as a PNG).
-  - `src/cpu.vlt`: the CPU image renderer and its painter (anyrender traits).
-  - `src/shot.vlt`: building a Blitz document headlessly and compositing.
-  - `src/app.vlt`: the CPU window (Blitz's application on softbuffer) and
-    `dioxus_native::launch_cfg` for `--gpu`.
+  - `src/egui_*.vlt`: egui's and eframe's calls (the frame, painting,
+    text boxes, the events of a frame), spawning the source's stream on
+    id_effect's runtime (eframe owns the event loop).
+  - `src/wiring.vlt`: the clipboard (arboard), desktop notifications
+    (notify-rust, on the graph runtime's blocking pool) and appending to the
+    lens file.
   - `src/vpilot.vlt`: the Unix socket call, JSON parsing and request lines
     (serde_json), the wall clock for the time a poll saw something.
   - `src/mesh.vlt`: dialling the mesh (QUIC, the cookie's handshake, the
     pump), the RPC calls, JSON, the loopback test against a real vpilot daemon.
   - `src/fleet.vlt`: forwarding members' streams into the merged log.
-  - `src/app.vlt` also: `--act`'s wait-then-act, run on the graph runtime,
-    and `--test-driver --window`'s stdin lines as the window's user events.
-  - `src/driver.vlt`: feeding the document Blitz events, reading its tree
-    for `dump`, stdin lines (on the graph runtime's blocking pool, into an
-    id_effect queue), JSON.
+  - `src/app.vlt`: `--act`'s wait-then-act, run on the graph runtime.
+  - `src/egui_driver.vlt`: stdin lines (on the graph runtime's blocking
+    pool, into an id_effect queue), the frame's elements for `dump`, JSON.
   - `src/clock.vlt`: the wall clock and id_effect's `TestExecutor` behind
     `AtlasClock`.
   - `src/graph.vlt`: the RPC client on its own tokio runtime (tokio-tungstenite
     needs one), connect with a bearer, Datum → statement, the loopback test server.
 - No hand-rolled threads, loops or retries: use id_effect's streams, queues
   and effects.
-- Never attach `onwheel` or read element coordinates: Blitz 0.2 leaves wheel
-  data and `element_coordinates` unimplemented (they panic). The wheel and
-  the pinch come from winit instead: the CPU window (`src/app.vlt`) takes
-  them while the pointer is over the canvas and offers a `ui::Wheel` to an
-  id_effect queue the app reads (`--gpu` has no wheel zoom). Pointer positions
-  are client coordinates minus the canvas origin (`canvas_left`/`canvas_top`
-  in `src/ui.vlt`, read from `src/theme.vlt`'s `rail_w` and `top_h`, which the
-  CSS gets as `--rail-w`/`--top-h`): change sizes in `theme.vlt` only.
-- Voltaic, id_effect, Dioxus and the Blitz/anyrender/vello crates are pinned
-  exactly (`=x.y.z`): they move together. Bump deliberately, run the full gate
-  and look at a screenshot.
+- Pointer positions on the canvas are window coordinates minus the canvas
+  origin (`src/theme.vlt`'s `rail_w` and `top_h`): change sizes in
+  `theme.vlt` only.
+- Voltaic, id_effect, egui, eframe and egui_kittest are pinned exactly
+  (`=x.y.z`): they move together. Bump deliberately, run the full gate and
+  look at a screenshot.
 - `Cargo.lock` is committed and is what Nix builds from; never hand-edit it.
-- The window renders on the CPU unless `--gpu`: Vello's GPU compute hung
-  amdgpu/radv (a ring timeout, the desktop frozen). Never make the GPU the
-  default again, and never open the GPU window (or `ATLAS_CAPTURE`) on a
-  machine someone works on to test it; use a headless Weston with
-  `--renderer=pixman` (README).
+- The window is glow (OpenGL), never wgpu or Vello's GPU compute: that hung
+  amdgpu/radv (a ring timeout, the desktop frozen). Never open an untried
+  GPU path on a machine someone works on; test windows on an Xvfb of their
+  own (Mesa's llvmpipe, `spec/cli/window.sh`).
 - A new handler, key, hotspot, graph kind or edge, timer, animation or CLI
   option needs its entry in `spec/model.vlt` in the same change (and a
   removed one loses it): the model lint (`cargo test --test spec`) fails
@@ -161,8 +142,8 @@ in `bin/coverage` when tests lift the total; never lower it.
 - Every animation and timer reads `Wiring.clock` (`src/clock.vlt`), never
   `Instant::now` or a bare sleep, so the test driver can step it. Interactive
   elements get a stable `id`; list a new one in `spec/ids.md`.
-- Tests must not open a window or need a GPU: the screenshot test renders with
-  vello_cpu and the embedded font.
+- Tests must not open a window or need a GPU: the screenshot test renders
+  egui's frame on the CPU (`egui_raster`) with the embedded fonts.
 - Keep the binary name `vatlas` (it was `atlas` before 0.10.0; nixpkgs has another `atlas`, so there is no alias).
 - Commits are conventional (`feat:`, `fix:`, `chore:` …): equilibrium picks the
   next release version from them.
