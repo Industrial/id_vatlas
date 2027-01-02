@@ -164,6 +164,42 @@ tip = scenario "tip" "the pointer over a knot shows its time and first words in 
     shows (text "#tl-tip" "21:10 · Make vgateway refuse an expired Claude login with a clear 502, …"),
   ].to_vec ()))
 
+-- The person -------------------------------------------------------------------
+
+you_row : Scenario
+you_row = scenario "row" "the person's row tops the lanes: how fast they answer; what waits on them lines up at the now edge, the costliest delay first, its keys said" (joined (timeline ()) ([
+    sees "#tl-you",
+    shows (text "#tl-you" "You · answers in 1 min 30 s (1)"),
+    sees "#tl-ask:perm:s2/2",
+    has ".ask.first",
+    clicks (&["timeline.you.ask"]) "#tl-ask:perm:s2/2",
+    sees "#tl-card",
+    shows (text "#tl-card" "vgateway: refuse expired logins"),
+  ].to_vec ()))
+
+you_allow : Scenario
+you_allow = scenario "allow" "a allows the first request without opening anything; it leaves the row" (joined (timeline ()) ([
+    sees "#tl-ask:perm:s2/2",
+    presses (&["timeline.you.allow"]) "a",
+    lacks_node "#tl-ask:perm:s2/2",
+    lacks_node "#tl-card",
+  ].to_vec ()))
+
+you_always : Scenario
+you_always = scenario "always" "A allows the first request always; it leaves the row" (joined (timeline ()) ([
+    presses (&["timeline.you.always"]) "A",
+    lacks_node "#tl-ask:perm:s2/2",
+  ].to_vec ()))
+
+you_deny : Scenario
+you_deny = scenario "deny" "d opens the first request's card with its reason field; Enter opens the card alone" (joined (timeline ()) ([
+    presses (&["timeline.you.open"]) "Enter",
+    sees "#tl-card",
+    lacks_node "#reason-perm:s2/2",
+    presses (&["timeline.you.deny"]) "d",
+    sees "#reason-perm:s2/2",
+  ].to_vec ()))
+
 pub area : Feature
 area =
   rules = [
@@ -171,5 +207,6 @@ area =
     rule "time" "Time runs left to right to now: the wheel zooms it, a drag pans it, Now follows the clock again" ([zooms (), pans ()].to_vec ()),
     rule "threads" "A session is a lane through time, grouped by host, who needs the person first; how it ended is at its end" ([lanes (), order (), ended ()].to_vec ()),
     rule "knots" "A lane's knots are its turns (zoomed in, their tool calls too): a press opens the session's card in place, the pointer shows a tip" ([open_knot (), tools (), lane_card (), tip ()].to_vec ()),
+    rule "you" "The person's row: their waits tied to their threads, how fast they answer, and what waits on them at the now edge, answered by key" ([you_row (), you_allow (), you_always (), you_deny ()].to_vec ()),
   ].to_vec ()
   feature "timeline" "Timeline: the fleet through time" rules

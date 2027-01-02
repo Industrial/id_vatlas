@@ -19,7 +19,7 @@ import crate::model::state_of
 import crate::scene::Align
 import crate::state::Atlas
 import crate::theme::{accent, accentbg, bg, faint, fg, green, line, line2, mute, panel, red}
-import crate::timeline::{Detail, Ending, Knot, Row, Thread, Tl, card_rect, deselected, detail, ending_name, followed, heading_h, knot_at, knots, lane_h, left, opened, panned, right, rows, rows_h, scrolled, shows, span_label, thinned, threads, ticks, visible, with_tl, x_of, zoomed}
+import crate::timeline::{Detail, Ending, Knot, Row, Thread, Tl, Wait, card_rect, deselected, detail, ending_name, followed, heading_h, knot_at, knots, lane_h, latency, left, opened, panned, queue, right, rows, rows_h, scrolled, shows, span_label, thinned, threads, ticks, visible, waits, with_tl, with_you, x_of, you_said, zoomed}
 
 -- The heading's height, and the axis band's under it.
 pub head_h : f64
@@ -56,7 +56,9 @@ shown ui hub a rect =
   _ = painter.add (egui::Shape::rect_filled rect 0.0 (colour (bg ())))
   -- The sessions in the window, as rows; the lanes' box scrolls them.
   g = crate::state::shown a
-  rs = rows (threads g (&a.log) now) (left (&a.tl) now) (right (&a.tl) now)
+  ws = waits g (&a.log) now
+  q = queue (&ws)
+  rs = with_you (rows (threads g (&a.log) now) (left (&a.tl) now) (right (&a.tl) now)) (&ws) (left (&a.tl) now) (right (&a.tl) now)
   lanes_h = h - head_h () - axis_h ()
   most = rows_h (&rs) - lanes_h
   -- Time: the axis band and the lanes under it take the wheel and a drag.
@@ -75,10 +77,13 @@ shown ui hub a rect =
   ly = y + head_h () + axis_h ()
   seen = visible (&rs) (a.tl.top.min (most.max 0.0)) lanes_h
   seen.iter ().for_each (\p -> row_drawn (&in_lanes) ui g (&a.tl) now tw x (ly + p.0) w (&p.1))
+  -- The person's row: their waits, tied to their threads; what still waits
+  -- lines up at the now edge.
+  asks = you_drawn (&in_lanes) ui (&seen) (&ws) (&q) (&a.tl) now tw x ly w
   -- The knots the zoom shows, over the lanes; a press picks one (or a lane).
   placed = placed_knots (&seen) (&knots g) (detail (&a.tl) tw) (&a.tl) now tw x ly
   placed.iter ().for_each (\p -> knot_drawn (&in_lanes) ui p (a.selected.as_deref () == Some (p.2.id.as_str ())))
-  pressed hub (hit_at (&seen) (&placed) ly (press.filter (\q -> lanes.contains (pos q.0 q.1))))
+  pressed hub (hit_at (&seen) (&placed) (&asks) ly (press.filter (\q -> lanes.contains (pos q.0 q.1))))
   now_drawn (&painter) ui (&a.tl) now tw off x (y + head_h ()) (f64::from rect.max.y)
   -- Nothing in the window: said, faintly.
   | rs.is_empty () =
@@ -210,6 +215,7 @@ row_drawn painter ui g tl now tw left top w r =
     _ = painter.add (text_on (ui.ctx ()) (&"{n}") (left + 24.0 + crate::egui_paint::measured (ui.ctx ()) (&name) 11.5 600) (top + heading_h () / 2.0) 11.0 (faint ()) 400 Align::Start false)
   | r is Row::Lane t =
     lane_drawn painter ui tl now tw left top w t
+  | _ = ()
   ()
 
 -- A session's lane: its thread from its first fact to its last (or now), in
@@ -287,10 +293,12 @@ knot_class k chosen =
 
 -- What a press at `at` (in the window's pixels) is on: a knot within 7 px,
 -- else a lane (its row's top is `top` down), else the lanes' empty room.
-pub hit_at : &[(f64, Row)] -> &[(f64, f64, Knot)] -> f64 -> Option (f64, f64) -> Option String
-hit_at seen placed top at =
+pub hit_at : &[(f64, Row)] -> &[(f64, f64, Knot)] -> &[Ask] -> f64 -> Option (f64, f64) -> Option String
+hit_at seen placed asks top at =
+  ask = at.and_then (\q -> ((asks.iter ()).find (\k -> q.0 >= k.0 && q.0 <= k.0 + k.2 && q.1 >= k.1 && q.1 <= k.1 + k.3)).map (\k -> k.4.clone ()))
   knot = at.and_then (\q -> knot_at placed q.0 q.1 7.0)
   lane = at.and_then (\q -> (seen.iter ()).find_map (\p -> lane_under p (q.1 - top)))
+  | ask is Some id  = Some "tl-ask:{id}"
   | knot is Some k  = Some "tl-knot:{k.id}"
   | lane is Some id = Some "tl-lane:{id}"
   | at.is_some ()   = Some ("tl-lanes".to_string ())
@@ -308,10 +316,125 @@ pub pressed : &Hub -> Option String -> ()
 pressed hub hit =
   knot = (hit.as_ref ()).and_then (\id -> (id.strip_prefix "tl-knot:").map (\k -> k.to_string ()))
   lane = (hit.as_ref ()).and_then (\id -> (id.strip_prefix "tl-lane:").map (\k -> k.to_string ()))
-  chosen = knot.or lane
+  ask = (hit.as_ref ()).and_then (\id -> (id.strip_prefix "tl-ask:").map (\k -> k.to_string ()))
+  chosen = (knot.or lane).or ask
   | chosen is Some c = changed hub (move \s -> crate::state::select (s.clone ()) (c.clone ()))
   | hit.is_some ()   = changed hub (\s -> deselected (s.clone ()))
   ()
+
+-- The person -----------------------------------------------------------------
+
+-- A request's chip at the now edge: x, y, width, height (the window's
+-- pixels) and the request's id.
+type Ask = (f64, f64, f64, f64, String)
+
+-- The person's row, if it is in sight (`tl-you`: how fast they answer):
+-- each wait in the window a bar on it from when it asked to when it was
+-- answered (or now), tied down to its session's lane; the requests that
+-- still wait as chips at the now edge (`tl-ask:ID`), the costliest delay
+-- nearest it, the first's keys said. Their places, for a press.
+you_drawn : &egui::Painter -> &egui::Ui -> &[(f64, Row)] -> &[Wait] -> &[Wait] -> &Tl -> i64 -> f64 -> f64 -> f64 -> f64 -> Vec Ask
+you_drawn painter ui seen ws q tl now tw x0 top w =
+  row = (seen.iter ()).find (\p -> is_you (&p.1))
+  | row is Some p =
+    y = top + p.0
+    band = area x0 y w (crate::timeline::you_h ())
+    said = you_said (latency ws (crate::timeline::left tl now) (right tl now))
+    named ui band (&saying (el "tl-you" "div" "you") (&said))
+    _ = painter.add (egui::Shape::rect_filled band 0.0 (colour (panel ())))
+    _ = painter.add (text_on (ui.ctx ()) (&said) (x0 + 16.0) (y + 12.0) 11.5 (fg ()) 600 Align::Start false)
+    | !q.is_empty () =
+      keys_x = x0 + 32.0 + crate::egui_paint::measured (ui.ctx ()) (&said) 11.5 600
+      _ = painter.add (text_on (ui.ctx ()) "a allow · A always · d deny · ⏎ open" keys_x (y + 12.0) 11.0 (faint ()) 400 Align::Start false)
+    by = y + 32.0
+    _ = painter.add (egui::Shape::line_segment ([pos x0 by, pos (x0 + tw) by]) (stroke 1.0 (line ())))
+    ws.iter ().for_each (\v -> wait_drawn painter seen v tl now tw x0 top by)
+    asks_laid ui painter q (x0 + x_of tl now tw now - 8.0) (y + 4.0) (x0 + 320.0)
+  | _ = Vec::new ()
+
+is_you : &Row -> bool
+is_you r =
+  | r is Row::You _ = true
+  | _               = false
+
+-- A wait in the window: its bar on the person's row at `by` (the waiting
+-- colour while open, faint once answered) and its tie down to its
+-- session's lane, at when it asked.
+wait_drawn : &egui::Painter -> &[(f64, Row)] -> &Wait -> &Tl -> i64 -> f64 -> f64 -> f64 -> f64 -> ()
+wait_drawn painter seen v tl now tw x0 top by =
+  xa = x0 + (x_of tl now tw v.from).clamp (-4.0) (tw + 2.0)
+  xb = ((x0 + (x_of tl now tw (v.to.unwrap_or now)).clamp (-4.0) (tw + 2.0))).max (xa + 3.0)
+  tone =
+    | v.to.is_none () = crate::egui_columns::tone_colour "waiting"
+    | _               = line2 ()
+  lane = (seen.iter ()).find (\p -> lane_is p (&v.session))
+  | lane is Some p =
+    _ = painter.add (egui::Shape::line_segment ([pos xa (top + p.0 + bar_y ()), pos xa by]) (stroke 1.0 tone))
+  _ = painter.add (egui::Shape::rect_filled (area xa (by - 2.0) (xb - xa) 4.0) 2.0 (colour tone))
+  ()
+
+-- The requests that still wait as chips leftward from `right` (the first,
+-- the costliest delay, nearest the now edge), none left of `least`.
+asks_laid : &egui::Ui -> &egui::Painter -> &[Wait] -> f64 -> f64 -> f64 -> Vec Ask
+asks_laid ui painter q right y least =
+  widths = ((q.iter ()).map (\v -> crate::egui_paint::measured (ui.ctx ()) (&v.label) 11.5 500 + 20.0)).collect () : Vec f64
+  laid = chips_at (&widths) right least
+  ((laid.iter ()).map (\c -> ask_drawn ui painter (&q[c.0]) c.1 y c.2 (c.0 == 0))).collect ()
+
+-- Where chips of these widths go, leftward from `right` 6 px apart, none
+-- left of `least`: (which, x, width).
+pub chips_at : &[f64] -> f64 -> f64 -> Vec (usize, f64, f64)
+chips_at widths right least = ((widths.iter ().enumerate ()).fold ((right, Vec::new ())) (\acc p -> chip_next acc p.0 (*p.1) least)).1
+
+chip_next : (f64, Vec (usize, f64, f64)) -> usize -> f64 -> f64 -> (f64, Vec (usize, f64, f64))
+chip_next acc i cw least =
+  mut out = acc.1
+  x = acc.0 - cw
+  | x >= least && out.len () == i =
+    out.push ((i, x, cw))
+  (x - 6.0, out)
+
+-- A chip: the request's label (`tl-ask:ID`, classes ask, and first for the
+-- one the keys answer).
+ask_drawn : &egui::Ui -> &egui::Painter -> &Wait -> f64 -> f64 -> f64 -> bool -> Ask
+ask_drawn ui painter v x y cw first =
+  b = area x y cw 22.0
+  kind =
+    | first = "ask first"
+    | _     = "ask"
+  fill =
+    | first = accentbg ()
+    | _     = bg ()
+  named ui b (&saying (el (&"tl-ask:{v.id}") "button" kind) (&v.label))
+  _ = painter.add (egui::Shape::Rect (egui::epaint::RectShape::new b 11.0 (colour fill) (stroke 1.0 (crate::egui_columns::tone_colour "waiting")) egui::StrokeKind::Inside))
+  _ = painter.add (text_on (ui.ctx ()) (&v.label) (x + 10.0) (y + 11.0) 11.5 (fg ()) 500 Align::Start false)
+  (x, y, cw, 22.0, v.id.clone ())
+
+-- A key on the Timeline for the request the person's row offers first: a
+-- allows it, A allows it always, d opens its reason field (its card opened
+-- at it), Enter opens its card. Whether the key was the row's.
+pub key_answered : &Hub -> &Atlas -> &str -> bool
+key_answered hub a name =
+  g = crate::state::shown a
+  q = queue (&waits g (&a.log) (now_of hub a))
+  first = (q.first ()).and_then (\v -> (g.nodes.get (v.id.as_str ())).cloned ())
+  free = a.mode == crate::state::ViewMode::Timeline && a.palette.is_none () && a.chat.reason.is_none ()
+  | !free = false
+  | &first is Some n && name == "a" =
+    crate::egui_acts::acted hub (n.clone ()) crate::actions::Action::Allow
+    true
+  | &first is Some n && name == "A" =
+    crate::egui_acts::acted hub (n.clone ()) crate::actions::Action::AllowAlways
+    true
+  | &first is Some n && name == "d" =
+    id = n.id.clone ()
+    changed hub (move \s -> crate::state::hotted (crate::state::select (s.clone ()) (id.clone ())) (&"deny:{id}") 0.0 0.0)
+    true
+  | &first is Some n && name == "enter" =
+    id = n.id.clone ()
+    changed hub (move \s -> crate::state::select (s.clone ()) (id.clone ()))
+    true
+  | _ = false
 
 -- The card -------------------------------------------------------------------
 
@@ -467,8 +590,9 @@ test "a press is on a knot within reach, else on the lane under it, else on the 
     label = "go".to_string (),
   }
   placed = [(100.0, 246.0, k.clone ())].to_vec ()
-  hits = [hit_at (&seen) (&placed) 200.0 (Some ((103.0, 248.0))), hit_at (&seen) (&placed) 200.0 (Some ((300.0, 240.0))), hit_at (&seen) (&placed) 200.0 (Some ((300.0, 210.0))), hit_at (&seen) (&placed) 200.0 None].to_vec ()
-  assert_eq! \-> hits \-> [Some ("tl-knot:turn:a/1".to_string ()), Some ("tl-lane:agent:a".to_string ()), Some ("tl-lanes".to_string ()), None].to_vec ()
+  asks = [(400.0, 240.0, 80.0, 22.0, "perm:x".to_string ())].to_vec ()
+  hits = [hit_at (&seen) (&placed) (&asks) 200.0 (Some ((410.0, 250.0))), hit_at (&seen) (&placed) (&asks) 200.0 (Some ((103.0, 248.0))), hit_at (&seen) (&placed) (&asks) 200.0 (Some ((300.0, 240.0))), hit_at (&seen) (&placed) (&asks) 200.0 (Some ((300.0, 210.0))), hit_at (&seen) (&placed) (&asks) 200.0 None].to_vec ()
+  assert_eq! \-> hits \-> [Some ("tl-ask:perm:x".to_string ()), Some ("tl-knot:turn:a/1".to_string ()), Some ("tl-lane:agent:a".to_string ()), Some ("tl-lanes".to_string ()), None].to_vec ()
   tool = Knot {
     tool = true,
     ...k.clone ()
@@ -507,3 +631,23 @@ test "in the window: a press on a knot opens its session's card, a lane its own;
   closed = crate::egui_edge::read (&hub)
   assert_eq! \-> (closed.selected.clone (), closed.tl.card) \-> (None, None)
   assert! \-> (crate::state::marks_of (&closed)).is_empty ()
+
+test "chips line up leftward from the now edge, 6 px apart; one that does not fit ends the line"
+  assert_eq! \-> chips_at (&[100.0, 50.0, 80.0, 10.0]) 1000.0 800.0 \-> [(0, 900.0, 100.0), (1, 844.0, 50.0)].to_vec ()
+  assert_eq! \-> chips_at (&[]) 1000.0 800.0 \-> Vec::new ()
+
+test "on the Timeline, Enter opens the first request's card, d its reason field; elsewhere, or with the field open, the keys are not the row's"
+  pair = evening ()
+  eg = pair.1.clone ()
+  mut shell = pair.0
+  ran (&eg) (&mut shell) (Vec::new ())
+  hub = shell.hub.clone ()
+  a = crate::egui_edge::read (&hub)
+  assert! \-> !(key_answered (&hub) (&a) "x")
+  graph = crate::state::with_mode (a.clone ()) crate::state::ViewMode::Graph
+  assert! \-> !(key_answered (&hub) (&graph) "d")
+  assert! \-> key_answered (&hub) (&a) "enter"
+  assert_eq! \-> (crate::egui_edge::read (&hub)).selected \-> Some ("perm:s2/2".to_string ())
+  assert! \-> key_answered (&hub) (&crate::egui_edge::read (&hub)) "d"
+  assert_eq! \-> (crate::egui_edge::read (&hub)).chat.reason \-> Some (("perm:s2/2".to_string (), String::new ()))
+  assert! \-> !(key_answered (&hub) (&crate::egui_edge::read (&hub)) "a")

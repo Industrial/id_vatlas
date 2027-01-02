@@ -281,11 +281,12 @@ rank state =
   | state == "idle"    = 2
   | _                  = 3
 
--- A row of the lanes: a host's heading (its name, its threads in the
--- window), or a thread.
+-- A row of the lanes: the person's (how many requests wait on them), a
+-- host's heading (its name, its threads in the window), or a thread.
 @derive Debug Clone PartialEq
 pub data Row
-  = Heading String usize
+  = You usize
+  | Heading String usize
   | Lane Thread
 
 -- The rows over the window [lo, hi]: the threads that touch it, by host
@@ -310,7 +311,10 @@ host_rows seen h =
   mine = (((seen.iter ()).filter (\t -> t.host == h)).cloned ()).collect () : Vec Thread
   (([Row::Heading (h.to_string ()) (mine.len ())].into_iter ()).chain (mine.into_iter ().map Row::Lane)).collect ()
 
--- A row's height: a heading's, a lane's.
+-- A row's height: the person's, a heading's, a lane's.
+pub you_h : f64
+you_h = 40.0
+
 pub heading_h : f64
 heading_h = 26.0
 
@@ -319,6 +323,7 @@ lane_h = 30.0
 
 pub row_h : &Row -> f64
 row_h r =
+  | r is Row::You _       = you_h ()
   | r is Row::Heading _ _ = heading_h ()
   | _                     = lane_h ()
 
@@ -476,6 +481,132 @@ card_marks a =
   n = ((opened g (a.selected.clone ())).and_then (\o -> (g.nodes.get (o.0.as_str ())).cloned ()))
   | a.tl.card is Some r && n is Some s = crate::scene::pane_card g (&a.layout) (&s) r (a.as_of.unwrap_or a.latest) (&a.chat)
   | _ = Vec::new ()
+
+-- The person ------------------------------------------------------------------
+
+-- A wait on the person: a request from when it asked to when it was
+-- answered (None: it still waits), its session, and what its delay costs
+-- (`cost_of_delay`).
+@derive Debug Clone PartialEq
+pub data Wait
+  pub id      String
+  pub session String
+  pub label   String
+  pub from    i64
+  pub to      (Option i64)
+  pub cost    f64
+
+-- A request as the log tells it: the node last seen, when it asked, when it
+-- was gone.
+type Asked = (Node, i64, Option i64)
+
+-- Every request's wait: from when the log first saw it to when it was gone;
+-- one the graph still holds still waits (one it held from the start asked
+-- at its own time).
+pub waits : &Graph -> &[Delta] -> i64 -> Vec Wait
+waits g log now =
+  told = (log.iter ()).fold (BTreeMap::new ()) (\m d -> asked m d)
+  all = ((g.nodes.values ()).filter (\n -> n.kind == Kind::PermissionRequest)).fold told (\m n -> held m n)
+  bs = burns g now
+  mut out = ((all.into_iter ()).map (\kv -> wait_of g (&bs) kv.1)).collect () : Vec Wait
+  out.sort_by_key (\w -> (w.from, w.id.clone ()))
+  out
+
+asked : BTreeMap String Asked -> &Delta -> BTreeMap String Asked
+asked m d =
+  mut out = m
+  | (&d.change) is Change::NodeUp n && n.kind == Kind::PermissionRequest =
+    was = (out.get (&n.id)).cloned ()
+    from = ((was.filter (\w -> w.2.is_none ())).map (\w -> w.1)).unwrap_or d.at
+    _ = out.insert (n.id.clone ()) ((n.clone (), from, None))
+  | (&d.change) is Change::Gone id && out.contains_key (id) =
+    was = (out.get (id)).cloned ()
+    | was is Some w =
+      _ = out.insert (id.clone ()) ((w.0, w.1, Some d.at))
+  | _ = ()
+  out
+
+held : BTreeMap String Asked -> &Node -> BTreeMap String Asked
+held m n =
+  mut out = m
+  from = ((out.get (&n.id)).map (\w -> w.1)).unwrap_or n.since
+  _ = out.insert (n.id.clone ()) ((n.clone (), from, None))
+  out
+
+wait_of : &Graph -> &BTreeMap String f64 -> Asked -> Wait
+wait_of g bs w =
+  n = w.0
+  s = (node_prop (&n) "session").unwrap_or_default ()
+  Wait {
+    id = n.id.clone (),
+    label = n.label.clone (),
+    from = w.1,
+    to = w.2,
+    cost = cost_of_delay g bs (&s),
+    session = s,
+  }
+
+-- What a session spends an hour, in dollars: its Usage over the last hour.
+pub burns : &Graph -> i64 -> BTreeMap String f64
+burns g now =
+  up = parents g
+  recent = (g.nodes.values ()).filter (\n -> kind_name (&n.kind) == "Usage" && n.since > now - HOUR)
+  recent.fold (BTreeMap::new ()) (\m n -> burned m (session_of g (&up) (&n.id) 4) (crate::chat::num_of n "cost_micros"))
+
+burned : BTreeMap String f64 -> Option String -> u64 -> BTreeMap String f64
+burned m s micros =
+  mut out = m
+  | s is Some id =
+    was = (out.get (&id)).copied ().unwrap_or 0.0
+    _ = out.insert id (was + (micros as f64) / 1000000.0)
+  out
+
+-- What a request's delay costs: the threads it blocks (its session and the
+-- subagents it runs) times what the session burns (one more than its
+-- dollars an hour, so a session with no usage known still counts).
+pub cost_of_delay : &Graph -> &BTreeMap String f64 -> &str -> f64
+cost_of_delay g bs s =
+  blocked = 1 + ((g.edges.values ()).filter (\e -> e.from == s && e.pred == "spawned" && (g.nodes.get (e.to.as_str ())).is_some_and (\n -> alive n))).count ()
+  (blocked as f64) * (1.0 + (bs.get (s)).copied ().unwrap_or 0.0)
+
+-- The requests that still wait, the costliest delay first, then the oldest.
+pub queue : &[Wait] -> Vec Wait
+queue ws =
+  mut open = (((ws.iter ()).filter (\w -> w.to.is_none ())).cloned ()).collect () : Vec Wait
+  open.sort_by (\a b -> (b.cost.total_cmp (&a.cost)).then (a.from.cmp (&b.from)))
+  open
+
+-- How long the person takes to answer: the median of the waits answered in
+-- [lo, hi], and how many there were.
+pub latency : &[Wait] -> i64 -> i64 -> Option (i64, usize)
+latency ws lo hi =
+  mut ds = ((ws.iter ()).filter_map (\w -> (w.to.filter (\t -> *t >= lo && *t <= hi)).map (\t -> t - w.from))).collect () : Vec i64
+  ds.sort ()
+  | ds.is_empty () = None
+  | _              = Some ((ds[ds.len () / 2], ds.len ()))
+
+-- A wait's length as it is read: "40 s", "1 min 30 s", "25 min", "2 h 3 min".
+pub wait_label : i64 -> String
+wait_label ms =
+  s = ms / 1000
+  | s < 60     = "{s} s"
+  | s < 600 && s % 60 != 0 = "{s / 60} min {s % 60} s"
+  | _          = span_label (ms.max MINUTE)
+
+-- What the person's row says: "You · answers in 1 min 30 s (1)".
+pub you_said : Option (i64, usize) -> String
+you_said l =
+  | l is Some (d, n) = "You · answers in {wait_label d} ({n})"
+  | _                = "You".to_string ()
+
+-- The rows with the person's on top, when a wait touches [lo, hi] or one
+-- still waits.
+pub with_you : Vec Row -> &[Wait] -> i64 -> i64 -> Vec Row
+with_you rs ws lo hi =
+  open = ((ws.iter ()).filter (\w -> w.to.is_none ())).count ()
+  touch = (ws.iter ()).any (\w -> w.from <= hi && w.to.is_none_or (\t -> t >= lo))
+  | touch || open > 0 = (([Row::You open].into_iter ()).chain rs).collect ()
+  | _                 = rs
 
 -- The state with the Timeline's window changed.
 pub with_tl : Atlas -> Tl -> Atlas
@@ -695,6 +826,53 @@ test "the selection opens its session's card: at a turn's time, or the session's
   chosen = crate::state::select (crate::state::atlas 0 0 800.0 600.0) ("agent:a".to_string ())
   assert_eq! \-> (deselected chosen).selected \-> None
 
+@cfg test
+asking : &mut Graph -> &str -> &str -> i64 -> ()
+asking g id session since =
+  g.nodes.insert (id.to_string ()) (crate::commands::with_prop (&crate::model::node id Kind::PermissionRequest since) "session" session)
+  ()
+
+@cfg test
+told : &str -> i64 -> i64 -> Vec Delta
+told id from to = [Delta { cursor = 1, at = from, change = Change::NodeUp (crate::model::node id Kind::PermissionRequest from) }, Delta { cursor = 2, at = to, change = Change::Gone (id.to_string ()) }].to_vec ()
+
+test "a request blocking two threads waits ahead of one blocking one; what a session burns counts too"
+  mut g = fleet (&[("agent:a", "running", HOUR, "drakkar", &[]), ("agent:sub", "running", HOUR, "drakkar", &[("subagent", "running")]), ("agent:b", "running", HOUR, "drakkar", &[])])
+  g.edges.insert ("e:sp".to_string ()) (crate::model::edge "e:sp" "agent:a" "agent:sub" "spawned" HOUR)
+  asking (&mut g) "perm:a" "agent:a" (5 * HOUR)
+  asking (&mut g) "perm:b" "agent:b" (3 * HOUR)
+  now = 6 * HOUR
+  none = BTreeMap::new ()
+  assert_eq! \-> (cost_of_delay (&g) (&none) "agent:a", cost_of_delay (&g) (&none) "agent:b") \-> (2.0, 1.0)
+  order = ((queue (&waits (&g) (&[]) now)).iter ().map (\w -> w.id.clone ())).collect () : Vec String
+  assert_eq! \-> order \-> ["perm:a".to_string (), "perm:b".to_string ()].to_vec ()
+  -- b spends $2 an hour: 1 × 3 is more than 2 × 1.
+  turn (&mut g) "turn:b/1" "agent:b" (5 * HOUR)
+  spent = crate::commands::with_prop (&crate::model::node "use:b" (Kind::Other ("Usage".to_string ())) (now - 10 * MINUTE)) "cost_micros" "2000000"
+  g.nodes.insert ("use:b".to_string ()) spent
+  g.edges.insert ("e:u".to_string ()) (crate::model::edge "e:u" "use:b" "turn:b/1" "part_of" now)
+  assert_eq! \-> (burns (&g) now).get ("agent:b") \-> Some (&2.0)
+  burnt = ((queue (&waits (&g) (&[]) now)).iter ().map (\w -> (w.id.clone (), w.cost))).collect () : Vec (String, f64)
+  assert_eq! \-> burnt \-> [("perm:b".to_string (), 3.0), ("perm:a".to_string (), 2.0)].to_vec ()
+
+test "a request waits from when it asked to when it was gone; the person answers in the median of those answered"
+  mut g = fleet (&[("agent:a", "waiting", HOUR, "drakkar", &[])])
+  asking (&mut g) "perm:open" "agent:a" (5 * HOUR)
+  log = [told "perm:c" HOUR (HOUR + 90000), told "perm:d" (2 * HOUR) (2 * HOUR + 10 * MINUTE), told "perm:e" (3 * HOUR) (3 * HOUR + 30000)].concat ()
+  ws = waits (&g) (&log) (6 * HOUR)
+  spans = ((ws.iter ()).map (\w -> (w.id.clone (), w.from, w.to))).collect () : Vec (String, i64, Option i64)
+  assert_eq! \-> spans \-> [("perm:c".to_string (), HOUR, Some (HOUR + 90000)), ("perm:d".to_string (), 2 * HOUR, Some (2 * HOUR + 10 * MINUTE)), ("perm:e".to_string (), 3 * HOUR, Some (3 * HOUR + 30000)), ("perm:open".to_string (), 5 * HOUR, None)].to_vec ()
+  assert_eq! \-> latency (&ws) 0 (6 * HOUR) \-> Some ((90000, 3))
+  assert_eq! \-> latency (&ws) (4 * HOUR) (6 * HOUR) \-> None
+  assert_eq! \-> [you_said (latency (&ws) 0 (6 * HOUR)), you_said None].to_vec () \-> ["You · answers in 1 min 30 s (3)".to_string (), "You".to_string ()].to_vec ()
+  assert_eq! \-> [wait_label 40000, wait_label 90000, wait_label (25 * MINUTE), wait_label (2 * MINUTE)].to_vec () \-> ["40 s".to_string (), "1 min 30 s".to_string (), "25 min".to_string (), "2 min".to_string ()].to_vec ()
+  -- The person's row tops the lanes while a wait touches the window or one waits.
+  rs = [Row::Heading ("host:drakkar".to_string ()) 0].to_vec ()
+  topped = ((with_you (rs.clone ()) (&ws) (4 * HOUR) (6 * HOUR)).iter ().map (\r -> row_said r)).collect () : Vec String
+  assert_eq! \-> topped \-> ["you 1".to_string (), "host:drakkar 0".to_string ()].to_vec ()
+  answered = (((ws.iter ()).filter (\w -> w.to.is_some ())).cloned ()).collect () : Vec Wait
+  assert_eq! \-> with_you (rs.clone ()) (&answered) (4 * HOUR) (6 * HOUR) \-> rs
+  assert_eq! \-> row_h (&Row::You 0) \-> 40.0
 test "a card opens right of what it is open at, else left; under its lane, inside the box"
   assert_eq! \-> card_rect 100.0 50.0 1300.0 800.0 \-> (112.0, 50.0, 440.0, 560.0)
   assert_eq! \-> card_rect 1200.0 700.0 1300.0 800.0 \-> (748.0, 232.0, 440.0, 560.0)
@@ -706,3 +884,4 @@ row_said : &Row -> String
 row_said r =
   | r is Row::Heading h n = "{h} {n}"
   | r is Row::Lane t      = t.id.clone ()
+  | r is Row::You n       = "you {n}"

@@ -22,6 +22,11 @@
 --   two, their tool calls too. A press on one selects it and opens the
 --   session's card beside it (`tl-card`, the graph's open card); a lane opens
 --   it at its end, the empty room closes it; the pointer shows a tip.
+-- - The person's row (`tl-you`) tops the lanes: each request a bar from when
+--   it asked to when it was answered, tied down to its session's lane; how
+--   fast the person answers (the median); what still waits as chips at the
+--   now edge (`tl-ask:ID`), the costliest delay first (threads blocked ×
+--   what the session burns). a, A, d and Enter answer the first.
 -- - Under `dev` the window answers the test driver on a socket of the
 --   person's own (docs/decisions/0002-hmr.md, "The dev eye"); a release
 --   opens none (cli/window/egui says so).
@@ -29,4 +34,4 @@
 import id_vbdd::change::{Change, adds, implemented, modifies}
 
 pub change : Change
-change = modifies (adds (implemented "0708-timeline-view" "A third view, Timeline: time left to right to now, zoomed by the wheel and panned by a drag; the dev window answers the test driver" "Both views are spatial: nothing showed when things happened, though every change is kept with its time; and an agent could not check its work in the person's own window.") (&["timeline/switch/click", "timeline/switch/key", "timeline/switch/kept", "timeline/time/zoom", "timeline/time/pan", "timeline/threads/lanes", "timeline/threads/order", "timeline/threads/ended", "timeline/knots/open", "timeline/knots/tools", "timeline/knots/lane", "timeline/knots/tip"])) (&["cli/window/egui"])
+change = modifies (adds (implemented "0708-timeline-view" "A third view, Timeline: time left to right to now, zoomed by the wheel and panned by a drag; the dev window answers the test driver" "Both views are spatial: nothing showed when things happened, though every change is kept with its time; and an agent could not check its work in the person's own window.") (&["timeline/switch/click", "timeline/switch/key", "timeline/switch/kept", "timeline/time/zoom", "timeline/time/pan", "timeline/threads/lanes", "timeline/threads/order", "timeline/threads/ended", "timeline/knots/open", "timeline/knots/tools", "timeline/knots/lane", "timeline/knots/tip", "timeline/you/row", "timeline/you/allow", "timeline/you/always", "timeline/you/deny"])) (&["cli/window/egui"])

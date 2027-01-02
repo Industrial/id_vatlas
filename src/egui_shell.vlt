@@ -394,7 +394,9 @@ keyed shared a name =
 is_column_key : &str -> bool
 is_column_key name = ["left", "right", "up", "down", "enter"].contains (&name)
 
--- A key into the state through the hub. Esc on a running session (the
+-- A key into the state through the hub. On the Timeline, a, A, d and Enter
+-- answer the request its person's row offers first (src/egui_timeline.vlt,
+-- `key_answered`). Esc on a running session (the
 -- selected open one, else the last open one that runs, with nothing over
 -- it) interrupts it (src/egui_acts.vlt) and changes nothing else.
 pub pressed : &Hub -> &str -> ()
@@ -402,6 +404,8 @@ pressed hub name =
   shared = hub.wiring.shared.clone ()
   a = read hub
   stops = (crate::state::esc_interrupts (&a) None).filter (\_id -> name == "Escape")
+  answered = crate::egui_timeline::key_answered hub (&a) name
+  | answered = ()
   | stops is Some id && ((crate::state::shown (&a)).nodes.get (id.as_str ())).cloned () is Some n =
     crate::egui_acts::acted hub n crate::actions::Action::Interrupt
   | _ =
