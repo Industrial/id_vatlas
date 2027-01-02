@@ -1,6 +1,5 @@
--- What every shell is given and what it shares with its painter and its
--- driver, whichever shell it is (the Dioxus one, src/ui.vlt; the egui one,
--- src/egui_shell.vlt): the wiring (`Wiring`), the shared state (`Shared`),
+-- What the window is given and what it shares with its painter and its
+-- driver (src/egui_shell.vlt): the wiring (`Wiring`), the shared state (`Shared`),
 -- the desk (notifications, the clipboard, the lens and view files), and the
 -- decisions that are no shell's own: what a key does (`shortcut`), the
 -- status bar's hint and what counts as an error, a wheel over the canvas,
@@ -201,7 +200,7 @@ pub data Wiring
   pub live     bool
   -- Where motion and timers get their time (src/clock.vlt).
   pub clock    crate::clock::ClockTool
-  -- Driven by the test driver (src/driver.vlt): motion on, wheels from its
+  -- Driven by the test driver (src/egui_driver.vlt): motion on, wheels from its
   -- queue, no desktop notifications, History in UTC.
   pub driven   bool
 
@@ -303,9 +302,8 @@ test "the same failure twice is shown and logged twice; a status seen once is no
   ok = with_status two ("Send prompt on s1: sent".to_string ())
   assert_eq! \-> fresh_error (&seen) ok.said (&ok.status) \-> None
 
--- A wheel turned or a pinch over the canvas. Blitz 0.2 gives the page no
--- wheel data (`onwheel` panics), so the window (src/app.vlt) takes it from
--- winit before Blitz does and offers it here: where (canvas px), how many
+-- A wheel turned or a pinch over the canvas, as the window reads it from
+-- egui's events (src/egui_canvas.vlt, `turn_of`): where (canvas px), how many
 -- notches (up is positive; a pinch as the notches of its factor), and
 -- whether it only zooms (Ctrl held, a pinch).
 @derive Debug Clone Copy PartialEq

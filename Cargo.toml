@@ -3,11 +3,11 @@ name = "id_vatlas"
 version = "0.16.0"
 edition = "2024"
 authors = ["Industrial"]
-description = "Atlas: a native desktop graph browser for everything your coding agents do; Dioxus Native shell, Vello canvas, written in Voltaic on id_effect"
+description = "Atlas: a native desktop graph browser for everything your coding agents do; an egui window on OpenGL, written in Voltaic on id_effect"
 license = "MIT"
 repository = "https://github.com/Industrial/id_vatlas"
 readme = "README.md"
-keywords = ["graph", "agent", "dioxus", "vello", "voltaic"]
+keywords = ["graph", "agent", "egui", "voltaic"]
 categories = ["gui", "visualization"]
 include = [
   "src/**",
@@ -28,51 +28,8 @@ build = "build.rs"
 # One id_effect version per build (types do not unify across versions): pinned exactly.
 id_effect = "=0.13.0"
 
-# The shell: Dioxus components rendered by Blitz (Dioxus Native), on the CPU (wgpu with --gpu). No webview,
-# no JavaScript. Pinned exactly: Dioxus Native is young and moves between patches.
-dioxus = { optional = true, version = "=0.7.10", default-features = false, features = [
-  "macro",
-  "html",
-  "signals",
-  "hooks",
-] }
-# hot-reload: 0.7.10 reads dioxus_cli_config for the window title without it (a build error).
-dioxus-native = { optional = true, version = "=0.7.10", default-features = false, features = [
-  "system-fonts",
-  "hot-reload",
-] }
-
-# The canvas: our own scene, painted through anyrender, into a wgpu texture (vello) in the
-# window and into an image (vello_cpu) for headless screenshots. Versions follow
-# dioxus-native 0.7.10's own (anyrender 0.6, vello 0.6, wgpu 26, parley 0.6).
-anyrender = { version = "=0.6.2", optional = true }
-anyrender_vello = { version = "=0.6.2", optional = true }
-anyrender_vello_cpu = { optional = true, version = "=0.8.1", features = [
-  "softbuffer_window_renderer",
-  "multithreading",
-] }
-# The default window renderer: vello_cpu into a softbuffer surface (no GPU device at all;
-# Vello's GPU compute hung amdgpu/radv, #19). `--gpu` keeps the wgpu one.
-softbuffer_window_renderer = { version = "=0.1.0", optional = true }
-blitz-shell = { optional = true, version = "=0.2.3", default-features = false }
-winit = { optional = true, version = "=0.30.13", default-features = false }
-vello = { version = "=0.6.0", optional = true }
-# autofocus: the jump palette's input takes focus when it opens.
-blitz-dom = { optional = true, version = "=0.2.4", default-features = false, features = [
-  "system_fonts",
-  "svg",
-  "autofocus",
-] }
-blitz-paint = { optional = true, version = "=0.2.1", default-features = false, features = [
-  "svg",
-] }
-blitz-traits = { version = "=0.2.0", optional = true }
-parley = { optional = true, version = "=0.6.0", default-features = false, features = [
-  "std",
-  "system",
-] }
+# The canvas's curves (src/ink.vlt, src/egui_paint.vlt): flattened to egui's paths.
 kurbo = "0.12"
-peniko = { version = "0.5", optional = true }
 png = "0.17"
 serde_json = "1"
 # The graph source (src/graph.vlt): id_effect_graph's RPC client over WebSocket, on a tokio
@@ -120,30 +77,27 @@ tokio-tungstenite = { version = "=0.29.0", default-features = false, features = 
   "connect",
 ] }
 # Hot Module Reloading (docs/decisions/0002-hmr.md). subsecond's `call` is the hot-patch
-# entry point for the canvas painter, which Dioxus does not call, and for the egui shell's
-# frame (a plain call without dx); the devtools connect the Dioxus CPU window to `dx serve`.
-# The egui shell reads dx's devserver itself (src/egui_hmr.vlt: subsecond and
-# tokio-tungstenite, no Dioxus crate), its frames through futures-util's StreamExt.
-subsecond = { version = "=0.7.10", optional = true }
-futures-util = { version = "0.3", optional = true, default-features = false, features = [
+# entry point for the window's frame (a plain call without dx). The window reads dx's
+# devserver itself (src/egui_hmr.vlt: subsecond and tokio-tungstenite, no Dioxus crate), its
+# frames through futures-util's StreamExt.
+subsecond = "=0.7.10"
+futures-util = { version = "0.3", default-features = false, features = [
   "std",
   "sink",
 ] }
-dioxus-devtools = { optional = true, version = "=0.7.10", default-features = false }
 
-# The egui shell (docs/decisions/0003-egui.md): eframe on glow (OpenGL), never wgpu: no default
-# features, they bring wgpu. 0.36.2 is the newest that resolves beside Blitz (blitz-dom pins
-# image =0.25.6); pinned exactly, with egui and egui_kittest, which move together.
-eframe = { version = "=0.36.2", optional = true, default-features = false, features = [
+# The window (docs/decisions/0003-egui.md): eframe on glow (OpenGL), never wgpu: no default
+# features, they bring wgpu. Pinned exactly, with egui and egui_kittest, which move together.
+eframe = { version = "=0.36.2", default-features = false, features = [
   "glow",
   "x11",
   "wayland",
   "accesskit",
 ] }
-egui = { version = "=0.36.2", optional = true, default-features = false }
-# The egui shell without a window (`--shell egui --test-driver`, `--screenshot`, the tests):
-# egui's own harness over the AccessKit tree, with no renderer of its own.
-egui_kittest = { version = "=0.36.2", optional = true, default-features = false, features = [
+egui = { version = "=0.36.2", default-features = false }
+# The window without a window (`--test-driver`, `--screenshot`, the tests): egui's own
+# harness over the AccessKit tree, with no renderer of its own.
+egui_kittest = { version = "=0.36.2", default-features = false, features = [
   "eframe",
 ] }
 
@@ -184,52 +138,22 @@ harness = false
 required-features = ["bdd"]
 
 [features]
-# The shells (docs/decisions/0003-egui.md). Both are built by default and `--shell NAME` picks
-# one at run time; the one that runs without `--shell` is `cli::default_shell`. Either builds
-# alone: `--no-default-features --features egui` has no Dioxus, Blitz, Vello or wgpu in it.
-default = ["dioxus", "egui"]
-dioxus = [
-  "dep:dioxus",
-  "dep:dioxus-native",
-  "dep:anyrender",
-  "dep:anyrender_vello",
-  "dep:anyrender_vello_cpu",
-  "dep:softbuffer_window_renderer",
-  "dep:blitz-shell",
-  "dep:winit",
-  "dep:vello",
-  "dep:blitz-dom",
-  "dep:blitz-paint",
-  "dep:blitz-traits",
-  "dep:parley",
-  "dep:peniko",
-  "dep:subsecond",
-  "dep:dioxus-devtools",
-]
-egui = [
-  "dep:eframe",
-  "dep:egui",
-  "dep:egui_kittest",
-  "dep:subsecond",
-  "dep:futures-util",
-]
 # Only the BDD scenarios' target (tests/vbdd.rs); no code of the crate changes with it.
 bdd = []
 # Development under `dx serve --hotpatch` (`devenv shell -- dev`): the binary compiles the
-# modules itself (dx patches only its own crate) and the window (egui's, or Dioxus's CPU
-# one) connects to dx and takes its patches (src/egui_hmr.vlt, src/dx_window.vlt).
-# `.vlt` edits are regenerated by dev/rustc (the `rustc` dx runs). Never in a release.
+# modules itself (dx patches only its own crate) and the window connects to dx and takes its
+# patches (src/egui_hmr.vlt). `.vlt` edits are regenerated by dev/rustc (the `rustc` dx
+# runs). Never in a release.
 hmr = []
 # What `dx serve --renderer native` turns on. Empty on purpose: without a feature of this
-# name dx falls back to `dioxus/native`, whose defaults (net: reqwest, OpenSSL) vatlas
-# does not use; dioxus-native is already a dependency with the features it needs.
+# name dx falls back to `dioxus/native`, which vatlas does not use.
 native = []
 
 # The profile `dx serve` builds with (`devenv shell -- dev`, docs/decisions/0002-hmr.md).
 # Every hot patch recompiles the whole binary crate, so it carries line tables only
 # (backtraces keep their lines); dependencies, built once, carry none and are built
-# optimised: Blitz's styling, layout and CPU rasteriser at opt-level 0 made the dev
-# window paint about once every 2 s. Only vatlas itself is patched, so this costs
+# optimised: the window's toolkit at opt-level 0 made the dev window paint about once
+# every 2 s. Only vatlas itself is patched, so this costs
 # nothing per edit.
 [profile.desktop-dev]
 inherits = "dev"

@@ -2,9 +2,8 @@
 -- (docs/design/target-ui.md §2.3). Each is drawn on a 24 px grid with a
 -- 1.7 px round stroke in one colour; the path data is the mockups'
 -- (docs/mockups/target/Target.dc.html, `<symbol id="i-…">`), with circles and
--- rectangles turned into paths so both painters take the same data: the
--- canvas strokes it with kurbo (`paint.vlt`), the shell draws it as inline
--- SVG (`ui.vlt`).
+-- rectangles turned into paths so every painter takes the same data: the
+-- canvas and the bars stroke them as epaint shapes (`egui_paint.vlt`).
 --
 -- Rule: a kind is recognisable by its shape alone; a state is shape and
 -- colour.

@@ -29,12 +29,13 @@
 -- the canvas's marks (src/state.vlt, `marks_of`) are that card, filling the
 -- pane's box (`pane_marks`), and the pane is a canvas that paints them. So
 -- its hotspots, its composer, its reason field and its directory field are
--- the graph's own (`hot_under`, `hotted`, `hot_effect`; src/ui.vlt,
--- `composer`), and both views show a chat alike.
+-- the graph's own (`hot_under`, `hotted`; src/egui_chat.vlt,
+-- src/egui_composer.vlt), and both views show a chat alike.
 --
--- While it shows, the graph's canvas is not in the document: nothing of the
--- graph is painted, and no drag, zoom or canvas shortcut reaches it
--- (src/ui.vlt). Everything here but the elements is pure, and tested here.
+-- While it shows, the graph's canvas is not drawn: nothing of the graph is
+-- painted, and no drag, zoom or canvas shortcut reaches it
+-- (src/egui_columns.vlt). Everything here but the elements is pure, and
+-- tested here.
 
 import std::sync::{Arc, Mutex}
 
@@ -429,7 +430,7 @@ cols_in a cols = Atlas {
 -- A row picked (a click, or Enter on it; ↑ and ↓ pick the things they
 -- reach): what the next columns and the pane show follows. New session
 -- only has the keys on it: pressed, the shell starts a session
--- (`egui_acts::new_session`, src/dx_columns.vlt `fresh`).
+-- (`egui_acts::new_session`).
 pub picked : Atlas -> usize -> &Row -> Atlas
 picked a col r =
   at = ((rows (&a) col).iter ().position (\x -> x == r)).unwrap_or 0
@@ -749,7 +750,7 @@ filled shared a =
 pub chosen : &Arc (Mutex Shared) -> Atlas -> usize -> &Row -> Atlas
 chosen shared a col r = filled shared (picked a col r)
 
--- An arrow key or Enter (src/ui.vlt, `keyed`).
+-- An arrow key or Enter (src/egui_columns.vlt, `key_pressed`).
 pub keyed : &Arc (Mutex Shared) -> Atlas -> &str -> Atlas
 keyed shared a way = filled shared (moved a way)
 
@@ -906,13 +907,13 @@ import crate::lens::Lens
 -- muninn: a STIG check and an idle slot; mimir: nothing), in the Columns view.
 @cfg test
 evening : Atlas
-evening = crate::state::with_mode ((crate::shot::scene_wiring "evening" Lens::Everything None 900.0 600.0).initial) crate::state::ViewMode::Columns
+evening = crate::state::with_mode ((crate::picture::scene_wiring "evening" Lens::Everything None 900.0 600.0).initial) crate::state::ViewMode::Columns
 
 -- The crowded demo: drakkar with five sessions and 4 repositories, 24
 -- branches and 24 files no session is linked to.
 @cfg test
 crowded : Atlas
-crowded = crate::state::with_mode ((crate::shot::scene_wiring "crowded" Lens::Everything None 900.0 600.0).initial) crate::state::ViewMode::Columns
+crowded = crate::state::with_mode ((crate::picture::scene_wiring "crowded" Lens::Everything None 900.0 600.0).initial) crate::state::ViewMode::Columns
 
 @cfg test
 ids : &[Row] -> Vec String
@@ -994,7 +995,7 @@ test "hosts: every one the lens shows, with sessions or without; one with none i
 -- old), in the Columns view.
 @cfg test
 metered : Atlas
-metered = crate::state::with_mode ((crate::shot::scene_wiring "figures" Lens::Everything None 900.0 600.0).initial) crate::state::ViewMode::Columns
+metered = crate::state::with_mode ((crate::picture::scene_wiring "figures" Lens::Everything None 900.0 600.0).initial) crate::state::ViewMode::Columns
 
 test "a host's row says its figures, stale ones how old they are; the picked host's card has them whole, with the trails"
   a = metered ()
@@ -1298,7 +1299,7 @@ test "a pick fills an opening form from the desk's file, beside its view file; n
   _ = std::fs::remove_dir_all (&dir)
   lenses = (dir.join "lenses").to_string_lossy ().into_owned ()
   shared = Arc::new $ Mutex::new $ Shared {
-    desk = Some (crate::ui::DeskTool $ Arc::new $ crate::ui::ScriptedDesk {
+    desk = Some (crate::wiring::DeskTool $ Arc::new $ crate::wiring::ScriptedDesk {
       asked = Arc::new $ Mutex::new $ Vec::new (),
       shows = true,
       lenses = Some lenses,

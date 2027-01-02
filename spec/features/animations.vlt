@@ -7,7 +7,7 @@
 -- "0 ms" is one `advance 16` after the act. Progress shows in the dump as
 -- `data-anim` (`drawer-lenses:0.5`, linear, in thousandths); a drawer's
 -- offset as its inline `style`; the camera on screen as `#canvas`'s
--- `camera` (centre and zoom, src/driver.vlt `camera_line`).
+-- `camera` (centre and zoom, src/probe.vlt `camera_line`).
 
 import id_vbdd::tree::{Expect, Feature, Scenario, Step, advance, attr, dump, feature, given_act, given_fixture, hidden, rule, scenario, text, then_frame}
 

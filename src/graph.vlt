@@ -1338,15 +1338,15 @@ test "a headless screenshot of a live Graph service"
   base = crate::state::atlas (crate::demo::now () - 60000) (crate::demo::now ()) 1000.0 640.0
   pid = ((g.nodes.values ().find (\n -> n.kind == Kind::PermissionRequest)).map (\n -> n.id.clone ())).unwrap_or_default ()
   a = crate::state::select (crate::state::received base (log_of (&src))) pid
-  w = crate::ui::Wiring {
+  w = crate::wiring::Wiring {
     initial = a,
-    ...crate::shot::demo_wiring crate::lens::Lens::WaitingOnMe None 1000.0 640.0
+    ...crate::picture::demo_wiring crate::lens::Lens::WaitingOnMe None 1000.0 640.0
   }
-  shot = (crate::shot::shot w 1320 860).expect "a shot"
+  shot = (crate::egui_shot::shot w 1320 860).expect "a shot"
   assert! \-> shot.atlas.layout.bodies.len () >= 3
-  assert! \-> crate::shot::colours_in (&shot) 60 60 1300 800 > 8
+  assert! \-> crate::picture::colours_in (&shot) 60 60 1300 800 > 8
   out = std::env::temp_dir ().join "atlas-graph-test.png"
-  (crate::shot::write_png (&shot) (&out.to_string_lossy ())).expect "png"
+  (crate::picture::write_png (&shot) (&out.to_string_lossy ())).expect "png"
 
 test "a blob is fetched beside the graph, on its address"
   assert_eq! \-> blob_url "ws://127.0.0.1:7817/rpc/ws" "ab12" \-> "http://127.0.0.1:7817/blobs/ab12"

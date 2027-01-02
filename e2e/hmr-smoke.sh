@@ -4,7 +4,7 @@
 # a `.vlt`, and photograph it again once dx has patched it: the window shows
 # the new word, and it is the same process (no restart).
 #
-#   e2e/hmr-smoke.sh [egui|dioxus] [:DISPLAY]
+#   e2e/hmr-smoke.sh [:DISPLAY]
 #
 # Inside devenv (`devenv shell -- hmr-smoke`): it needs dev, Xvfb, xwd and
 # python3. The display defaults to :99, never the person's own. The edited
@@ -13,15 +13,10 @@
 set -euo pipefail
 cd "${DEVENV_ROOT:-$(dirname "$0")/..}"
 
-shell=${1:-egui}
-display=${2:-:99}
+display=${1:-:99}
 out=${HMR_SMOKE_OUT:-$(mktemp -d)}
 mkdir -p "$out"
-case "$shell" in
-    egui) file=src/egui_shell.vlt from='word "History"' to='word "Patched"' ;;
-    dioxus) file=src/ui.vlt from='span { "History" }' to='span { "Patched" }' ;;
-    *) echo "hmr-smoke: no shell $shell (egui, dioxus)" >&2; exit 2 ;;
-esac
+file=src/egui_shell.vlt from='word "History"' to='word "Patched"'
 grep -qF "$from" "$file" || { echo "hmr-smoke: $file has no $from to change" >&2; exit 1; }
 cp "$file" "$out/source.orig"
 
@@ -45,7 +40,7 @@ unset WAYLAND_DISPLAY
 export XDG_STATE_HOME=$out/state
 
 # dev in a process group of its own, so the cleanup stops dx and the window.
-DEV_INTERACTIVE=false setsid dev --shell "$shell" --demo evening >"$out/dev.log" 2>&1 &
+DEV_INTERACTIVE=false setsid dev --demo evening >"$out/dev.log" 2>&1 &
 dev_pid=$!
 
 # The window's process: the `vatlas` dx started (a descendant of dev; dx

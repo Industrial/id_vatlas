@@ -1332,18 +1332,6 @@ composer_marks out n s z st draft =
     icon_at out Icon::AgentIcon (mx - tw (&model) (11.0 * z) 400 - 18.0 * z) (hy - 7.0 * z) (14.0 * z) (faint ())
   ()
 
--- How far a text box's text is scrolled left so the end of `text` (at
--- `size` px) and the cursor after it stay inside `room` px. Blitz 0.2's
--- input neither wraps nor scrolls, so the shell moves the input inside a
--- clipping box by this much (the cursor is where typing leaves it, at the end).
-pub composer_shift : &str -> f64 -> f64 -> f64
-composer_shift text size room = (input_width text size + 4.0 - room).max 0.0
-
--- How wide Blitz's input draws a text: its advances are snapped, about
--- 0.85 % wider than Inter's own (measured in a real window, the harness).
-pub input_width : &str -> f64 -> f64
-input_width text size = tw text size 400 * 1.0085
-
 -- The model tag: the session's model (vpilot 0.6, else its latest usage's)
 -- and its effort.
 pub model_chip : Option String -> Option String -> Option String
@@ -2978,7 +2966,7 @@ test "the model chip carries the effort; only a mode other than default is a chi
   assert_eq! \-> mode_chip (Some ("plan".to_string ())) \-> Some ("plan".to_string ())
 
 -- The target morning with s2 open, at 100 %, the board's corner where
--- `--demo target` opens it (src/shot.vlt: 20, 18 off the origin).
+-- `--demo target` opens it (src/picture.vlt: 20, 18 off the origin).
 @cfg test
 target_open : Vec Mark
 target_open = target_open_with (&Chat::default ())
@@ -3013,7 +3001,7 @@ test "an open card's edges: what ends at the chain is the chain's arrows; the ot
 
 -- The target board as `--demo target` opens it: s2 open at 100 %.
 @cfg test
-target_board : (crate::ui::Wiring, crate::state::Atlas)
+target_board : (crate::wiring::Wiring, crate::state::Atlas)
 target_board =
   w = crate::picture::scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0
   a = crate::state::opened_at (w.initial.clone ()) ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0
@@ -3067,7 +3055,7 @@ test "a change note's colours: a count with passed or failed takes its colour, o
 -- the board: 0.3 %).
 test "the target board's canvas matches Target.png"
   board = target_board ()
-  s = (crate::app::shot_by crate::cli::Shell::Dioxus (crate::wiring::Wiring { initial = board.1, ...board.0 }) 1440 900).expect "a shot"
+  s = (crate::app::shot_by (crate::wiring::Wiring { initial = board.1, ...board.0 }) 1440 900).expect "a shot"
   target = target_png "Target"
   off = off_share (&s.pixels) (&target) 1440 (56, 52, 1440, 900) 24
   assert! \-> off < 0.05
@@ -3823,16 +3811,6 @@ test "branches beside a closed card: their curves end apart, their labels beside
 @cfg test
 fmsg : &str -> &str -> &str -> &str -> crate::model::Change
 fmsg id role text at = crate::demo::n id (crate::model::kind_of "Message") id (&[("role", role), ("text", text), ("at", at)]) 0
-
-test "a long draft scrolls its text box so its end and the cursor stay in view"
-  assert_eq! \-> composer_shift "fix the proxy" 13.0 400.0 \-> 0.0
-  long = "Use a shell command to append the line Remote test from Atlas. to README.md, then show me the last three lines and commit it"
-  s = composer_shift long 13.0 400.0
-  assert! \-> s > 0.0
-  -- The end, and 4 px for the cursor after it, are inside the box.
-  assert! \-> input_width long 13.0 + 4.0 - s <= 400.0 + 0.01
-  -- And no further than that: the start of what shows is filled.
-  assert! \-> input_width long 13.0 + 4.0 - s >= 400.0 - 0.01
 
 test "a chip keeps its name below 75 %, as long as it is tall enough to hold 9 px text"
   [0.7, 0.72, 0.74, 0.75, 1.0].iter ().for_each (\z -> assert! \-> (texts (&small_at (*z))).iter ().any (\t -> t.starts_with ("atlas-remote")))

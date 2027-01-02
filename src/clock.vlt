@@ -4,11 +4,11 @@
 --   sleep   an effect that ends once the clock has moved on by `ms`
 --
 -- The window uses the real clock (the wall clock, id_effect's timer). The
--- test driver (`--test-driver`, src/driver.vlt) uses a test clock: id_effect's
+-- test driver (`--test-driver`, src/egui_driver.vlt) uses a test clock: id_effect's
 -- `TestExecutor` keeps its time, which moves only when the driver says
 -- (`advanced`), so motion and timers are the same at every run. The frame
 -- clock, the 6 s error in the status bar, the canvas-size tick and the error
--- log's times all read this clock (src/ui.vlt).
+-- log's times all read this clock (src/egui_shell.vlt, src/egui_edge.vlt).
 
 import std::sync::Arc
 import std::time::{Duration, Instant}

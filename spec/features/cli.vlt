@@ -125,31 +125,12 @@ shot_open_texts = on "graph" "open-texts" "a screenshot opens a session and fetc
   said "  long texts: ",
 ].to_vec ())
 
-shot_gpu : Scenario
-shot_gpu = on "none" "gpu" "--gpu is the window's renderer; a screenshot is drawn on the CPU all the same" ([
-  runs (&["cli.gpu"]) (&["--gpu", "--screenshot", "$ROOT/gpu.png", "--demo"]),
-  said "vatlas: wrote $ROOT/gpu.png",
-].to_vec ())
-
-shot_dioxus : Scenario
-shot_dioxus = on "none" "dioxus" "--shell dioxus is the Dioxus shell, the default: its picture" ([
-  runs (&["cli.shell@=dioxus"]) (&["--shell", "dioxus", "--screenshot", "$ROOT/dioxus.png", "--demo"]),
-  said "vatlas: wrote $ROOT/dioxus.png",
-].to_vec ())
-
-shot_egui : Scenario
-shot_egui = on "none" "egui" "--shell egui is the egui shell: its picture, drawn on the CPU; the same lines drive it" ([
-  runs (&["cli.shell@=egui"]) (&["--shell", "egui", "--screenshot", "$ROOT/egui.png", "--demo"]),
-  said "vatlas: wrote $ROOT/egui.png",
-  script (&["cli.shell@=egui", "egui.source.subscribe@driven"]) "echo '{{\"dump\":{{}}}}' | $VATLAS --shell egui --test-driver --demo",
+shot_driven : Scenario
+shot_driven = on "none" "driven" "a screenshot is the window's picture, drawn on the CPU; the same lines drive it" ([
+  runs (&["cli.screenshot@demo"]) (&["--screenshot", "$ROOT/window.png", "--demo"]),
+  said "vatlas: wrote $ROOT/window.png",
+  script (&["cli.test-driver@demo", "source.subscribe@driven"]) "echo '{{\"dump\":{{}}}}' | $VATLAS --test-driver --demo",
   said "\"id\":\"view-graph\"",
-].to_vec ())
-
-shot_capture : Scenario
-shot_capture = on "none" "capture" "ATLAS_CAPTURE is the GPU canvas's: a CPU screenshot writes no capture" ([
-  script (&["cli.env.capture"]) "ATLAS_CAPTURE=$ROOT/capture.png $VATLAS --screenshot $ROOT/cpu.png --demo && test ! -e $ROOT/capture.png && echo no-capture",
-  said "vatlas: wrote $ROOT/cpu.png",
-  said "no-capture",
 ].to_vec ())
 
 -- options (a screenshot's) -------------------------------------------------
@@ -315,8 +296,8 @@ window_fleet = on "none" "fleet" "vatlas --remote opens the fleet: the remotes b
 -- `hmr` never connects, whatever the environment says (port 9 refuses: a
 -- connection would be said, `vatlas hmr: no devserver`).
 window_egui : Scenario
-window_egui = on "none" "egui" "the egui window says which OpenGL it got, and a release takes no hot patches from dx" ([
-  script (&["cli.run@demo", "cli.shell@=egui", "cli.env.dev-server", "cli.env.dev-build"]) "DIOXUS_DEVSERVER_IP=127.0.0.1 DIOXUS_DEVSERVER_PORT=9 DIOXUS_BUILD_ID=1 bash $SPEC/cli/window.sh 4 $VATLAS --shell egui",
+window_egui = on "none" "egui" "the window says which OpenGL it got, and a release takes no hot patches from dx" ([
+  script (&["cli.run@demo", "cli.env.dev-server", "cli.env.dev-build"]) "DIOXUS_DEVSERVER_IP=127.0.0.1 DIOXUS_DEVSERVER_PORT=9 DIOXUS_BUILD_ID=1 bash $SPEC/cli/window.sh 4 $VATLAS",
   said "up 4 s",
   said "vatlas: OpenGL ",
   unsaid "vatlas hmr",
@@ -479,7 +460,7 @@ area =
   rules = [
     rule "help" "--help prints the usage" ([usage_shown ()].to_vec ()),
     rule "demo" "--demo NAME: the scripted demos" ([demo_evening (), demo_fleet (), demo_target ()].to_vec ()),
-    rule "screenshot" "--screenshot FILE renders without a window, from the window's source" ([shot_vpilot (), shot_graph (), shot_open_texts (), shot_gpu (), shot_dioxus (), shot_egui (), shot_capture ()].to_vec ()),
+    rule "screenshot" "--screenshot FILE renders without a window, from the window's source" ([shot_vpilot (), shot_graph (), shot_open_texts (), shot_driven ()].to_vec ()),
     rule "options" "A screenshot's options: what is selected, open, searched, marked, the zoom, a drawer, the size" ([opt_select (), opt_open (), opt_open_by_session (), opt_search (), opt_mark (), opt_zoom (), opt_drawer (), opt_size ()].to_vec ()),
     rule "lens" "--lens NAME: the lens to open with" ([
       lens_shot "all" "Everything" "all",

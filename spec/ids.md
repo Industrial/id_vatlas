@@ -1,9 +1,10 @@
 # vatlas: stable ids and the test driver
 
 Every interactive element has an `id` that does not change between runs, so
-a test (`vatlas --test-driver`) can name it. The shell's elements are DOM
-elements (`src/ui.vlt`); the canvas's things are drawn by Vello, and the
-driver lists them as nodes of their own (`src/driver.vlt`, `canvas_probes`).
+a test (`vatlas --test-driver`) can name it. The window's elements get their
+id, classes, tag and text from one helper (`egui_ids::named`, below); the
+canvas's things are painted marks, and the driver lists them as nodes of
+their own (`src/probe.vlt`, `canvas_probes`).
 Change an id here and in the source together: tests depend on them.
 
 ## The protocol
@@ -11,8 +12,8 @@ Change an id here and in the source together: tests depend on them.
 `vatlas --test-driver [--window] [SOURCE OPTIONS] [--size WxH]` reads one JSON
 command per line on stdin and writes one JSON answer per line on stdout. It
 exits at the end of stdin. Without `--window` there is no window and no GPU:
-the document is laid out headlessly and painted by the CPU renderer. With
-`--window` the real CPU window opens (for Xvfb and xdotool); never `--gpu`.
+the frame is run headlessly (egui_kittest) and painted on the CPU. With
+`--window` the real window opens (for Xvfb and xdotool).
 
 Time is a test clock: it moves only on `advance`, so every animation and timer
 (motion frames, the chat's sync, the error log's expiry) is stepped by the
@@ -36,10 +37,10 @@ time: poll with `dump` until they show.
 | `{"cut":{}}`, `{"cut":{"fail":"why"}}` | `{"ok":true}` (the source's subscription ends, or fails with that reason) |
 | `{"rewinds":{}}`, `{"rewinds":{"fail":"why"}}`, `{"rewinds":{"wait":MS}}` | `{"ok":true}` (from now on the source's `as_of` answers, fails with that reason, or answers MS later on the test clock) |
 
-The wheel, the touchpad and the pinch over the canvas go to the app as the CPU
-window gives it winit's (`src/app.vlt`, `on_canvas`); elsewhere they scroll
-what is under the pointer. Under the driver the source is held (`Cut`,
-`src/driver.vlt`): `cut` ends or fails its subscription as a source would, and `rewinds`
+The wheel, the touchpad and the pinch over the canvas go to the app as egui
+gives them (`src/egui_canvas.vlt`, `turn_of`); elsewhere they scroll what is
+under the pointer. Under the driver the source is held (`Cut`,
+`src/probe.vlt`): `cut` ends or fails its subscription as a source would, and `rewinds`
 says how its `as_of` answers.
 The BDD Driver (`spec/driver.vlt`) sends these as id_vbdd's `Inject LINE`.
 
@@ -171,15 +172,11 @@ e2e/driver-smoke.sh target/debug/vatlas         # open a card, Allow, Stop (in `
 e2e/vpilot-smoke.sh target/debug/vatlas vpilot  # the same against a throwaway vpilot
 ```
 
-## The egui shell
+## How the ids are read
 
-The same ids, classes and tags (`--shell egui`, docs/decisions/0003-egui.md).
-An element gets them from one helper, `egui_ids::named` (src/egui_ids.vlt):
-the id is AccessKit's author id, the classes its class name, the tag its HTML
-tag, the text its value, the box its bounds. The driver (src/egui_driver.vlt,
-over egui_kittest) reads the dump from that tree, then adds what the canvas
-draws, as the Dioxus driver does. An element's text is what it shows (its own
-words and those of the elements inside it).
-
-`VATLAS_BDD_SHELL=egui` runs the scenarios on it (`devenv shell -- bdd-egui`:
-the ones it passes already).
+An element gets its id, classes and tag from one helper, `egui_ids::named`
+(src/egui_ids.vlt): the id is AccessKit's author id, the classes its class
+name, the tag its HTML tag, the text its value, the box its bounds. The
+driver (src/egui_driver.vlt, over egui_kittest) reads the dump from that
+tree, then adds what the canvas draws. An element's text is what it shows
+(its own words and those of the elements inside it).

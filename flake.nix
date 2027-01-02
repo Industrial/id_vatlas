@@ -10,7 +10,7 @@
     self,
     nixpkgs,
   }: let
-    # A Wayland/X11 desktop app on wgpu: Linux only for now.
+    # A Wayland/X11 desktop app on egui and OpenGL: Linux only for now.
     systems = ["x86_64-linux" "aarch64-linux"];
     forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
   in {

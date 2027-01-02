@@ -108,8 +108,8 @@ pub data Motion
   -- The log's cursor the last tick saw, and when the dot's pulse began.
   pub events u64
   pub pulse  (Option f64)
-  -- When the egui shell's frame clock started, while it runs
-  -- (src/state.vlt, `clocked`); the Dioxus shell's is a timer of its own.
+  -- When the window's frame clock started, while it runs
+  -- (src/state.vlt, `clocked`).
   pub clock  (Option f64)
 
 -- Motion for the window.
@@ -235,7 +235,7 @@ pulse_ring m f p =
 -- (0 to 1, linear: the easing is the animation's own): `camera` (the
 -- camera's flight), `drawer-lenses` or `drawer-history` (a drawer's slide),
 -- `pulse` (the minimap dot). An animation that ended is not listed. The
--- test driver's dump shows these as `data-anim` (src/driver.vlt).
+-- test driver's dump shows these as `data-anim` (src/egui_driver.vlt).
 pub anims : &Motion -> Vec (String, f64)
 anims m =
   flight = (m.flight.filter (\_f -> m.on)).map (\f -> ("camera".to_string (), thousandths (progress f.start m.now camera_ms)))

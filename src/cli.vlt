@@ -11,8 +11,6 @@ usage:
   vatlas --demo [evening|fleet|target|crowded|figures|chat]  the scripted demo (fleet: two hosts, one over the mesh; target: the design's morning; crowded: far more history than sessions; figures: the hosts' CPU, memory, disk and the rest; chat: a session with no title, a redrawn line and a long path asked for)
   vatlas --screenshot FILE [options] render to a PNG without a window (same source as the window)
   vatlas --act ACTION --on ID [--text T]  one action through the same sources, then exit (the result on stdout)
-  vatlas --gpu                       the window on the GPU (wgpu); may hang some AMD/radv GPUs
-  vatlas --shell dioxus|egui         the toolkit the window is made of (default dioxus; egui: OpenGL through glow, being ported)
   vatlas --test-driver [--window] [options]  driven over JSON lines on stdin/stdout (tests; see below)
   vatlas --help
 
@@ -58,46 +56,6 @@ The fleet file, one setting per line (# comments):
   mesh-dir DIR
   key FILE"""
 
--- The toolkit the window, the test driver and a screenshot are made of
--- (docs/decisions/0003-egui.md): Dioxus Native on Blitz, or egui on glow.
-@derive Debug Clone Copy PartialEq Eq
-pub data Shell
-  = Dioxus
-  | Egui
-
--- The shell that runs when `--shell` names none: Dioxus, until egui has
--- taken over.
-pub default_shell : Shell
-default_shell = Shell::Dioxus
-
-pub shell_named : &str -> Result Shell String
-shell_named s =
-  | s == "dioxus" = Ok Shell::Dioxus
-  | s == "egui"   = Ok Shell::Egui
-  | _             = Err "--shell {s}: dioxus or egui"
-
-pub shell_name : Shell -> &'static str
-shell_name s =
-  | s == Shell::Egui = "egui"
-  | _                = "dioxus"
-
--- Whether this binary was built with a shell (the cargo features `dioxus`
--- and `egui`; both by default).
-pub built : Shell -> bool
-built s = rust
-  match s {
-      Shell::Dioxus => cfg!(feature = "dioxus"),
-      Shell::Egui => cfg!(feature = "egui"),
-  }
-
--- The shell the options ask for: the one `--shell` names; else the default
--- one, or the other where this binary was built without it.
-pub shell_of : &Options -> Shell
-shell_of o =
-  | o.shell is Some s            = s
-  | built (default_shell ())     = default_shell ()
-  | _                            = Shell::Egui
-
 @derive Debug Clone PartialEq
 pub data Options
   pub demo       bool
@@ -111,8 +69,6 @@ pub data Options
   pub vpilot     (Option String)
   pub zoom       (Option f64)
   pub open       (Vec String)
-  -- The window on the GPU (wgpu) instead of the CPU.
-  pub gpu        bool
   -- A saved lens's name (`--lens NAME`), chosen once the lenses are read.
   pub lens_name  (Option String)
   -- The jump palette open with a query, and nodes marked (screenshots).
@@ -139,8 +95,6 @@ pub data Options
   -- Driven over JSON lines (`--test-driver`), headless unless `--window`.
   pub test_driver bool
   pub window     bool
-  -- The shell `--shell` names (none: `shell_of`).
-  pub shell      (Option Shell)
 
 @derive Debug Clone PartialEq
 pub data Command
@@ -160,7 +114,6 @@ defaults = Options {
   vpilot = None,
   zoom = None,
   open = Vec::new (),
-  gpu = false,
   lens_name = None,
   search = None,
   mark = Vec::new (),
@@ -175,7 +128,6 @@ defaults = Options {
   text = None,
   test_driver = false,
   window = false,
-  shell = None,
 }
 
 pub lens_named : &str -> Result Lens String
@@ -217,10 +169,6 @@ parsed args o =
   })
   | args[0] == "--demo" = parsed (&args[1..args.len ()]) (Options {
     demo = true,
-    ...o
-  })
-  | args[0] == "--gpu" = parsed (&args[1..args.len ()]) (Options {
-    gpu = true,
     ...o
   })
   | args[0] == "--test-driver" = parsed (&args[1..args.len ()]) (Options {
@@ -331,10 +279,6 @@ parsed args o =
     })
     | flag == "--text"       = parsed rest (Options {
       text = Some v,
-      ...o
-    })
-    | flag == "--shell"      = parsed rest (Options {
-      shell = Some ((shell_named (&v))?),
       ...o
     })
     | _                      = Err "{flag}: unknown option"
@@ -490,9 +434,8 @@ run_options c =
   | _                   = None
 
 test "every option lands in its own field"
-  got = parse_args (&args (&["--gpu", "--search", "push", "--mark", "agent:s1", "--mark", "agent:s2", "--graph", "ws://h:1/rpc/ws", "--graph-token", "/t/token", "--vpilot", "/t/api.sock", "--mesh-dir", "/m", "--fleet", "/f", "--drawer", "lenses", "--lens", "my lens"]))
+  got = parse_args (&args (&["--search", "push", "--mark", "agent:s1", "--mark", "agent:s2", "--graph", "ws://h:1/rpc/ws", "--graph-token", "/t/token", "--vpilot", "/t/api.sock", "--mesh-dir", "/m", "--fleet", "/f", "--drawer", "lenses", "--lens", "my lens"]))
   want = Options {
-    gpu = true,
     search = Some ("push".to_string ()),
     mark = ["agent:s1".to_string (), "agent:s2".to_string ()].to_vec (),
     graph = Some ("ws://h:1/rpc/ws".to_string ()),
@@ -545,25 +488,25 @@ test "a refused option says which one and why"
   small = (parse_args (&args (&["--size", "600x400", "--remote", "mimir"]))).ok ().and_then (\c -> run_options c)
   assert! \-> small.is_some_and (\o -> o.width == 600 && o.height == 400 && o.remotes == [("mimir".to_string (), "mimir".to_string ())].to_vec ())
 
--- What `--demo` made of the arguments: the demo, its scene, and `--gpu`.
+-- What `--demo` made of the arguments: the demo and its scene.
 @cfg test
-scene : &[&str] -> Option (bool, String, bool)
-scene xs = ((parse_args (&args xs)).ok ().and_then (\c -> run_options c)).map (\o -> (o.demo, o.scene, o.gpu))
+scene : &[&str] -> Option (bool, String)
+scene xs = ((parse_args (&args xs)).ok ().and_then (\c -> run_options c)).map (\o -> (o.demo, o.scene))
 
 test "--demo takes one of its scenes, and leaves any other word to the next option"
-  assert_eq! \-> scene (&["--demo", "crowded"]) \-> Some ((true, "crowded".to_string (), false))
-  assert_eq! \-> scene (&["--demo", "figures"]) \-> Some ((true, "figures".to_string (), false))
-  assert_eq! \-> scene (&["--demo", "chat"]) \-> Some ((true, "chat".to_string (), false))
-  assert_eq! \-> scene (&["--demo", "fleet"]) \-> Some ((true, "fleet".to_string (), false))
-  assert_eq! \-> scene (&["--demo", "evening"]) \-> Some ((true, "evening".to_string (), false))
-  assert_eq! \-> scene (&["--demo", "--gpu"]) \-> Some ((true, "evening".to_string (), true))
+  assert_eq! \-> scene (&["--demo", "crowded"]) \-> Some ((true, "crowded".to_string ()))
+  assert_eq! \-> scene (&["--demo", "figures"]) \-> Some ((true, "figures".to_string ()))
+  assert_eq! \-> scene (&["--demo", "chat"]) \-> Some ((true, "chat".to_string ()))
+  assert_eq! \-> scene (&["--demo", "fleet"]) \-> Some ((true, "fleet".to_string ()))
+  assert_eq! \-> scene (&["--demo", "evening"]) \-> Some ((true, "evening".to_string ()))
+  assert_eq! \-> scene (&["--demo", "--test-driver"]) \-> Some ((true, "evening".to_string ()))
   assert_eq! \-> scene (&["--demo", "morning"]) \-> None
 
 test "-h is --help wherever it stands, and the usage names every way to run"
   assert_eq! \-> parse_args (&args (&["--demo", "-h"])) \-> Ok Command::Help
   assert_eq! \-> parse_args (&args (&["--frobnicate", "--help"])) \-> Ok Command::Help
   u = usage ()
-  assert! \-> ["--demo", "--screenshot FILE", "--act ACTION --on ID", "--gpu", "--test-driver", "--help", "--fleet FILE", "remote muninn 100.64.0.7:7818"].iter ().all (\w -> u.contains (*w))
+  assert! \-> ["--demo", "--screenshot FILE", "--act ACTION --on ID", "--test-driver", "--help", "--fleet FILE", "remote muninn 100.64.0.7:7818"].iter ().all (\w -> u.contains (*w))
   -- The braces of the driver's JSON are literal.
   assert! \-> u.contains "{{\"dump\":{{}}}}"
 

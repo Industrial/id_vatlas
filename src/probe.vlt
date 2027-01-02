@@ -1,5 +1,4 @@
--- The test driver's own, whichever shell it drives (the Dioxus document,
--- src/driver.vlt; egui's harness, src/egui_driver.vlt): its commands and
+-- The test driver's own (it drives egui's harness, src/egui_driver.vlt): its commands and
 -- their JSON, a dump's nodes (`Probe`) and selectors, what the canvas draws
 -- as nodes (`canvas_probes`), the hold on the source (`Cut`, `Rewinds`),
 -- the lines of stdin, and the wiring of a driven app (`driven`).
@@ -184,7 +183,7 @@ canvas_drawn a left top =
 -- arrow the canvas draws: none far out (the fleet level), where a host is
 -- its summary. Class `lit` and the text "selected" while it is one of the
 -- selection's (drawn in the accent). Its box spans from where it leaves
--- to where its head is. Vello draws them; they are no DOM and no hotspot.
+-- to where its head is. The canvas draws them; they are no element and no hotspot.
 pub link_probes : &Atlas -> &Camera -> f64 -> f64 -> Vec Probe
 link_probes a cam left top =
   picked = crate::scene::chain_pick (&a.layout) (&a.selected)
@@ -212,7 +211,7 @@ link_probe a picked cam k left top =
     }
   | _ = None
 
--- What the app would have notified the desktop of (src/ui.vlt, noticed),
+-- What the app would have notified the desktop of (src/egui_notify.vlt),
 -- as nodes: `notice:{node id}`, tag `notice`, its text the summary and the
 -- body, a line each; stacked at the window's top right, `width` wide. A
 -- click on one is the notification's Show.
@@ -238,7 +237,7 @@ test "a kept notice is a node named by what needs the person, saying what the de
 
 -- Every line of text the canvas draws (on screen: the marks are culled), one
 -- a line, as one node `canvas-text` (tag `text`): what a chat says, a card's
--- title, a fold's label, so a test can ask for it (Vello draws it, no DOM).
+-- title, a fold's label, so a test can ask for it (the canvas draws it, no element).
 pub text_probe : &[Mark] -> &Camera -> f64 -> f64 -> Probe
 text_probe ms cam left top =
   lines = (ms.iter ().filter_map (\m -> mark_text m)).collect () : Vec String

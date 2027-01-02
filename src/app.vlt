@@ -8,7 +8,7 @@ import std::sync::{Arc, Mutex}
 
 import id_effect::{Effect, HNil, Never}
 
-import crate::cli::{Command, Options, Shell, built, parse_args, shell_name, shell_of, usage}
+import crate::cli::{Command, Options, parse_args, usage}
 
 @cfg test
 import crate::cli::defaults
@@ -86,7 +86,7 @@ single_wiring o =
 
 -- The shell's shared state where this machine's own figures are sampled
 -- (src/sys.vlt): a window on a real source. Under the test driver the
--- machine is never read (src/driver.vlt, `driven`).
+-- machine is never read (src/egui_driver.vlt).
 metered : Arc (Mutex Shared)
 metered = Arc::new $ Mutex::new $ Shared {
   meter = Some (crate::sys::host_meter ()),
@@ -134,30 +134,8 @@ test "the config is under vatlas, the old atlas directory read while it is the o
   assert_eq! \-> config_in (&b) "fleet" \-> new_fleet
   _ = std::fs::remove_dir_all (&base)
 
-test "the page zoom stays within 50% and 400%, at its steps; a kept zoom reads back the same"
-  assert_eq! \-> zoom_clamped 0.0999 \-> 0.5
-  assert_eq! \-> zoom_clamped 9.0 \-> 4.0
-  assert_eq! \-> zoom_clamped (1.0 + 0.1 + 0.1) \-> 1.2
-  assert_eq! \-> zoom_clamped f64::INFINITY \-> 1.0
-  assert_eq! \-> zoom_read "2\n" \-> Some 2.0
-  assert_eq! \-> zoom_read "0.1" \-> Some 0.5
-  assert_eq! \-> zoom_read "-1" \-> None
-  assert_eq! \-> zoom_read "wide" \-> None
-
-test "the zoom is kept under the state directory, else ~/.local/state, and read back between runs"
-  assert_eq! \-> zoom_file_in (Some ("/s".to_string ())) (Some ("/h".to_string ())) \-> Some (std::path::PathBuf::from "/s/vatlas/zoom")
-  assert_eq! \-> zoom_file_in (Some (String::new ())) (Some ("/h".to_string ())) \-> Some (std::path::PathBuf::from "/h/.local/state/vatlas/zoom")
-  assert_eq! \-> zoom_file_in None None \-> None
-  pid = std::process::id ()
-  base = (std::env::temp_dir ()).join "vatlas-zoom-test-{pid}"
-  file = base.join "vatlas/zoom"
-  _ = std::fs::remove_dir_all (&base)
-  assert_eq! \-> zoom_kept_in (&file) \-> None
-  zoom_keep_in (&file) 1.7
-  assert_eq! \-> zoom_kept_in (&file) \-> Some 1.7
-  _ = std::fs::remove_dir_all (&base)
-
-test "the view is kept beside the zoom and read back between runs; anything else in its file is no view"
+test "the view is kept under the state directory, else ~/.local/state, and read back between runs; anything else in its file is no view"
+  assert_eq! \-> view_file_in (Some (String::new ())) (Some ("/h".to_string ())) \-> Some (std::path::PathBuf::from "/h/.local/state/vatlas/view")
   assert_eq! \-> view_file_in (Some ("/s".to_string ())) (Some ("/h".to_string ())) \-> Some (std::path::PathBuf::from "/s/vatlas/view")
   assert_eq! \-> view_file_in None (Some ("/h".to_string ())) \-> Some (std::path::PathBuf::from "/h/.local/state/vatlas/view")
   assert_eq! \-> view_file_in None None \-> None
@@ -428,80 +406,23 @@ begun o start latest width height =
   | (o.lens_name).is_some () = with_status (chose_lens a o.lens) "no lens {(o.lens_name.clone ()).unwrap_or_default ()}"
   | _ = chose_lens a o.lens
 
--- Whether the window paints at a redraw request. Blitz 0.2 asks for the next
--- frame after every frame while the document has a `canvas` (its
--- `is_animating`), so on its own the window repaints forever: about two
--- cores and a growing heap with nothing happening. That request is the
--- echo of the frame just painted: it paints only when something happened
--- since (an input, a resize, the app rendered again: `touched`, `changed`).
--- A request that is no echo (the window was exposed, the first frame) always
--- paints.
-pub paints : bool -> bool -> bool -> bool
-paints echo touched changed = !echo || touched || changed
-
-test "the window paints when something happened, not on the echo of its own last frame"
-  -- Idle: the echo of the last frame, nothing since: no paint.
-  assert! \-> !(paints true false false)
-  -- An input or a resize since the last frame.
-  assert! \-> paints true true false
-  -- The app rendered again (a new state: motion, a batch from the source).
-  assert! \-> paints true false true
-  -- Not an echo: the window was exposed, or the first frame.
-  assert! \-> paints false false false
-
 -- The program's name: the binary, the window's title and its app id.
 pub app_name : &'static str
 app_name = "vatlas"
 
 rust
-  /// The page zoom Ctrl+/−/0 may leave (Blitz's steps of 0.1 have no
-  /// bounds: enough Ctrl+− reached 0), rounded to its steps.
-  pub fn zoom_clamped(z: f64) -> f64 {
-      if z.is_finite() { ((z.clamp(0.5, 4.0)) * 100.0).round() / 100.0 } else { 1.0 }
-  }
-
-  /// A kept zoom from its file's text; `None` for anything else.
-  pub fn zoom_read(text: &str) -> Option<f64> {
-      text.trim().parse::<f64>().ok().filter(|z| z.is_finite() && *z > 0.0).map(zoom_clamped)
-  }
-
-  /// Where the window's zoom is kept between runs:
-  /// `$XDG_STATE_HOME/vatlas/zoom`, else `~/.local/state/vatlas/zoom`.
-  pub fn zoom_file_in(state: Option<String>, home: Option<String>) -> Option<std::path::PathBuf> {
-      let state = state.filter(|s| !s.is_empty()).map(std::path::PathBuf::from)
-          .or_else(|| home.filter(|h| !h.is_empty()).map(|h| std::path::Path::new(&h).join(".local/state")))?;
-      Some(state.join("vatlas/zoom"))
-  }
-
-  /// The zoom kept in `file`, if any.
-  pub fn zoom_kept_in(file: &std::path::Path) -> Option<f64> {
-      std::fs::read_to_string(file).ok().and_then(|t| zoom_read(&t))
-  }
-
-  /// Keep `zoom` in `file` (best effort: a window that cannot write its
-  /// state still zooms).
-  pub fn zoom_keep_in(file: &std::path::Path, zoom: f64) {
-      if let Some(dir) = file.parent() {
-          let _ = std::fs::create_dir_all(dir);
-      }
-      let _ = std::fs::write(file, format!("{zoom:.2}\n"));
-  }
-
   /// Where the window's kept state is found from: `$XDG_STATE_HOME` and
   /// `$HOME`.
   fn state_home() -> (Option<String>, Option<String>) {
       (std::env::var("XDG_STATE_HOME").ok(), std::env::var("HOME").ok())
   }
 
-  pub fn zoom_file() -> Option<std::path::PathBuf> {
-      let (state, home) = state_home();
-      zoom_file_in(state, home)
-  }
-
   /// Where the view (the graph, or the columns) is kept between runs:
-  /// beside the zoom, `…/vatlas/view`.
+  /// `$XDG_STATE_HOME/vatlas/view`, else `~/.local/state/vatlas/view`.
   pub fn view_file_in(state: Option<String>, home: Option<String>) -> Option<std::path::PathBuf> {
-      zoom_file_in(state, home).map(|f| f.with_file_name("view"))
+      let state = state.filter(|s| !s.is_empty()).map(std::path::PathBuf::from)
+          .or_else(|| home.filter(|h| !h.is_empty()).map(|h| std::path::Path::new(&h).join(".local/state")))?;
+      Some(state.join("vatlas/view"))
   }
 
   /// A kept view from its file's text; `None` for anything else.
@@ -664,7 +585,7 @@ screenshot o path =
     initial = fetched_now (&w) (framed o (w.initial.clone ())),
     ...w
   }
-  s = (shot_by (shell_of o) framed_w o.width o.height)?
+  s = (shot_by framed_w o.width o.height)?
   (crate::picture::write_png (&s) (&path))?
   eprintln! \-> "vatlas: wrote {path} ({o.width}x{o.height}, {s.atlas.layout.bodies.len ()} nodes, canvas {s.canvas | ?})"
   eprintln! \-> "{shot_said (&s.atlas)}"
@@ -885,68 +806,28 @@ main_code =
 ran : Options -> std::process::ExitCode
 ran o =
   shot_to = o.screenshot.clone ()
-  | !(built (shell_of (&o))) =
-    eprintln! \-> "vatlas: this vatlas was built without the {shell_name (shell_of (&o))} shell"
-    std::process::ExitCode::from 2
   | o.test_driver        = driver_code (&o)
   | o.act.is_some ()     = act_code (&o)
   | shot_to is Some path = shot_code $ screenshot (&o) path
   | _                    = window_code (&o) $ wiring_for (&o)
 
--- The shells (docs/decisions/0003-egui.md). Each is a cargo feature; which
--- one a run uses is `cli::shell_of`. These three are where the program
--- hands over to one: its window, its test driver, its screenshot. A shell
--- this binary was built without never gets here (`ran` refuses it).
+-- Where the program hands over to the egui shell (docs/decisions/0003-egui.md):
+-- its window, its test driver, its screenshot.
 
 -- The window, until it closes: whether it opened.
-window_by : Shell -> &Options -> Wiring -> bool
-window_by shell o w = rust
-  match shell {
-      #[cfg(feature = "dioxus")]
-      Shell::Dioxus => crate::dx_window::window(crate::cpu::renderer_for(o), w),
-      #[cfg(feature = "egui")]
-      Shell::Egui => crate::egui_app::window(o, w),
-      #[allow(unreachable_patterns)]
-      _ => {
-          let _ = (o, w);
-          false
-      }
-  }
+window_by : &Options -> Wiring -> bool
+window_by o w = crate::egui_app::window o w
 
--- `--test-driver`: headless, or (`window`) in the shell's real window.
-driven_by : Shell -> crate::probe::Ctx -> bool -> u32 -> u32 -> std::process::ExitCode
-driven_by shell ctx window width height = rust
-  match shell {
-      #[cfg(feature = "dioxus")]
-      Shell::Dioxus if window => crate::dx_window::driven_window(ctx, width, height),
-      #[cfg(feature = "dioxus")]
-      Shell::Dioxus => crate::driver::run_headless(ctx, width, height),
-      #[cfg(feature = "egui")]
-      Shell::Egui => crate::egui_app::driven(ctx, window, width, height),
-      #[allow(unreachable_patterns)]
-      _ => {
-          let _ = (ctx, window, width, height);
-          std::process::ExitCode::from(2)
-      }
-  }
+-- `--test-driver`: headless, or (`window`) in the real window.
+driven_by : crate::probe::Ctx -> bool -> u32 -> u32 -> std::process::ExitCode
+driven_by ctx window width height = crate::egui_app::driven ctx window width height
 
 -- A picture of the window on `wiring`, width × height, without a window.
-pub shot_by : Shell -> Wiring -> u32 -> u32 -> Result crate::picture::Shot String
-shot_by shell wiring width height = rust
-  match shell {
-      #[cfg(feature = "dioxus")]
-      Shell::Dioxus => crate::shot::shot(wiring, width, height),
-      #[cfg(feature = "egui")]
-      Shell::Egui => crate::egui_shot::shot(wiring, width, height),
-      #[allow(unreachable_patterns)]
-      _ => {
-          let _ = (wiring, width, height);
-          Err("this vatlas was built without that shell".to_string())
-      }
-  }
+pub shot_by : Wiring -> u32 -> u32 -> Result crate::picture::Shot String
+shot_by wiring width height = crate::egui_shot::shot wiring width height
 
 -- `--test-driver`: the window's wiring on a test clock, driven over JSON
--- lines (src/driver.vlt), headless or (`--window`) in the CPU window. The
+-- lines (src/egui_driver.vlt), headless or (`--window`) in the window. The
 -- demo's live script plays on the test clock too: its steps come as
 -- `advance` reaches them (the evening's first at 2.5 s).
 driver_code : &Options -> std::process::ExitCode
@@ -961,7 +842,7 @@ driver_code o =
       wiring = crate::probe::driven wiring (&clock) o.width o.height,
       clock,
     }
-    driven_by (shell_of o) ctx o.window o.width o.height
+    driven_by ctx o.window o.width o.height
 
 shot_code : Result () String -> std::process::ExitCode
 shot_code r =
@@ -988,7 +869,7 @@ opened o wiring =
   src = w.source.clone ()
   source = src.0.name ()
   eprintln! \-> "vatlas: the window on {source}{view_said kept}"
-  | window_by (shell_of o) o w = std::process::ExitCode::SUCCESS
+  | window_by o w = std::process::ExitCode::SUCCESS
   | _            = std::process::ExitCode::FAILURE
 
 -- A wiring whose first state is in the kept view (none kept: as it is).
@@ -1081,55 +962,35 @@ test "the window opens the target framed as its picture, at whatever size it is 
   wide = crate::state::sized (w.initial.clone ()) 1424.0 818.0
   assert_eq! \-> crate::view::to_world (&wide.camera) 0.0 0.0 \-> (-20.0, -18.0)
 
--- The Lenses and History boards as screenshots, against their target
--- pictures: at most this share of pixels may be off by more than 24 in a
--- channel (antialiased text never matches). The pictures predate the top
--- bar's view switch and level control (Graph | Columns, Fleet | Host |
--- Session), which move the rest of the bar: the share is held under the
--- bar (its 52 px) as it was over the whole frame (now: lenses 3.1 %,
--- history 4.1 %, an open card's files being rows under their folder), and
--- over the whole frame to a point more (lenses 3.9 %, history 4.8 %).
--- changes/0707-host-list redrew the pictures where the host list changed
--- the board (the old and new code's shots differ there); now under the
--- bar: lenses 0.4 %, history 1.0 %.
-test "the Lenses and History boards match Target-Lenses.png and Target-History.png"
-  boards = [("lenses", "Target-Lenses"), ("history", "Target-History")]
-  offs = (boards.iter ().map (\b -> board_off b.0 b.1 0)).collect () : Vec f64
-  under = (boards.iter ().map (\b -> board_off b.0 b.1 52)).collect () : Vec f64
-  eprintln! \-> "board pixels off: lenses {offs[0]}, history {offs[1]}; under the bar: lenses {under[0]}, history {under[1]}"
-  assert! \-> under[0] < 0.04 && under[1] < 0.045
-  assert! \-> offs[0] < 0.05 && offs[1] < 0.055
-
+-- A board (`--drawer`) as the window shoots it, against its target
+-- picture: the share of pixels off by more than 24 in a channel from `top`
+-- down (antialiased text never matches). The pictures predate the top
+-- bar's view switch and level control, which move the rest of the bar: the
+-- share is held under the bar (its 52 px) as it was over the whole frame,
+-- and over the whole frame to a point more. changes/0707-host-list redrew
+-- the pictures where the host list changed the board.
 @cfg test
 board_off : &str -> &str -> u32 -> f64
-board_off drawer picture top = board_off_on Shell::Dioxus drawer picture top
-
--- A board (`--drawer`) as a shell shoots it, against its picture: the share
--- of pixels off from `top` down.
-@cfg test
-board_off_on : Shell -> &str -> &str -> u32 -> f64
-board_off_on shell drawer picture top =
+board_off drawer picture top =
   o = target_options "target" (Some (drawer.to_string ()))
   w = crate::picture::scene_wiring "target" o.lens None 1384.0 818.0
-  s = (shot_by shell (Wiring { initial = framed (&o) (w.initial.clone ()), ...w }) 1440 900).expect "a shot"
+  s = (shot_by (Wiring { initial = framed (&o) (w.initial.clone ()), ...w }) 1440 900).expect "a shot"
   crate::scene::off_share (&s.pixels) (&(crate::scene::target_png picture)) 1440 (0, top, 1440, 900) 24
 
--- The egui shell against the same pictures, by the same measure and under
--- the same limits: its canvas (the painter of marks, src/egui_paint.vlt)
--- to Target.png's, the boards with their drawers (src/egui_drawers.vlt,
--- src/egui_history.vlt) to the Dioxus test's above (now: lenses 3.0 %,
--- history 4.2 %; under the bar 2.4 % and 3.7 %).
-test "the egui shell against the reference pictures: its canvas matches Target.png, the Lenses and History boards theirs"
+-- The window against the reference pictures: its canvas (the painter of
+-- marks, src/egui_paint.vlt) to Target.png's, the boards with their drawers
+-- (src/egui_drawers.vlt, src/egui_history.vlt) to theirs.
+test "the window against the reference pictures: its canvas matches Target.png, the Lenses and History boards theirs"
   w = crate::picture::scene_wiring "target" crate::lens::Lens::Everything None 1384.0 818.0
   a = crate::state::opened_at (w.initial.clone ()) ("agent:s2".to_string ()) (-20.0) (-18.0) 1.0
-  s = (shot_by Shell::Egui (Wiring { initial = a, ...w }) 1440 900).expect "a shot"
+  s = (shot_by (Wiring { initial = a, ...w }) 1440 900).expect "a shot"
   target = crate::scene::target_png "Target"
   canvas = crate::scene::off_share (&s.pixels) (&target) 1440 (56, 52, 1440, 900) 24
   whole = crate::scene::off_share (&s.pixels) (&target) 1440 (0, 0, 1440, 900) 24
   boards = [("lenses", "Target-Lenses"), ("history", "Target-History")]
-  offs = (boards.iter ().map (\b -> board_off_on Shell::Egui b.0 b.1 0)).collect () : Vec f64
-  under = (boards.iter ().map (\b -> board_off_on Shell::Egui b.0 b.1 52)).collect () : Vec f64
-  eprintln! \-> "egui pixels off: Target.png canvas {canvas}, whole {whole}; boards: lenses {offs[0]}, history {offs[1]}; under the bar: lenses {under[0]}, history {under[1]}"
+  offs = (boards.iter ().map (\b -> board_off b.0 b.1 0)).collect () : Vec f64
+  under = (boards.iter ().map (\b -> board_off b.0 b.1 52)).collect () : Vec f64
+  eprintln! \-> "pixels off: Target.png canvas {canvas}, whole {whole}; boards: lenses {offs[0]}, history {offs[1]}; under the bar: lenses {under[0]}, history {under[1]}"
   assert! \-> canvas < 0.05
   assert! \-> under[0] < 0.04 && under[1] < 0.045
   assert! \-> offs[0] < 0.05 && offs[1] < 0.055
@@ -1322,8 +1183,8 @@ test "--demo wires its scene: the evening plays, the target stays still, the fle
     ...o.clone ()
   }
   m = (wiring_for (&figures)).expect "the figures demo"
-  assert! \-> m.driver.is_none () && (crate::ui::meter_of (&m.shared)).is_some_and (\x -> !x.real)
-  assert! \-> (crate::ui::meter_of (&e.shared)).is_none () && (crate::ui::meter_of (&t.shared)).is_none ()
+  assert! \-> m.driver.is_none () && (crate::wiring::meter_of (&m.shared)).is_some_and (\x -> !x.real)
+  assert! \-> (crate::wiring::meter_of (&e.shared)).is_none () && (crate::wiring::meter_of (&t.shared)).is_none ()
 
 test "the remotes are the options' over the fleet file's, with its mesh directory and key; a file that cannot be read is said"
   dir = scratch "remotes"

@@ -1,7 +1,7 @@
 -- The window's state and every way it changes, as pure functions: deltas
 -- arriving, a lens chosen, a click on the canvas, a drag, zoom, expanding a
--- node, the timeline moved. The Dioxus shell (`ui.vlt`) holds one `Atlas` in
--- a signal and calls these; the canvas draws `marks_of` it. So everything the
+-- node, the timeline moved. The window (`egui_edge.vlt`) holds one `Atlas`
+-- and calls these; the canvas draws `marks_of` it. So everything the
 -- person can do is tested here, without a window.
 
 import std::collections::BTreeSet
@@ -586,7 +586,7 @@ cwd_closed a = Atlas {
 }
 
 -- The path `/cd PATH` in a composer asks for, when this action would send
--- that draft as a prompt: it is the window's, not Claude's (src/ui.vlt, act).
+-- that draft as a prompt: it is the window's, not Claude's (src/egui_acts.vlt).
 pub cd_wanted : &Atlas -> &Node -> Action -> Option String
 cd_wanted a n act =
   | act == Action::SendPrompt = crate::chat::cd_of (&reply_of a (&n.id))
@@ -608,7 +608,7 @@ cd_asked a card path =
   }
 
 -- Enter in a session's directory field with a path: vpilot is asked to add
--- it (src/ui.vlt, `dir_entered`), and until the graph answers the add is
+-- it (src/egui_acts.vlt), and until the graph answers the add is
 -- pending: the field stays open and says it waits. The refusal the session
 -- has now is an older one (only a newer one is this add's).
 pub dir_asked : Atlas -> &str -> &str -> Atlas
@@ -948,8 +948,8 @@ framed a now = Atlas {
   ...a
 }
 
--- A frame of the egui shell at `now`, while something moves: its frame
--- clock, the Dioxus shell's (src/ui.vlt, `frame_clock`) in frames. The
+-- A frame of the window at `now`, while something moves: its frame
+-- clock. The
 -- clock starts at the first frame that wants motion and ticks a frame's
 -- time later, then at each time it moved to (a frame at the last tick's
 -- time is no tick: egui draws a frame after each input, the test clock
