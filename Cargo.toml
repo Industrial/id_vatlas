@@ -34,19 +34,19 @@ png = "0.17"
 serde_json = "1"
 # The graph source (src/graph.vlt): id_effect_graph's RPC client over WebSocket, on a tokio
 # runtime of its own. A git dependency until id_effect_graph's remote surface is on crates.io;
-# the patch at the end makes every id_effect in the build this revision (69ed699, id_effect
-# main at 0.13.0, id_vpilot's own; types must unify).
-id_effect_graph = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = [
+# the patch at the end makes every id_effect in the build this revision (7b38d9b, id_effect
+# v0.15.0, id_vpilot's own; types must unify).
+id_effect_graph = { git = "https://github.com/Industrial/id_effect", rev = "7b38d9bab067fa1346f7444959d0b63e40ae7317", features = [
   "rpc",
 ] }
-id_effect_rpc = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", default-features = false, features = [
+id_effect_rpc = { git = "https://github.com/Industrial/id_effect", rev = "7b38d9bab067fa1346f7444959d0b63e40ae7317", default-features = false, features = [
   "ws",
   "mesh",
 ] }
-id_effect_tokio = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
+id_effect_tokio = { git = "https://github.com/Industrial/id_effect", rev = "7b38d9bab067fa1346f7444959d0b63e40ae7317" }
 # vpilot's blobs (long texts beside the graph): one GET with the bearer, through
 # id_effect_platform's HttpClient (reqwest); its TLS for the mesh's node certificate.
-id_effect_platform = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = [
+id_effect_platform = { git = "https://github.com/Industrial/id_effect", rev = "7b38d9bab067fa1346f7444959d0b63e40ae7317", features = [
   "tls",
 ] }
 # The fleet (src/mesh.vlt): other hosts' vpilot daemons over id_effect's process mesh, as
@@ -55,10 +55,10 @@ id_effect_platform = { git = "https://github.com/Industrial/id_effect", rev = "6
 # node of Atlas's own (QUIC with mutual TLS, pinned peers, the cluster cookie) dialled to each
 # remote. id_vpilot is a git dependency for its mesh (its feature `graph` is not on crates.io).
 id_vpilot = { git = "https://github.com/Industrial/id_vpilot", tag = "v0.14.1" }
-id_effect_node = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = [
+id_effect_node = { git = "https://github.com/Industrial/id_effect", rev = "7b38d9bab067fa1346f7444959d0b63e40ae7317", features = [
   "quic",
 ] }
-id_effect_process = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
+id_effect_process = { git = "https://github.com/Industrial/id_effect", rev = "7b38d9bab067fa1346f7444959d0b63e40ae7317" }
 # The clipboard (a code block's Copy).
 arboard = { version = "=3.7.0", default-features = false }
 # The local time zone (History's clock).
@@ -105,8 +105,8 @@ egui_kittest = { version = "=0.36.2", default-features = false, features = [
 # The graph source test serves a Graph service on loopback.
 [dev-dependencies]
 axum = "0.8.9"
-id_effect_axum = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
-id_effect_authz = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82", features = [
+id_effect_axum = { git = "https://github.com/Industrial/id_effect", rev = "7b38d9bab067fa1346f7444959d0b63e40ae7317" }
+id_effect_authz = { git = "https://github.com/Industrial/id_effect", rev = "7b38d9bab067fa1346f7444959d0b63e40ae7317", features = [
   "axum",
 ] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
@@ -177,6 +177,6 @@ opt-level = 3
 [profile.desktop-dev.package.id_vatlas]
 opt-level = 1
 [patch.crates-io]
-id_effect = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
+id_effect = { git = "https://github.com/Industrial/id_effect", rev = "7b38d9bab067fa1346f7444959d0b63e40ae7317" }
 # id_vpilot's own patch of id_effect_cli does not apply in a dependency: the same one here.
-id_effect_cli = { git = "https://github.com/Industrial/id_effect", rev = "69ed6993aac902f680fa10801408478bf3c19f82" }
+id_effect_cli = { git = "https://github.com/Industrial/id_effect", rev = "7b38d9bab067fa1346f7444959d0b63e40ae7317" }
